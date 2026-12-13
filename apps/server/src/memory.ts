@@ -1,0 +1,194 @@
+// Three-layer memory: context items (FTS5 + composite score), knowledge
+// (propose → owner review). Supersede, never overwrite.
+import {
+  bm25ToRelevance,
+  nowIso,
+  scoreMemoryItem,
+  uuidv7,
+  type ContextItem,
+  type KnowledgeEntry,
+} from '@astamesh/core';
+import { rowToContextItem, rowToKnowledge, tx, type Db } from './db.js';
+
+export interface WriteMemoryInput {
+  scope: string;
+  kind?: ContextItem['kind'];
+  text: string;
+  subject?: string | null;
+  predicate?: string | null;
+  object?: string | null;
+  evidenceRank?: ContextItem['evidenceRank'];
+  importance?: number;
+  keywords?: string[];
+  sourceMessageId?: string | null;
+  supersedesId?: string | null;
+}
+
+export function writeContextItem(db: Db, input: WriteMemoryInput): ContextItem {
+  return tx(db, () => {
+    const id = uuidv7();
+    const keywords = input.keywords ?? [];
+    db.prepare(
+      `INSERT INTO context_items (id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`,
+    ).run(
+      id,
+      input.scope,
+      input.kind ?? 'observation',
+      input.subject ?? null,
+      input.predicate ?? null,
+      input.object ?? null,
+      input.text,
+      input.evidenceRank ?? 'agent',
+      Math.min(10, Math.max(1, input.importance ?? 5)),
+      JSON.stringify(keywords),
+      input.sourceMessageId ?? null,
+      input.supersedesId ?? null,
+      nowIso(),
+    );
+    db.prepare('INSERT INTO context_fts (id, text, keywords) VALUES (?, ?, ?)').run(
+      id,
+      input.text,
+      keywords.join(' '),
+    );
+    if (input.supersedesId) {
+      db.prepare('UPDATE context_items SET superseded_by_id = ? WHERE id = ?').run(id, input.supersedesId);
+    }
+    return getContextItem(db, id)!;
+  });
+}
+
+export function getContextItem(db: Db, id: string): ContextItem | null {
+  const row = db.prepare('SELECT * FROM context_items WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToContextItem(row) : null;
+}
+
+function ftsQuery(q: string): string {
+  const terms = q
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((t) => t.length > 1)
+    .map((t) => `"${t.replace(/"/g, '')}"`);
+  return terms.join(' OR ');
+}
+
+export interface ScoredItem {
+  item: ContextItem;
+  score: number;
+  relevance: number;
+}
+
+export function searchMemory(
+  db: Db,
+  opts: { q?: string; scopes?: string[]; limit?: number; touch?: boolean },
+): ScoredItem[] {
+  const limit = opts.limit ?? 10;
+  const scopes = opts.scopes ?? [];
+  const scopeClause = scopes.length > 0 ? `AND c.scope IN (${scopes.map(() => '?').join(',')})` : '';
+  const now = Date.now();
+  let rows: Record<string, unknown>[] = [];
+
+  const q = (opts.q ?? '').trim();
+  if (q) {
+    const match = ftsQuery(q);
+    if (match) {
+      try {
+        rows = db
+          .prepare(
+            `SELECT c.*, bm25(context_fts) AS rank
+             FROM context_fts f JOIN context_items c ON c.id = f.id
+             WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${scopeClause}
+             ORDER BY rank LIMIT 100`,
+          )
+          .all(match, ...scopes) as Record<string, unknown>[];
+      } catch {
+        rows = [];
+      }
+    }
+  }
+  if (rows.length === 0) {
+    rows = db
+      .prepare(
+        `SELECT c.*, 0 AS rank FROM context_items c
+         WHERE c.superseded_by_id IS NULL ${scopeClause}
+         ORDER BY c.created_at DESC LIMIT 100`,
+      )
+      .all(...scopes) as Record<string, unknown>[];
+  }
+
+  const scored = rows.map((r) => {
+    const item = rowToContextItem(r);
+    const relevance = q ? bm25ToRelevance(Number(r.rank ?? 0)) : 0.3;
+    const score = scoreMemoryItem({
+      createdAt: item.createdAt,
+      lastAccessedAt: item.lastAccessedAt,
+      importance: item.importance,
+      relevance,
+      now,
+    });
+    return { item, score, relevance };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, limit);
+  if (opts.touch !== false) {
+    const stmt = db.prepare('UPDATE context_items SET last_accessed_at = ? WHERE id = ?');
+    for (const t of top) stmt.run(nowIso(), t.item.id);
+  }
+  return top;
+}
+
+export function listContextItems(db: Db, scope?: string, limit = 50): ContextItem[] {
+  const rows = scope
+    ? (db
+        .prepare('SELECT * FROM context_items WHERE scope = ? ORDER BY created_at DESC LIMIT ?')
+        .all(scope, limit) as Record<string, unknown>[])
+    : (db.prepare('SELECT * FROM context_items ORDER BY created_at DESC LIMIT ?').all(limit) as Record<
+        string,
+        unknown
+      >[]);
+  return rows.map(rowToContextItem);
+}
+
+// ---------- knowledge (propose → owner review) ----------
+
+export function proposeKnowledge(
+  db: Db,
+  input: { title: string; body: string; proposedBy: string; revisionOf?: string | null },
+): KnowledgeEntry {
+  const id = uuidv7();
+  db.prepare(
+    `INSERT INTO knowledge (id, title, body, status, proposed_by, reviewed_by, revision_of, created_at)
+     VALUES (?, ?, ?, 'proposed', ?, NULL, ?, ?)`,
+  ).run(id, input.title, input.body, input.proposedBy, input.revisionOf ?? null, nowIso());
+  return getKnowledge(db, id)!;
+}
+
+export function getKnowledge(db: Db, id: string): KnowledgeEntry | null {
+  const row = db.prepare('SELECT * FROM knowledge WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? rowToKnowledge(row) : null;
+}
+
+export function listKnowledge(db: Db, status?: string): KnowledgeEntry[] {
+  const rows = status
+    ? (db.prepare('SELECT * FROM knowledge WHERE status = ? ORDER BY created_at DESC').all(status) as Record<
+        string,
+        unknown
+      >[])
+    : (db.prepare('SELECT * FROM knowledge ORDER BY created_at DESC').all() as Record<string, unknown>[]);
+  return rows.map(rowToKnowledge);
+}
+
+export function reviewKnowledge(
+  db: Db,
+  id: string,
+  decision: 'approve' | 'reject',
+  reviewedBy: string,
+): KnowledgeEntry | null {
+  const res = db
+    .prepare("UPDATE knowledge SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'proposed'")
+    .run(decision === 'approve' ? 'approved' : 'rejected', reviewedBy, id);
+  if (Number(res.changes) === 0) return null;
+  return getKnowledge(db, id);
+}

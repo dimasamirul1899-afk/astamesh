@@ -1,0 +1,52 @@
+// StreamEvent: the single client contract. Everything realtime flows as
+// typed events over WebSocket. Brain adapters yield the `brain.*` subset;
+// the hub translates them into client-facing events.
+import type {
+  AgentStatus,
+  Approval,
+  ContextItem,
+  Message,
+  RoutingCandidate,
+  Task,
+} from './types.js';
+
+export interface TokenUsage {
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export type StreamEvent =
+  // --- client-facing events (server → client) ---
+  | { type: 'message.created'; roomId: string; message: Message }
+  | {
+      type: 'message.delta';
+      roomId: string;
+      messageId: string; // provisional id of the streaming reply
+      agentId: string;
+      delta: string;
+    }
+  | { type: 'agent.status'; agentId: string; status: AgentStatus }
+  | { type: 'task.updated'; roomId: string; task: Task }
+  | { type: 'approval.requested'; roomId: string | null; approval: Approval }
+  | { type: 'approval.decided'; roomId: string | null; approval: Approval }
+  | { type: 'memory.written'; item: ContextItem }
+  | {
+      type: 'routing.decided';
+      roomId: string;
+      messageId: string;
+      candidates: RoutingCandidate[];
+      chosen: string[];
+    }
+  | { type: 'presence'; agents: { agentId: string; status: AgentStatus }[] }
+  | { type: 'room.typing'; roomId: string; agentId: string; typing: boolean }
+  | { type: 'error'; roomId: string | null; message: string }
+  // --- brain-facing events (brain → hub) ---
+  | { type: 'brain.delta'; text: string }
+  | { type: 'brain.tool_trace'; text: string }
+  | { type: 'brain.tool_call'; callId: string; name: string; args: Record<string, unknown> }
+  | { type: 'brain.pass'; reason?: string }
+  | { type: 'brain.done'; usage?: TokenUsage }
+  | { type: 'brain.error'; message: string };
+
+export type BrainEvent = Extract<StreamEvent, { type: `brain.${string}` }>;
+export type ClientEvent = Exclude<StreamEvent, BrainEvent>;

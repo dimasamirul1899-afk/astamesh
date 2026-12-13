@@ -1,0 +1,340 @@
+// Store: CRUD over SQLite. All writes that must be atomic use tx().
+import {
+  nowIso,
+  uuidv7,
+  type Agent,
+  type AgentCard,
+  type BrainType,
+  type Message,
+  type MessageKind,
+  type Part,
+  type Room,
+  type RoomMember,
+} from '@astamesh/core';
+import {
+  rowToAgent,
+  rowToMember,
+  rowToMessage,
+  rowToRoom,
+  tx,
+  type Db,
+} from './db.js';
+
+export const USER_AGENT_ID = 'user';
+
+export function ensureUserAgent(db: Db): Agent {
+  const existing = getAgent(db, USER_AGENT_ID);
+  if (existing) return existing;
+  return createAgent(db, {
+    id: USER_AGENT_ID,
+    handle: 'owner',
+    displayName: 'Owner',
+    avatarHue: 210,
+    kind: 'human',
+    brainType: 'mock',
+    brainConfig: {},
+    permissionLevel: 5,
+  });
+}
+
+export interface CreateAgentInput {
+  id?: string;
+  handle: string;
+  displayName: string;
+  avatarHue?: number;
+  kind?: Agent['kind'];
+  brainType: BrainType;
+  brainConfig?: Record<string, unknown>;
+  card?: Partial<AgentCard>;
+  permissionLevel?: number;
+}
+
+export function buildCard(input: CreateAgentInput): AgentCard {
+  return {
+    name: input.displayName,
+    handle: input.handle,
+    version: '1.0.0',
+    brainType: input.brainType,
+    skills: [],
+    tags: [],
+    capabilities: { streaming: true, tools: true, handoff: true, memory: true },
+    security: { schemes: ['bearer'] },
+    ...input.card,
+  };
+}
+
+export function createAgent(db: Db, input: CreateAgentInput): Agent {
+  const id = input.id ?? uuidv7();
+  const card = buildCard(input);
+  db.prepare(
+    `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+  ).run(
+    id,
+    input.handle,
+    input.displayName,
+    input.avatarHue ?? Math.floor(Math.random() * 360),
+    input.kind ?? 'api',
+    input.brainType,
+    JSON.stringify(input.brainConfig ?? {}),
+    JSON.stringify(card),
+    input.permissionLevel ?? 3,
+    nowIso(),
+  );
+  return getAgent(db, id)!;
+}
+
+export function getAgent(db: Db, id: string): Agent | null {
+  const row = db.prepare('SELECT * FROM agents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? rowToAgent(row) : null;
+}
+
+export function getAgentByHandle(db: Db, handle: string): Agent | null {
+  const row = db.prepare('SELECT * FROM agents WHERE handle = ?').get(handle) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToAgent(row) : null;
+}
+
+export function listAgents(db: Db): Agent[] {
+  return (db.prepare('SELECT * FROM agents ORDER BY created_at').all() as Record<string, unknown>[]).map(
+    rowToAgent,
+  );
+}
+
+export function updateAgent(
+  db: Db,
+  id: string,
+  patch: Partial<{
+    displayName: string;
+    avatarHue: number;
+    brainType: BrainType;
+    brainConfig: Record<string, unknown>;
+    card: AgentCard;
+    status: Agent['status'];
+    permissionLevel: number;
+  }>,
+): Agent | null {
+  const current = getAgent(db, id);
+  if (!current) return null;
+  const next: Agent = {
+    ...current,
+    displayName: patch.displayName ?? current.displayName,
+    avatarHue: patch.avatarHue ?? current.avatarHue,
+    brainType: patch.brainType ?? current.brainType,
+    brainConfig: patch.brainConfig ?? current.brainConfig,
+    card: patch.card ?? current.card,
+    status: patch.status ?? current.status,
+    permissionLevel: patch.permissionLevel ?? current.permissionLevel,
+  };
+  db.prepare(
+    `UPDATE agents SET display_name = ?, avatar_hue = ?, brain_type = ?, brain_config = ?, card = ?, status = ?, permission_level = ? WHERE id = ?`,
+  ).run(
+    next.displayName,
+    next.avatarHue,
+    next.brainType,
+    JSON.stringify(next.brainConfig),
+    JSON.stringify(next.card),
+    next.status,
+    next.permissionLevel,
+    id,
+  );
+  return next;
+}
+
+export function setAgentStatus(db: Db, id: string, status: Agent['status']): void {
+  db.prepare('UPDATE agents SET status = ? WHERE id = ?').run(status, id);
+}
+
+/** Delete agent = delete session partitions + related secrets/tokens (muse-desk lesson). */
+export function deleteAgent(db: Db, id: string): boolean {
+  return tx(db, () => {
+    db.prepare('DELETE FROM secrets WHERE agent_id = ?').run(id);
+    db.prepare('DELETE FROM api_tokens WHERE agent_id = ?').run(id);
+    db.prepare('DELETE FROM room_members WHERE agent_id = ?').run(id);
+    const res = db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  });
+}
+
+// ---------- rooms ----------
+
+export function createRoom(
+  db: Db,
+  input: { name: string; topic?: string; mode?: Room['mode']; groupMode?: Room['groupMode']; createdBy: string },
+): Room {
+  const id = uuidv7();
+  db.prepare(
+    'INSERT INTO rooms (id, name, topic, mode, group_mode, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, input.name, input.topic ?? '', input.mode ?? 'open', input.groupMode ?? 'relay', input.createdBy, nowIso());
+  return getRoom(db, id)!;
+}
+
+export function getRoom(db: Db, id: string): Room | null {
+  const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? rowToRoom(row) : null;
+}
+
+export function listRooms(db: Db): Room[] {
+  return (db.prepare('SELECT * FROM rooms ORDER BY created_at').all() as Record<string, unknown>[]).map(rowToRoom);
+}
+
+export function addMember(
+  db: Db,
+  roomId: string,
+  agentId: string,
+  role: RoomMember['role'] = 'member',
+  autoReply = true,
+): RoomMember {
+  db.prepare(
+    `INSERT INTO room_members (room_id, agent_id, role, auto_reply, joined_at, seen_seq)
+     VALUES (?, ?, ?, ?, ?, 0)
+     ON CONFLICT(room_id, agent_id) DO UPDATE SET role = excluded.role, auto_reply = excluded.auto_reply`,
+  ).run(roomId, agentId, role, autoReply ? 1 : 0, nowIso());
+  return getMember(db, roomId, agentId)!;
+}
+
+export function getMember(db: Db, roomId: string, agentId: string): RoomMember | null {
+  const row = db.prepare('SELECT * FROM room_members WHERE room_id = ? AND agent_id = ?').get(roomId, agentId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToMember(row) : null;
+}
+
+export function listMembers(db: Db, roomId: string): RoomMember[] {
+  return (
+    db.prepare('SELECT * FROM room_members WHERE room_id = ? ORDER BY joined_at').all(roomId) as Record<
+      string,
+      unknown
+    >[]
+  ).map(rowToMember);
+}
+
+export function removeMember(db: Db, roomId: string, agentId: string): boolean {
+  const res = db.prepare('DELETE FROM room_members WHERE room_id = ? AND agent_id = ?').run(roomId, agentId);
+  return Number(res.changes) > 0;
+}
+
+export function updateSeenSeq(db: Db, roomId: string, agentId: string, seq: number): void {
+  db.prepare('UPDATE room_members SET seen_seq = MAX(seen_seq, ?) WHERE room_id = ? AND agent_id = ?').run(
+    seq,
+    roomId,
+    agentId,
+  );
+}
+
+// ---------- messages ----------
+
+export interface InsertMessageInput {
+  roomId: string;
+  senderId: string;
+  kind: MessageKind;
+  parts: Part[];
+  replyTo?: string | null;
+  taskId?: string | null;
+  hop?: number;
+  stretchId?: string | null;
+  audience?: string[] | null;
+  causationId?: string | null;
+  meta?: Record<string, unknown>;
+}
+
+export function insertMessage(db: Db, input: InsertMessageInput): Message {
+  return tx(db, () => {
+    const id = uuidv7();
+    const row = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE room_id = ?').get(input.roomId) as {
+      m: number;
+    };
+    const seq = Number(row.m) + 1;
+    db.prepare(
+      `INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.roomId,
+      seq,
+      input.senderId,
+      input.kind,
+      JSON.stringify(input.parts),
+      input.replyTo ?? null,
+      input.taskId ?? null,
+      input.hop ?? 0,
+      input.stretchId ?? id,
+      input.audience === undefined || input.audience === null ? null : JSON.stringify(input.audience),
+      input.causationId ?? null,
+      JSON.stringify(input.meta ?? {}),
+      nowIso(),
+    );
+    return getMessage(db, id)!;
+  });
+}
+
+export function getMessage(db: Db, id: string): Message | null {
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? rowToMessage(row) : null;
+}
+
+export function listMessages(db: Db, roomId: string, afterSeq = 0, limit = 100): Message[] {
+  return (
+    db
+      .prepare('SELECT * FROM messages WHERE room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      .all(roomId, afterSeq, limit) as Record<string, unknown>[]
+  ).map(rowToMessage);
+}
+
+export function roomHistory(db: Db, roomId: string, limit = 30): Message[] {
+  const rows = db
+    .prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?')
+    .all(roomId, limit) as Record<string, unknown>[];
+  return rows.map(rowToMessage).reverse();
+}
+
+/** Distinct agent senders in the same stretch (causation chain root). */
+export function threadParticipants(db: Db, stretchId: string | null): string[] {
+  if (!stretchId) return [];
+  const rows = db
+    .prepare('SELECT DISTINCT sender_id FROM messages WHERE stretch_id = ?')
+    .all(stretchId) as { sender_id: string }[];
+  return rows.map((r) => r.sender_id);
+}
+
+export function activeHandoffTargets(db: Db, roomId: string): string[] {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT h.to_agent AS t FROM handoffs h
+       JOIN messages m ON m.id = h.message_id
+       WHERE m.room_id = ? AND h.status IN ('stored','delivered','acknowledged')`,
+    )
+    .all(roomId) as { t: string }[];
+  return rows.map((r) => r.t);
+}
+
+export function recordRouting(
+  db: Db,
+  messageId: string,
+  candidates: { agentId: string; reason: string }[],
+  chosen: string[],
+  policyVersion: string,
+  admissions: { agentId: string; decision: string; reason: string }[],
+): void {
+  tx(db, () => {
+    db.prepare(
+      `INSERT INTO routing_decisions (message_id, candidates, judge_output, chosen, policy_version, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?)
+       ON CONFLICT(message_id) DO UPDATE SET candidates = excluded.candidates, chosen = excluded.chosen, policy_version = excluded.policy_version`,
+    ).run(messageId, JSON.stringify(candidates), JSON.stringify(chosen), policyVersion, nowIso());
+    for (const a of admissions) {
+      db.prepare(
+        `INSERT INTO admissions (message_id, agent_id, decision, reason) VALUES (?, ?, ?, ?)
+         ON CONFLICT(message_id, agent_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason`,
+      ).run(messageId, a.agentId, a.decision, a.reason);
+    }
+  });
+}
+
+export function updateAdmission(db: Db, messageId: string, agentId: string, decision: string, reason: string): void {
+  db.prepare(
+    `INSERT INTO admissions (message_id, agent_id, decision, reason) VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id, agent_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason`,
+  ).run(messageId, agentId, decision, reason);
+}

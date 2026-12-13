@@ -1,0 +1,590 @@
+// Hub: the authoritative center. No agent talks to another agent directly;
+// every message enters the log, the router decides who speaks, brakes keep
+// chains bounded, and replies re-enter as new messages.
+import {
+  messageText,
+  selectSpeakers,
+  uuidv7,
+  type Agent,
+  type Approval,
+  type ClientEvent,
+  type Handoff,
+  type Message,
+  type MessageKind,
+  type Part,
+  type Room,
+} from '@astamesh/core';
+import type { Db } from './db.js';
+import type { Vault } from './vault.js';
+import { createBrain } from './brains/index.js';
+import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
+import { searchMemory, writeContextItem } from './memory.js';
+import {
+  hasStandingApproval,
+  markExecuted,
+  requestApproval,
+} from './approvals.js';
+import {
+  completeHandoff,
+  countHandoffsForTask,
+  createHandoffRow,
+  failHandoff,
+  getHandoffByMessage,
+  MAX_HANDOFFS_PER_TASK,
+  setHandoffStatus,
+} from './tasks.js';
+import {
+  activeHandoffTargets,
+  getAgent,
+  getMessage,
+  getRoom,
+  insertMessage,
+  listMembers,
+  recordRouting,
+  roomHistory,
+  setAgentStatus,
+  threadParticipants,
+  updateAdmission,
+  USER_AGENT_ID,
+} from './store.js';
+import { ToolGateway, type ToolHost } from './tools.js';
+
+export const HOP_CAP = 20;
+export const STRETCH_MAX_RUNS = 50;
+export const CIRCUIT_BREAKER_ERRORS = 5;
+export const MAX_SPEAKERS = 4;
+
+interface RoomRuntime {
+  consecutiveErrors: number;
+  paused: boolean;
+  stretchRuns: number;
+  stretchId: string | null;
+}
+
+export interface PostMessageInput {
+  kind?: MessageKind;
+  parts?: Part[];
+  text?: string;
+  replyTo?: string | null;
+  taskId?: string | null;
+  audience?: string[] | null;
+  meta?: Record<string, unknown>;
+}
+
+export class Hub implements ToolHost {
+  readonly tools: ToolGateway;
+  private queues = new Map<string, Promise<void>>();
+  private runtime = new Map<string, RoomRuntime>();
+
+  constructor(
+    private db: Db,
+    private vault: Vault,
+    private emit: (ev: ClientEvent) => void,
+  ) {
+    this.tools = new ToolGateway(db, emit, this);
+  }
+
+  private rt(roomId: string): RoomRuntime {
+    let r = this.runtime.get(roomId);
+    if (!r) {
+      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null };
+      this.runtime.set(roomId, r);
+    }
+    return r;
+  }
+
+  private enqueue(roomId: string, fn: () => Promise<void>): void {
+    const prev = this.queues.get(roomId) ?? Promise.resolve();
+    const next = prev.then(fn, fn).catch((err) => {
+      this.emit({ type: 'error', roomId, message: `hub: ${String(err)}` });
+    });
+    this.queues.set(roomId, next);
+  }
+
+  /** Resolves when all queued room processing has drained (tests/shutdown). */
+  async whenIdle(roomId?: string): Promise<void> {
+    for (;;) {
+      const tails = roomId
+        ? [this.queues.get(roomId)].filter((p): p is Promise<void> => !!p)
+        : [...this.queues.values()];
+      if (tails.length === 0) return;
+      await Promise.all(tails);
+      const after = roomId
+        ? [this.queues.get(roomId)].filter((p): p is Promise<void> => !!p)
+        : [...this.queues.values()];
+      if (after.every((p, i) => p === tails[i])) return;
+    }
+  }
+
+  // ---------- message intake ----------
+
+  async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
+    const room = getRoom(this.db, roomId);
+    if (!room) throw new Error('room tidak ditemukan');
+    const parts: Part[] =
+      input.parts && input.parts.length > 0
+        ? input.parts
+        : [{ type: 'text', text: input.text ?? '' }];
+    let hop = 0;
+    let stretchId: string | undefined;
+    let causationId: string | null = null;
+    if (input.replyTo) {
+      const parent = getMessage(this.db, input.replyTo);
+      if (parent) {
+        hop = parent.hop + 1;
+        stretchId = parent.stretchId ?? parent.id;
+        causationId = parent.id;
+      }
+    }
+    const msg = insertMessage(this.db, {
+      roomId,
+      senderId,
+      kind: input.kind ?? 'chat',
+      parts,
+      replyTo: input.replyTo ?? null,
+      taskId: input.taskId ?? null,
+      hop,
+      stretchId,
+      audience: input.audience ?? null,
+      causationId,
+      meta: input.meta ?? {},
+    });
+    this.emit({ type: 'message.created', roomId, message: msg });
+
+    const sender = getAgent(this.db, senderId);
+    if (sender?.kind === 'human') {
+      const r = this.rt(roomId);
+      r.stretchRuns = 0;
+      r.stretchId = msg.stretchId;
+      r.paused = false;
+      r.consecutiveErrors = 0;
+    }
+    this.maybeProcess(msg);
+    return msg;
+  }
+
+  async postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message> {
+    return this.postMessage(roomId, agentId, { kind: 'chat', text });
+  }
+
+  private maybeProcess(msg: Message): void {
+    if (msg.audience !== null && msg.audience.length === 0) return; // state-only
+    if (['tool_trace', 'error', 'approval_request', 'approval_result', 'system'].includes(msg.kind)) return;
+    this.enqueue(msg.roomId, () => this.processMessage(msg));
+  }
+
+  private postSystem(roomId: string, text: string, kind: MessageKind = 'system', meta: Record<string, unknown> = {}): Message {
+    const msg = insertMessage(this.db, {
+      roomId,
+      senderId: 'system',
+      kind,
+      parts: [{ type: 'text', text }],
+      audience: [],
+      meta,
+    });
+    this.emit({ type: 'message.created', roomId, message: msg });
+    return msg;
+  }
+
+  // ---------- routing + runs ----------
+
+  private async processMessage(msg: Message): Promise<void> {
+    const room = getRoom(this.db, msg.roomId);
+    if (!room) return;
+    const r = this.rt(msg.roomId);
+
+    if (msg.hop > HOP_CAP) {
+      recordRouting(this.db, msg.id, [], [], 'hop-cap', []);
+      this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] });
+      this.postSystem(msg.roomId, `Rantai berhenti: hop ${msg.hop} melebihi batas ${HOP_CAP}.`);
+      return;
+    }
+    if (r.paused) return;
+    if (r.stretchRuns >= STRETCH_MAX_RUNS) {
+      const approval = requestApproval(this.db, {
+        roomId: msg.roomId,
+        requestedBy: 'system',
+        action: {
+          type: 'continue-stretch',
+          summary: `Room "${room.name}" mencapai ${STRETCH_MAX_RUNS} run otonom. Lanjutkan?`,
+          params: { roomId: msg.roomId, messageId: msg.id },
+        },
+      });
+      this.emit({ type: 'approval.requested', roomId: msg.roomId, approval });
+      this.postSystem(msg.roomId, 'Batas run otonom tercapai — menunggu persetujuan untuk melanjutkan.', 'approval_request', {
+        approvalId: approval.id,
+      });
+      return;
+    }
+
+    const members = listMembers(this.db, msg.roomId);
+    const routerMembers = members
+      .map((m) => {
+        const agent = getAgent(this.db, m.agentId);
+        if (!agent) return null;
+        return {
+          agentId: agent.id,
+          handle: agent.handle,
+          role: m.role,
+          autoReply: m.autoReply,
+          status: agent.status,
+          isHuman: agent.kind === 'human',
+          watchKinds: agent.card.watch?.kinds,
+          watchSkills: agent.card.watch?.skills,
+        };
+      })
+      .filter((m): m is NonNullable<typeof m> => m !== null);
+
+    // Directed audience restricts who may be routed.
+    const audience = msg.audience;
+    const scopedMembers =
+      audience && audience.length > 0
+        ? routerMembers.filter((m) => audience.includes(m.agentId) || m.agentId === msg.senderId)
+        : routerMembers;
+
+    const replyToSenderId = msg.replyTo ? (getMessage(this.db, msg.replyTo)?.senderId ?? null) : null;
+    const out = selectSpeakers({
+      message: msg,
+      members: scopedMembers,
+      replyToSenderId,
+      activeHandoffTargets: activeHandoffTargets(this.db, msg.roomId),
+      threadParticipants: threadParticipants(this.db, msg.stretchId),
+      groupMode: room.groupMode,
+      maxSpeakers: MAX_SPEAKERS,
+      defaultSpeakers: 1,
+    });
+
+    let chosen = out.chosen;
+    if (room.mode === 'moderator') {
+      const lead = scopedMembers.find((m) => m.role === 'lead' && !m.isHuman);
+      const mentioned = out.candidates.some((c) => c.reason === 'mention');
+      if (lead && !mentioned && msg.senderId !== lead.agentId) chosen = [lead.agentId];
+    }
+
+    recordRouting(this.db, msg.id, out.candidates, chosen, out.policyVersion, out.admissions);
+    this.emit({
+      type: 'routing.decided',
+      roomId: msg.roomId,
+      messageId: msg.id,
+      candidates: out.candidates,
+      chosen,
+    });
+
+    // Run chosen agents; on pass/error/quota, fall through to next candidates.
+    const queue = [...chosen, ...out.candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
+    let runs = 0;
+    for (const agentId of queue) {
+      if (runs >= MAX_SPEAKERS) break;
+      const agent = getAgent(this.db, agentId);
+      if (!agent || agent.kind === 'human') continue;
+      if (quotaExhausted(this.db, agentId)) {
+        updateAdmission(this.db, msg.id, agentId, 'skip', 'quota_exhausted');
+        continue;
+      }
+      const outcome = await this.runAgent(room, agent, msg);
+      if (outcome === 'replied') {
+        runs++;
+        r.consecutiveErrors = 0;
+        r.stretchRuns++;
+        // In relay/sequential the reply itself re-enters routing; only
+        // parallel/review keep running more speakers for this trigger.
+        if (room.groupMode === 'relay' && room.mode !== 'moderator') break;
+      } else if (outcome === 'pass') {
+        updateAdmission(this.db, msg.id, agentId, 'pass', 'agent_pass');
+        r.stretchRuns++;
+      } else if (outcome === 'error') {
+        updateAdmission(this.db, msg.id, agentId, 'skip', 'brain_error');
+        r.consecutiveErrors++;
+        r.stretchRuns++;
+        if (r.consecutiveErrors >= CIRCUIT_BREAKER_ERRORS) {
+          r.paused = true;
+          this.postSystem(
+            msg.roomId,
+            `Circuit breaker: ${CIRCUIT_BREAKER_ERRORS} error beruntun — room dijeda. Kirim pesan untuk melanjutkan.`,
+            'error',
+          );
+          this.emit({ type: 'error', roomId: msg.roomId, message: 'circuit breaker aktif: room dijeda' });
+          break;
+        }
+      } else {
+        // skipped (approval gate etc.)
+        updateAdmission(this.db, msg.id, agentId, 'skip', outcome);
+      }
+    }
+  }
+
+  private async runAgent(
+    room: Room,
+    agent: Agent,
+    trigger: Message,
+  ): Promise<'replied' | 'pass' | 'error' | string> {
+    const handoff = getHandoffByMessage(this.db, trigger.id);
+    const isHandoffTarget = handoff && handoff.toAgent === agent.id;
+    if (isHandoffTarget && (handoff.status === 'stored' || handoff.status === 'delivered')) {
+      setHandoffStatus(this.db, handoff.id, 'acknowledged');
+    }
+
+    // CLI brains are risky: require a standing approval for agent+command.
+    if (agent.brainType === 'cli') {
+      const action = {
+        type: 'cli.run',
+        summary: `Izinkan ${agent.displayName} menjalankan CLI: ${String(agent.brainConfig.command ?? '')} ${(Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : []).join(' ')}`,
+        params: {
+          agentId: agent.id,
+          command: String(agent.brainConfig.command ?? ''),
+          args: Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : [],
+        },
+      };
+      if (!hasStandingApproval(this.db, action)) {
+        const approval = requestApproval(this.db, {
+          roomId: room.id,
+          requestedBy: agent.id,
+          action,
+        });
+        this.emit({ type: 'approval.requested', roomId: room.id, approval });
+        this.postSystem(room.id, `${agent.displayName} menunggu approval untuk menjalankan CLI.`, 'approval_request', {
+          approvalId: approval.id,
+        });
+        return 'approval_pending';
+      }
+    }
+
+    const history = roomHistory(this.db, room.id, 30);
+    const memory = searchMemory(this.db, {
+      q: messageText(trigger),
+      scopes: [`/room/${room.id}`, `/agent/${agent.id}`, '/global'],
+      limit: 5,
+    }).map((s) => s.item);
+
+    const estIn = estimateTokens(history.map((m) => messageText(m)).join('\n'));
+    const reserveId = reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024);
+
+    setAgentStatus(this.db, agent.id, 'busy');
+    this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' });
+
+    const provisionalId = uuidv7();
+    const brain = createBrain(agent, { db: this.db, vault: this.vault });
+    const controller = new AbortController();
+    let text = '';
+    let usage: { tokensIn: number; tokensOut: number } | undefined;
+    const traces: string[] = [];
+    let outcome: 'replied' | 'pass' | 'error' = 'error';
+    let errorMessage = '';
+
+    try {
+      const stream = brain.run({
+        agent,
+        room,
+        trigger,
+        history,
+        memory,
+        tools: this.tools.specsFor(agent),
+        callTool: (name, args) => this.tools.execute(agent, room, name, args),
+        signal: controller.signal,
+      });
+      for await (const ev of stream) {
+        if (ev.type === 'brain.delta') {
+          text += ev.text;
+          this.emit({
+            type: 'message.delta',
+            roomId: room.id,
+            messageId: provisionalId,
+            agentId: agent.id,
+            delta: ev.text,
+          });
+        } else if (ev.type === 'brain.tool_trace') {
+          traces.push(ev.text);
+        } else if (ev.type === 'brain.tool_call') {
+          traces.push(`tool: ${ev.name}(${JSON.stringify(ev.args).slice(0, 200)})`);
+        } else if (ev.type === 'brain.pass') {
+          outcome = 'pass';
+        } else if (ev.type === 'brain.done') {
+          usage = ev.usage;
+          outcome = text.trim() ? 'replied' : 'pass';
+        } else if (ev.type === 'brain.error') {
+          outcome = 'error';
+          errorMessage = ev.message;
+        }
+      }
+    } catch (err) {
+      outcome = 'error';
+      errorMessage = String(err);
+    }
+
+    setAgentStatus(this.db, agent.id, 'online');
+    this.emit({ type: 'agent.status', agentId: agent.id, status: 'online' });
+
+    if (outcome === 'error') {
+      release(this.db, reserveId, agent.id, room.id);
+      this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
+      if (isHandoffTarget) failHandoff(this.db, handoff.id);
+      return 'error';
+    }
+    if (outcome === 'pass') {
+      release(this.db, reserveId, agent.id, room.id);
+      if (isHandoffTarget && handoff.intent === 'tell') {
+        completeHandoff(this.db, handoff.id, trigger.id);
+      }
+      return 'pass';
+    }
+
+    settle(
+      this.db,
+      reserveId,
+      agent.id,
+      room.id,
+      trigger.taskId,
+      usage?.tokensIn ?? estIn,
+      usage?.tokensOut ?? estimateTokens(text),
+    );
+
+    const reply = insertMessage(this.db, {
+      roomId: room.id,
+      senderId: agent.id,
+      kind: 'chat',
+      parts: [{ type: 'text', text: text.trim() }],
+      replyTo: trigger.id,
+      taskId: trigger.taskId,
+      hop: trigger.hop + 1,
+      stretchId: trigger.stretchId ?? trigger.id,
+      causationId: trigger.id,
+      meta: isHandoffTarget ? { handoffId: handoff.id } : {},
+    });
+    this.emit({ type: 'message.created', roomId: room.id, message: reply });
+
+    if (traces.length > 0) {
+      const traceMsg = insertMessage(this.db, {
+        roomId: room.id,
+        senderId: agent.id,
+        kind: 'tool_trace',
+        parts: [{ type: 'text', text: traces.join('\n') }],
+        replyTo: reply.id,
+        hop: reply.hop,
+        stretchId: reply.stretchId,
+        audience: [],
+        causationId: reply.id,
+      });
+      this.emit({ type: 'message.created', roomId: room.id, message: traceMsg });
+    }
+
+    if (isHandoffTarget) {
+      const first = completeHandoff(this.db, handoff.id, reply.id);
+      if (first && handoff.intent !== 'tell') {
+        // Roll-up exactly once: directed result back to the requester.
+        const rollup = insertMessage(this.db, {
+          roomId: room.id,
+          senderId: agent.id,
+          kind: 'handoff',
+          parts: [
+            { type: 'text', text: `Hasil handoff: ${text.trim().slice(0, 300)}` },
+            { type: 'data', data: { rollupOf: handoff.id, resultMessageId: reply.id } },
+          ],
+          replyTo: reply.id,
+          taskId: handoff.taskId,
+          hop: reply.hop + 1,
+          stretchId: reply.stretchId,
+          audience: [handoff.fromAgent],
+          causationId: reply.id,
+          meta: { rollup: true, handoffId: handoff.id },
+        });
+        this.emit({ type: 'message.created', roomId: room.id, message: rollup });
+        this.maybeProcess(rollup);
+      }
+    }
+
+    this.maybeProcess(reply);
+    return 'replied';
+  }
+
+  // ---------- handoffs ----------
+
+  async createHandoff(input: {
+    roomId: string;
+    fromAgent: string;
+    toAgent: string;
+    intent: Handoff['intent'];
+    taskId?: string | null;
+    text: string;
+  }): Promise<{ handoff?: Handoff; approval?: Approval }> {
+    if (input.taskId && countHandoffsForTask(this.db, input.taskId) >= MAX_HANDOFFS_PER_TASK) {
+      const approval = requestApproval(this.db, {
+        roomId: input.roomId,
+        requestedBy: input.fromAgent,
+        action: {
+          type: 'handoff.create',
+          summary: `Handoff tambahan untuk tugas (batas ${MAX_HANDOFFS_PER_TASK} tercapai)`,
+          params: { ...input },
+        },
+      });
+      this.emit({ type: 'approval.requested', roomId: input.roomId, approval });
+      return { approval };
+    }
+    const msg = insertMessage(this.db, {
+      roomId: input.roomId,
+      senderId: input.fromAgent,
+      kind: 'handoff',
+      parts: [
+        { type: 'text', text: input.text },
+        { type: 'data', data: { intent: input.intent, toAgent: input.toAgent } },
+      ],
+      taskId: input.taskId ?? null,
+      audience: [input.toAgent],
+    });
+    const handoff = createHandoffRow(this.db, {
+      fromAgent: input.fromAgent,
+      toAgent: input.toAgent,
+      intent: input.intent,
+      taskId: input.taskId ?? null,
+      messageId: msg.id,
+    });
+    if (input.intent === 'tell') setHandoffStatus(this.db, handoff.id, 'delivered');
+    this.emit({ type: 'message.created', roomId: input.roomId, message: msg });
+    this.maybeProcess(msg);
+    return { handoff: { ...handoff, status: input.intent === 'tell' ? 'delivered' : 'stored' } };
+  }
+
+  // ---------- approvals execution ----------
+
+  /** Execute an approved action exactly once. Called after decide=approve. */
+  async executeApproval(approval: Approval): Promise<void> {
+    if (!markExecuted(this.db, approval.id)) return;
+    const { type, params } = approval.action;
+    this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
+    if (type === 'memory.write') {
+      const item = writeContextItem(this.db, {
+        scope: String(params.scope ?? '/global'),
+        kind: (params.kind as never) ?? 'observation',
+        text: String(params.text ?? ''),
+        importance: typeof params.importance === 'number' ? params.importance : 5,
+        keywords: Array.isArray(params.keywords) ? params.keywords.map(String) : [],
+        supersedesId: typeof params.supersedesId === 'string' ? params.supersedesId : null,
+        evidenceRank: 'agent',
+      });
+      this.emit({ type: 'memory.written', item });
+      if (approval.roomId) {
+        this.postSystem(approval.roomId, `Memori global ditulis (approval ${approval.id.slice(0, 8)}).`, 'memory_note', {
+          memoryId: item.id,
+        });
+      }
+    } else if (type === 'handoff.create') {
+      await this.createHandoff({
+        roomId: String(params.roomId),
+        fromAgent: String(params.fromAgent),
+        toAgent: String(params.toAgent),
+        intent: (params.intent as Handoff['intent']) ?? 'ask',
+        taskId: typeof params.taskId === 'string' ? params.taskId : null,
+        text: String(params.text ?? ''),
+      });
+    } else if (type === 'continue-stretch') {
+      const roomId = String(params.roomId);
+      const r = this.rt(roomId);
+      r.stretchRuns = 0;
+      r.paused = false;
+      const msg = getMessage(this.db, String(params.messageId));
+      if (msg) this.enqueue(roomId, () => this.processMessage(msg));
+    }
+    // 'cli.run' is a standing approval: nothing to execute.
+  }
+}
+
+export { USER_AGENT_ID };

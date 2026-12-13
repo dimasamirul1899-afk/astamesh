@@ -1,0 +1,305 @@
+// AstaMesh core domain types. Shared by engine, web, desktop, mobile, CLI.
+// Body of a message is data; state moves only through typed fields.
+
+export const AGENT_KINDS = ['api', 'cli', 'muse-session', 'external', 'human'] as const;
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
+export const BRAIN_TYPES = [
+  'mock',
+  'openai-compat',
+  'anthropic',
+  'gemini',
+  'cli',
+  'muse-session',
+  'external-a2a',
+] as const;
+export type BrainType = (typeof BRAIN_TYPES)[number];
+
+export const AGENT_STATUSES = ['online', 'busy', 'offline', 'limited'] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+
+export interface AgentSkill {
+  id: string;
+  name: string;
+  description?: string;
+  tags?: string[];
+}
+
+export interface AgentCardCapabilities {
+  streaming: boolean;
+  tools: boolean;
+  handoff: boolean;
+  memory: boolean;
+  pushNotifications?: boolean;
+}
+
+/** Portable agent identity (A2A-style card). Survives account limits/death. */
+export interface AgentCard {
+  name: string;
+  handle: string;
+  description?: string;
+  version: string;
+  brainType: BrainType;
+  skills: AgentSkill[];
+  tags: string[];
+  capabilities: AgentCardCapabilities;
+  security: { schemes: string[] };
+  /** Message kinds / skill ids this agent subscribes to (MetaGPT cause_by). */
+  watch?: { kinds?: MessageKind[]; skills?: string[] };
+}
+
+export interface Agent {
+  id: string;
+  handle: string; // without leading @
+  displayName: string;
+  avatarHue: number;
+  kind: AgentKind;
+  brainType: BrainType;
+  /** Non-secret brain configuration. Secrets live in the encrypted vault. */
+  brainConfig: Record<string, unknown>;
+  card: AgentCard;
+  status: AgentStatus;
+  /** 1 talk-only … 5 full (enforced at runtime by the Tool Gateway). */
+  permissionLevel: number;
+  createdAt: string;
+}
+
+export const ROOM_MODES = ['open', 'sequential', 'moderator', 'workflow'] as const;
+export type RoomMode = (typeof ROOM_MODES)[number];
+
+/** Group behaviour inside an open room (muse-switcher modes). */
+export const GROUP_MODES = ['relay', 'parallel', 'review'] as const;
+export type GroupMode = (typeof GROUP_MODES)[number];
+
+export interface Room {
+  id: string;
+  name: string;
+  topic: string;
+  mode: RoomMode;
+  groupMode: GroupMode;
+  createdBy: string;
+  createdAt: string;
+}
+
+export const MEMBER_ROLES = ['lead', 'member', 'observer'] as const;
+export type MemberRole = (typeof MEMBER_ROLES)[number];
+
+export interface RoomMember {
+  roomId: string;
+  agentId: string;
+  role: MemberRole;
+  autoReply: boolean;
+  joinedAt: string;
+  seenSeq: number;
+}
+
+export const MESSAGE_KINDS = [
+  'chat',
+  'system',
+  'handoff',
+  'task_update',
+  'approval_request',
+  'approval_result',
+  'memory_note',
+  'tool_trace',
+  'error',
+] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
+
+/** A2A-style message part: exactly one of text/data/file/artifact. */
+export type Part =
+  | { type: 'text'; text: string }
+  | { type: 'data'; data: unknown; mimeType?: string }
+  | { type: 'file'; name: string; uri?: string; mimeType?: string; size?: number }
+  | { type: 'artifact'; artifactId: string; name?: string; mimeType?: string };
+
+export interface Message {
+  id: string;
+  roomId: string;
+  seq: number;
+  senderId: string;
+  kind: MessageKind;
+  parts: Part[];
+  replyTo: string | null;
+  taskId: string | null;
+  hop: number;
+  stretchId: string | null;
+  /** null = broadcast, [ids] = directed, [] = state-only (AG2 envelope). */
+  audience: string[] | null;
+  causationId: string | null;
+  meta: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** Plain text of a message (concatenated text parts). */
+export function messageText(m: Pick<Message, 'parts'>): string {
+  return m.parts
+    .filter((p): p is Extract<Part, { type: 'text' }> => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n');
+}
+
+export const TASK_STATUSES = [
+  'submitted',
+  'working',
+  'input_required',
+  'completed',
+  'failed',
+  'canceled',
+  'rejected',
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export interface TaskContract {
+  dependsOn: string[];
+  inputs: unknown;
+  expectedOutputs: string[];
+  acceptanceCriteria: string[];
+  requiredCommands: string[];
+}
+
+export interface Task {
+  id: string;
+  roomId: string;
+  title: string;
+  contract: TaskContract;
+  status: TaskStatus;
+  ownerAgent: string | null;
+  verifierAgent: string | null;
+  executionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const EVIDENCE_KINDS = ['file_listing', 'excerpt', 'run_output', 'checks', 'note'] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+export interface TaskEvidence {
+  id: string;
+  taskId: string;
+  agentId: string;
+  kind: EvidenceKind;
+  payload: string;
+  createdAt: string;
+}
+
+export const HANDOFF_INTENTS = ['ask', 'tell', 'queue'] as const;
+export type HandoffIntent = (typeof HANDOFF_INTENTS)[number];
+
+export const HANDOFF_STATUSES = [
+  'stored',
+  'delivered',
+  'acknowledged',
+  'completed',
+  'failed',
+] as const;
+export type HandoffStatus = (typeof HANDOFF_STATUSES)[number];
+
+export interface Handoff {
+  id: string;
+  fromAgent: string;
+  toAgent: string;
+  intent: HandoffIntent;
+  taskId: string | null;
+  messageId: string;
+  status: HandoffStatus;
+  resultMessageId: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export const CONTEXT_KINDS = ['observation', 'insight', 'decision', 'fact', 'lesson'] as const;
+export type ContextKind = (typeof CONTEXT_KINDS)[number];
+
+export const EVIDENCE_RANKS = ['outcome', 'human', 'agent'] as const;
+export type EvidenceRank = (typeof EVIDENCE_RANKS)[number];
+
+export interface ContextItem {
+  id: string;
+  /** `/room/{id}` | `/agent/{id}` | `/user/{id}` | `/global` */
+  scope: string;
+  kind: ContextKind;
+  subject: string | null;
+  predicate: string | null;
+  object: string | null;
+  text: string;
+  evidenceRank: EvidenceRank;
+  importance: number; // 1..10
+  keywords: string[];
+  sourceMessageId: string | null;
+  supersedesId: string | null;
+  supersededById: string | null;
+  feedback: 'used' | 'incorrect' | null;
+  createdAt: string;
+  lastAccessedAt: string | null;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  title: string;
+  body: string;
+  status: 'proposed' | 'approved' | 'rejected';
+  proposedBy: string;
+  reviewedBy: string | null;
+  revisionOf: string | null;
+  createdAt: string;
+}
+
+export interface ApprovalAction {
+  type: string;
+  summary: string;
+  params: Record<string, unknown>;
+}
+
+export interface Approval {
+  id: string;
+  roomId: string | null;
+  requestedBy: string;
+  actionHash: string;
+  action: ApprovalAction;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  decidedBy: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface UsageEntry {
+  id: string;
+  agentId: string;
+  roomId: string | null;
+  taskId: string | null;
+  kind: 'reserve' | 'settle' | 'release';
+  tokensIn: number;
+  tokensOut: number;
+  costEst: number;
+  createdAt: string;
+}
+
+export interface QuotaSnapshot {
+  agentId: string;
+  remaining: number | null;
+  resetAt: string | null;
+  source: string;
+  takenAt: string;
+}
+
+export interface RoutingCandidate {
+  agentId: string;
+  reason: string;
+}
+
+export interface Admission {
+  messageId: string;
+  agentId: string;
+  decision: 'admit' | 'skip' | 'pass';
+  reason: string;
+}
+
+export interface RoutingDecision {
+  messageId: string;
+  candidates: RoutingCandidate[];
+  judgeOutput: unknown;
+  chosen: string[];
+  policyVersion: string;
+  createdAt: string;
+}

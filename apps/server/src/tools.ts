@@ -1,0 +1,286 @@
+// Tool Gateway: every agent tool call is scope-checked against the DB.
+// Permission levels (DESIGN §9): 1 talk-only, 2 +memory.search,
+// 3 +memory.write(room/agent)/task/handoff, 4 +global write via approval,
+// 5 full (global write direct). Risky actions go through approvals.
+import type {
+  Agent,
+  Approval,
+  ClientEvent,
+  Handoff,
+  Message,
+  Room,
+  ToolCallResult,
+  ToolSpec,
+} from '@astamesh/core';
+import type { Db } from './db.js';
+import { writeContextItem, searchMemory } from './memory.js';
+import { requestApproval } from './approvals.js';
+import { createTask, DomainError } from './tasks.js';
+import { getAgentByHandle, getMember, insertMessage } from './store.js';
+
+export const TOOL_SPECS: ToolSpec[] = [
+  {
+    name: 'memory.search',
+    description: 'Cari memori bersama (room, agent, global) berdasarkan kata kunci.',
+    parameters: {
+      type: 'object',
+      properties: { q: { type: 'string' }, scope: { type: 'string' } },
+      required: ['q'],
+    },
+  },
+  {
+    name: 'memory.write',
+    description: 'Tulis catatan memori. Scope default room ini; scope /global butuh approval owner.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+        scope: { type: 'string' },
+        kind: { type: 'string', enum: ['observation', 'insight', 'decision', 'fact', 'lesson'] },
+        importance: { type: 'integer', minimum: 1, maximum: 10 },
+        keywords: { type: 'array', items: { type: 'string' } },
+        supersedesId: { type: 'string' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'task.create',
+    description: 'Buat tugas terstruktur di room ini dengan kontrak dan verifier.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        ownerAgentId: { type: 'string' },
+        verifierAgentId: { type: 'string' },
+        expectedOutputs: { type: 'array', items: { type: 'string' } },
+        acceptanceCriteria: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'handoff.ask',
+    description: 'Minta agent lain mengerjakan sesuatu dan menunggu hasilnya (roll-up otomatis).',
+    parameters: {
+      type: 'object',
+      properties: {
+        toAgentId: { type: 'string' },
+        toHandle: { type: 'string' },
+        text: { type: 'string' },
+        taskId: { type: 'string' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'handoff.tell',
+    description: 'Beri tahu agent lain tanpa menunggu balasan.',
+    parameters: {
+      type: 'object',
+      properties: {
+        toAgentId: { type: 'string' },
+        toHandle: { type: 'string' },
+        text: { type: 'string' },
+        taskId: { type: 'string' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'room.post',
+    description: 'Kirim pesan chat ke room ini sebagai dirimu.',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    },
+  },
+];
+
+const MIN_LEVEL: Record<string, number> = {
+  'room.post': 1,
+  'memory.search': 2,
+  'memory.write': 3,
+  'task.create': 3,
+  'handoff.ask': 3,
+  'handoff.tell': 3,
+};
+
+export interface ToolHost {
+  postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message>;
+  createHandoff(input: {
+    roomId: string;
+    fromAgent: string;
+    toAgent: string;
+    intent: 'ask' | 'tell' | 'queue';
+    taskId?: string | null;
+    text: string;
+  }): Promise<{ handoff?: Handoff; approval?: Approval }>;
+}
+
+export class ToolGateway {
+  constructor(
+    private db: Db,
+    private emit: (ev: ClientEvent) => void,
+    private host: ToolHost,
+  ) {}
+
+  specsFor(agent: Agent): ToolSpec[] {
+    const whitelist = Array.isArray(agent.brainConfig.tools)
+      ? (agent.brainConfig.tools as string[])
+      : null;
+    return TOOL_SPECS.filter((t) => {
+      if (whitelist && !whitelist.includes(t.name)) return false;
+      return agent.permissionLevel >= (MIN_LEVEL[t.name] ?? 99);
+    });
+  }
+
+  async execute(
+    agent: Agent,
+    room: Room,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<ToolCallResult> {
+    // Scope check against DB on every call: membership + permission + whitelist.
+    const member = getMember(this.db, room.id, agent.id);
+    if (!member) return { ok: false, error: 'agent bukan member room ini' };
+    const min = MIN_LEVEL[name];
+    if (min === undefined) return { ok: false, error: `tool tidak dikenal: ${name}` };
+    if (agent.permissionLevel < min) {
+      return { ok: false, error: `permission level ${agent.permissionLevel} tidak cukup untuk ${name}` };
+    }
+    const whitelist = Array.isArray(agent.brainConfig.tools)
+      ? (agent.brainConfig.tools as string[])
+      : null;
+    if (whitelist && !whitelist.includes(name)) {
+      return { ok: false, error: `tool ${name} tidak diizinkan untuk agent ini` };
+    }
+
+    try {
+      switch (name) {
+        case 'memory.search':
+          return { ok: true, result: this.memorySearch(agent, room, args) };
+        case 'memory.write':
+          return this.memoryWrite(agent, room, args);
+        case 'task.create':
+          return { ok: true, result: this.taskCreate(agent, room, args) };
+        case 'handoff.ask':
+        case 'handoff.tell':
+          return await this.handoff(agent, room, name === 'handoff.ask' ? 'ask' : 'tell', args);
+        case 'room.post': {
+          const text = String(args.text ?? '');
+          if (!text) return { ok: false, error: 'text kosong' };
+          const msg = await this.host.postAgentMessage(room.id, agent.id, text);
+          return { ok: true, result: { messageId: msg.id, seq: msg.seq } };
+        }
+        default:
+          return { ok: false, error: `tool tidak dikenal: ${name}` };
+      }
+    } catch (err) {
+      if (err instanceof DomainError) return { ok: false, error: err.message };
+      return { ok: false, error: String(err) };
+    }
+  }
+
+  private memorySearch(agent: Agent, room: Room, args: Record<string, unknown>) {
+    const q = String(args.q ?? '');
+    const requested = typeof args.scope === 'string' ? args.scope : null;
+    const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
+    const scopes = requested ? (allowed.includes(requested) ? [requested] : []) : allowed;
+    if (scopes.length === 0) throw new DomainError('scope di luar izin agent');
+    return searchMemory(this.db, { q, scopes, limit: 5 }).map((s) => ({
+      id: s.item.id,
+      scope: s.item.scope,
+      kind: s.item.kind,
+      text: s.item.text,
+      score: Number(s.score.toFixed(3)),
+    }));
+  }
+
+  private memoryWrite(agent: Agent, room: Room, args: Record<string, unknown>): ToolCallResult {
+    const text = String(args.text ?? '');
+    if (!text) return { ok: false, error: 'text kosong' };
+    const scope = typeof args.scope === 'string' ? args.scope : `/room/${room.id}`;
+    const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
+    if (!allowed.includes(scope)) return { ok: false, error: 'scope di luar izin agent' };
+    const input = {
+      scope,
+      kind: (typeof args.kind === 'string' ? args.kind : 'observation') as never,
+      text,
+      importance: typeof args.importance === 'number' ? args.importance : 5,
+      keywords: Array.isArray(args.keywords) ? args.keywords.map(String) : [],
+      supersedesId: typeof args.supersedesId === 'string' ? args.supersedesId : null,
+    };
+    if (scope === '/global' && agent.permissionLevel < 5) {
+      const approval = requestApproval(this.db, {
+        roomId: room.id,
+        requestedBy: agent.id,
+        action: {
+          type: 'memory.write',
+          summary: `${agent.displayName} ingin menulis memori global: "${text.slice(0, 120)}"`,
+          params: { agentId: agent.id, roomId: room.id, ...input },
+        },
+      });
+      this.emit({ type: 'approval.requested', roomId: room.id, approval });
+      return { ok: false, approvalPending: approval.id, error: 'menunggu approval owner untuk memori global' };
+    }
+    const item = writeContextItem(this.db, input);
+    this.emit({ type: 'memory.written', item });
+    return { ok: true, result: { id: item.id, scope: item.scope } };
+  }
+
+  private taskCreate(agent: Agent, room: Room, args: Record<string, unknown>) {
+    const title = String(args.title ?? '');
+    if (!title) throw new DomainError('title kosong');
+    const task = createTask(this.db, {
+      roomId: room.id,
+      title,
+      contract: {
+        expectedOutputs: Array.isArray(args.expectedOutputs) ? args.expectedOutputs.map(String) : [],
+        acceptanceCriteria: Array.isArray(args.acceptanceCriteria) ? args.acceptanceCriteria.map(String) : [],
+      },
+      ownerAgent: typeof args.ownerAgentId === 'string' ? args.ownerAgentId : agent.id,
+      verifierAgent: typeof args.verifierAgentId === 'string' ? args.verifierAgentId : null,
+    });
+    this.emit({ type: 'task.updated', roomId: room.id, task });
+    const note = insertMessage(this.db, {
+      roomId: room.id,
+      senderId: agent.id,
+      kind: 'task_update',
+      parts: [
+        { type: 'text', text: `Tugas dibuat: ${title}` },
+        { type: 'data', data: { taskId: task.id, status: task.status } },
+      ],
+      taskId: task.id,
+      audience: [],
+    });
+    this.emit({ type: 'message.created', roomId: room.id, message: note });
+    return { taskId: task.id, status: task.status };
+  }
+
+  private async handoff(
+    agent: Agent,
+    room: Room,
+    intent: 'ask' | 'tell',
+    args: Record<string, unknown>,
+  ): Promise<ToolCallResult> {
+    const text = String(args.text ?? '');
+    if (!text) return { ok: false, error: 'text kosong' };
+    let toAgent = typeof args.toAgentId === 'string' ? args.toAgentId : null;
+    if (!toAgent && typeof args.toHandle === 'string') {
+      toAgent = getAgentByHandle(this.db, args.toHandle.replace(/^@/, ''))?.id ?? null;
+    }
+    if (!toAgent) return { ok: false, error: 'agent tujuan tidak ditemukan' };
+    const res = await this.host.createHandoff({
+      roomId: room.id,
+      fromAgent: agent.id,
+      toAgent,
+      intent,
+      taskId: typeof args.taskId === 'string' ? args.taskId : null,
+      text,
+    });
+    if (res.approval) return { ok: false, approvalPending: res.approval.id, error: 'handoff menunggu approval (batas handoff tugas)' };
+    return { ok: true, result: { handoffId: res.handoff!.id, status: res.handoff!.status } };
+  }
+}

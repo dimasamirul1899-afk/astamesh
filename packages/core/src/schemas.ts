@@ -1,0 +1,182 @@
+// Runtime validation (zod). Every inbound payload crosses one of these.
+import { z } from 'zod';
+import {
+  AGENT_KINDS,
+  BRAIN_TYPES,
+  CONTEXT_KINDS,
+  EVIDENCE_KINDS,
+  EVIDENCE_RANKS,
+  GROUP_MODES,
+  HANDOFF_INTENTS,
+  MEMBER_ROLES,
+  MESSAGE_KINDS,
+  ROOM_MODES,
+} from './types.js';
+
+export const partSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('data'), data: z.unknown(), mimeType: z.string().optional() }),
+  z.object({
+    type: z.literal('file'),
+    name: z.string().min(1),
+    uri: z.string().optional(),
+    mimeType: z.string().optional(),
+    size: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    type: z.literal('artifact'),
+    artifactId: z.string().min(1),
+    name: z.string().optional(),
+    mimeType: z.string().optional(),
+  }),
+]);
+
+export const messageKindSchema = z.enum(MESSAGE_KINDS);
+
+export const postMessageSchema = z.object({
+  kind: messageKindSchema.default('chat'),
+  parts: z.array(partSchema).min(1).optional(),
+  text: z.string().optional(),
+  replyTo: z.string().nullable().optional(),
+  taskId: z.string().nullable().optional(),
+  audience: z.array(z.string()).nullable().optional(),
+  meta: z.record(z.unknown()).optional(),
+}).refine((v) => (v.parts && v.parts.length > 0) || (v.text && v.text.length > 0), {
+  message: 'parts or text is required',
+});
+
+export const agentSkillSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+export const agentCardSchema = z.object({
+  name: z.string().min(1),
+  handle: z.string().min(1),
+  description: z.string().optional(),
+  version: z.string().default('1.0.0'),
+  brainType: z.enum(BRAIN_TYPES),
+  skills: z.array(agentSkillSchema).default([]),
+  tags: z.array(z.string()).default([]),
+  capabilities: z
+    .object({
+      streaming: z.boolean().default(true),
+      tools: z.boolean().default(true),
+      handoff: z.boolean().default(true),
+      memory: z.boolean().default(true),
+      pushNotifications: z.boolean().optional(),
+    })
+    .default({ streaming: true, tools: true, handoff: true, memory: true }),
+  security: z.object({ schemes: z.array(z.string()).default(['bearer']) }).default({ schemes: ['bearer'] }),
+  watch: z
+    .object({
+      kinds: z.array(messageKindSchema).optional(),
+      skills: z.array(z.string()).optional(),
+    })
+    .optional(),
+});
+
+export const createAgentSchema = z.object({
+  handle: z.string().regex(/^[A-Za-z0-9_.-]+$/, 'handle must be alphanumeric, dot, dash or underscore'),
+  displayName: z.string().min(1),
+  avatarHue: z.number().int().min(0).max(360).optional(),
+  kind: z.enum(AGENT_KINDS).default('api'),
+  brainType: z.enum(BRAIN_TYPES).default('mock'),
+  brainConfig: z.record(z.unknown()).default({}),
+  card: agentCardSchema.partial().optional(),
+  permissionLevel: z.number().int().min(1).max(5).default(3),
+});
+
+export const updateAgentSchema = createAgentSchema.partial().extend({
+  status: z.enum(['online', 'busy', 'offline', 'limited']).optional(),
+});
+
+export const createRoomSchema = z.object({
+  name: z.string().min(1),
+  topic: z.string().default(''),
+  mode: z.enum(ROOM_MODES).default('open'),
+  groupMode: z.enum(GROUP_MODES).default('relay'),
+  memberIds: z.array(z.string()).default([]),
+});
+
+export const addMemberSchema = z.object({
+  agentId: z.string().min(1),
+  role: z.enum(MEMBER_ROLES).default('member'),
+  autoReply: z.boolean().default(true),
+});
+
+export const taskContractSchema = z.object({
+  dependsOn: z.array(z.string()).default([]),
+  inputs: z.unknown().optional(),
+  expectedOutputs: z.array(z.string()).default([]),
+  acceptanceCriteria: z.array(z.string()).default([]),
+  requiredCommands: z.array(z.string()).default([]),
+});
+
+export const createTaskSchema = z.object({
+  roomId: z.string().min(1),
+  title: z.string().min(1),
+  contract: taskContractSchema.default({}),
+  ownerAgent: z.string().nullable().optional(),
+  verifierAgent: z.string().nullable().optional(),
+});
+
+export const evidenceSchema = z.object({
+  kind: z.enum(EVIDENCE_KINDS),
+  payload: z.string().min(1),
+});
+
+export const verifySchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().optional(),
+});
+
+export const createHandoffSchema = z.object({
+  fromAgent: z.string().min(1),
+  toAgent: z.string().min(1),
+  intent: z.enum(HANDOFF_INTENTS),
+  taskId: z.string().nullable().optional(),
+  text: z.string().min(1),
+});
+
+export const memoryWriteSchema = z.object({
+  scope: z.string().min(1),
+  kind: z.enum(CONTEXT_KINDS).default('observation'),
+  text: z.string().min(1),
+  subject: z.string().nullable().optional(),
+  predicate: z.string().nullable().optional(),
+  object: z.string().nullable().optional(),
+  evidenceRank: z.enum(EVIDENCE_RANKS).default('agent'),
+  importance: z.number().int().min(1).max(10).default(5),
+  keywords: z.array(z.string()).default([]),
+  sourceMessageId: z.string().nullable().optional(),
+  supersedesId: z.string().nullable().optional(),
+});
+
+export const knowledgeProposeSchema = z.object({
+  title: z.string().min(1),
+  body: z.string().min(1),
+  revisionOf: z.string().nullable().optional(),
+});
+
+export const approvalDecideSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+});
+
+export const loginSchema = z.object({
+  passphrase: z.string().min(1),
+});
+
+export const quotaSchema = z.object({
+  remaining: z.number().nullable(),
+  resetAt: z.string().nullable().optional(),
+  source: z.string().default('manual'),
+});
+
+export const secretSchema = z.object({
+  agentId: z.string().nullable().optional(),
+  name: z.string().min(1),
+  value: z.string().min(1),
+});
