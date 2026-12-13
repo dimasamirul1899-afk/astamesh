@@ -7,3 +7,5 @@ dist/
 release/
 apps/mobile/android/app/build/
 research/
+apps/desktop/sidecar/
+apps/desktop/release/

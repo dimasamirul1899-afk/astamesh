@@ -1,0 +1,61 @@
+{
+  "name": "@astamesh/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AstaMesh desktop (Electron): Windows + Linux",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:linux": "npm run prepare-sidecar && electron-builder --linux AppImage deb",
+    "dist:win": "npm run prepare-sidecar && electron-builder --win nsis",
+    "prepare-sidecar": "node scripts/prepare-sidecar.mjs"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "id.astastore.astamesh",
+    "productName": "AstaMesh",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "sidecar/dist",
+        "to": "server/dist"
+      },
+      {
+        "from": "sidecar/node_modules",
+        "to": "server/node_modules"
+      },
+      {
+        "from": "sidecar/package.json",
+        "to": "server/package.json"
+      },
+      {
+        "from": "../web/dist",
+        "to": "web-dist"
+      }
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility"
+    }
+  }
+}

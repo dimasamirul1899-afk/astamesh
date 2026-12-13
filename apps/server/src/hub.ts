@@ -345,6 +345,7 @@ export class Hub implements ToolHost {
         summary: `Izinkan ${agent.displayName} menjalankan CLI: ${String(agent.brainConfig.command ?? '')} ${(Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : []).join(' ')}`,
         params: {
           agentId: agent.id,
+          triggerMessageId: trigger.id,
           command: String(agent.brainConfig.command ?? ''),
           args: Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : [],
         },
@@ -607,8 +608,16 @@ export class Hub implements ToolHost {
       r.paused = false;
       const msg = getMessage(this.db, String(params.messageId));
       if (msg) this.enqueue(roomId, () => this.processMessage(msg));
+    } else if (type === 'cli.run') {
+      // Standing approval granted: re-queue the trigger message so the agent
+      // run that was skipped now executes.
+      const roomId = approval.roomId;
+      const triggerId = typeof params.triggerMessageId === 'string' ? params.triggerMessageId : null;
+      if (roomId && triggerId) {
+        const msg = getMessage(this.db, triggerId);
+        if (msg) this.enqueue(roomId, () => this.processMessage(msg));
+      }
     }
-    // 'cli.run' is a standing approval: nothing to execute.
   }
 }
 
