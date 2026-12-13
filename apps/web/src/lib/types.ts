@@ -1,0 +1,162 @@
+// Tipe klien AstaMesh — mengikuti DESIGN.md §4 (model data) & §7 (API/StreamEvent).
+
+export type AgentKind = 'api' | 'cli' | 'muse-session' | 'external' | 'human';
+export type AgentStatus = 'online' | 'busy' | 'offline' | 'limited';
+export type AiState = 'idle' | 'composing' | 'thinking' | 'streaming' | 'tool-calling' | 'complete' | 'error';
+
+export interface AgentCard {
+  skills: string[];
+  tags: string[];
+  capabilities: string[];
+  description?: string;
+}
+
+export interface Agent {
+  id: string;
+  handle: string; // "@ravel"
+  displayName: string;
+  hue: number; // hue identitas OKLCH
+  kind: AgentKind;
+  status: AgentStatus;
+  aiState: AiState;
+  model?: string;
+  card: AgentCard;
+  quotaRemaining?: number; // persen 0-100 bila diketahui
+  quotaResetAt?: string;
+  tokensToday: number;
+  currentTask?: string;
+  secretStored?: boolean;
+}
+
+export type RoomMode = 'open' | 'sequential' | 'moderator' | 'workflow';
+
+export interface Room {
+  id: string;
+  name: string;
+  topic: string;
+  mode: RoomMode;
+  memberIds: string[];
+  unread: number;
+  lastActivity: string;
+  stretchCount: number; // run otonom sejak manusia terakhir bicara
+  budgetTokens?: number;
+  budgetUsed: number;
+}
+
+export type MessageKind =
+  | 'chat' | 'system' | 'handoff' | 'task_update' | 'approval_request'
+  | 'approval_result' | 'memory_note' | 'tool_trace' | 'error';
+
+export interface ToolTrace {
+  id: string;
+  title: string; // "Membaca file"
+  target: string; // "apps/server/src/hub.ts"
+  status: 'running' | 'ok' | 'error';
+  durationMs?: number;
+  detail?: string;
+}
+
+export interface Message {
+  id: string;
+  roomId: string;
+  seq: number;
+  senderId: string;
+  kind: MessageKind;
+  text: string;
+  createdAt: string;
+  replyTo?: string;
+  taskId?: string;
+  toolTraces?: ToolTrace[];
+  streaming?: boolean;
+  sendState?: 'queued' | 'sent' | 'failed';
+  errorId?: string;
+  handoffTo?: string;
+}
+
+export type TaskStatus = 'submitted' | 'working' | 'input_required' | 'completed' | 'failed' | 'canceled' | 'rejected';
+
+export interface TaskContract {
+  inputs: string[];
+  expectedOutputs: string[];
+  acceptanceCriteria: string[];
+  requiredCommands?: string[];
+}
+
+export interface Evidence {
+  id: string;
+  taskId: string;
+  agentId: string;
+  kind: 'file_listing' | 'excerpt' | 'run_output' | 'checks' | 'note';
+  payload: string;
+  createdAt: string;
+}
+
+export interface Task {
+  id: string;
+  roomId: string;
+  title: string;
+  status: TaskStatus;
+  ownerId: string;
+  verifierId?: string;
+  contract: TaskContract;
+  evidence: Evidence[];
+  createdAt: string;
+  updatedAt: string;
+  progress?: { done: number; total: number };
+  verifiedBy?: string;
+}
+
+export type MemoryScope = 'room' | 'agent' | 'user' | 'global';
+export type EvidenceRank = 'outcome' | 'human' | 'agent';
+
+export interface ContextItem {
+  id: string;
+  scope: MemoryScope;
+  scopeLabel: string;
+  kind: 'observation' | 'insight' | 'decision' | 'fact' | 'lesson';
+  text: string;
+  evidenceRank: EvidenceRank;
+  importance: number; // 1-10
+  keywords: string[];
+  sourceAgentId?: string;
+  createdAt: string;
+  feedback?: 'used' | 'incorrect' | null;
+}
+
+export interface KnowledgeItem {
+  id: string;
+  title: string;
+  body: string;
+  status: 'proposed' | 'approved' | 'rejected';
+  proposedBy: string;
+  createdAt: string;
+}
+
+export interface Approval {
+  id: string;
+  roomId: string;
+  requestedBy: string;
+  actionTitle: string;
+  consequence: string;
+  detail: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type StreamEvent =
+  | { type: 'message.created'; message: Message }
+  | { type: 'message.delta'; messageId: string; roomId: string; delta: string }
+  | { type: 'message.done'; messageId: string; roomId: string }
+  | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
+  | { type: 'task.updated'; task: Task }
+  | { type: 'approval.requested'; approval: Approval }
+  | { type: 'memory.written'; item: ContextItem }
+  | { type: 'presence'; online: boolean }
+  | { type: 'tool.trace'; messageId: string; roomId: string; trace: ToolTrace };
+
+export interface UsageSummary {
+  tokensToday: number;
+  costToday: number;
+  perAgent: { agentId: string; tokens: number }[];
+}

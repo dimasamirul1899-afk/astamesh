@@ -1,0 +1,171 @@
+import { useState } from 'react';
+import { KeyRound, PlugZap, Plus } from 'lucide-react';
+import { useStore } from '../lib/store';
+import { Avatar, Button, EmptyState, Field, StatusDot, inputCls } from './ui';
+import { fmtNumber } from '../lib/format';
+import type { AgentKind } from '../lib/types';
+
+function AddAgentForm({ onDone }: { onDone: () => void }) {
+  const s = useStore();
+  const [name, setName] = useState('');
+  const [handle, setHandle] = useState('');
+  const [kind, setKind] = useState<AgentKind>('api');
+  const [endpoint, setEndpoint] = useState('https://api.openai.com/v1');
+  const [model, setModel] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [skills, setSkills] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const agent = await s.client.createAgent({
+        displayName: name.trim(),
+        handle: handle.trim().startsWith('@') ? handle.trim() : `@${handle.trim()}`,
+        kind, model: model.trim() || undefined,
+        card: { skills: skills.split(',').map((x) => x.trim()).filter(Boolean), tags: [], capabilities: ['memory.search'] },
+        apiKey: apiKey || undefined,
+      });
+      const test = await s.client.testAgent(agent.id);
+      setTestResult(test.detail);
+      s.toast(`Agent ${agent.displayName} tersimpan.`, 'success');
+      s.retryLoad();
+      onDone();
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal menyimpan agent.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <form
+      className="space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card"
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+      aria-label="Form tambah agent"
+    >
+      <h2 className="text-base font-semibold">Tambah agent</h2>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Nama tampil">
+          <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Sinta" />
+        </Field>
+        <Field label="Handle" hint="Dipakai untuk @mention di room.">
+          <input value={handle} onChange={(e) => setHandle(e.target.value)} required className={inputCls} placeholder="@sinta" />
+        </Field>
+        <Field label="Jenis otak">
+          <select value={kind} onChange={(e) => setKind(e.target.value as AgentKind)} className={inputCls}>
+            <option value="api">API model (OpenAI-compat / Anthropic / Gemini)</option>
+            <option value="cli">CLI lokal</option>
+            <option value="mock">Mock (untuk tes)</option>
+          </select>
+        </Field>
+        <Field label="Model">
+          <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
+        </Field>
+        {kind === 'api' && (
+          <Field label="Endpoint">
+            <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
+          </Field>
+        )}
+        <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card.">
+          <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
+        </Field>
+      </div>
+      {kind === 'api' && (
+        <Field label="API key" hint="Disimpan terenkripsi di vault engine. Setelah tersimpan, kunci tidak pernah ditampilkan lagi.">
+          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} placeholder="sk-…" autoComplete="off" />
+        </Field>
+      )}
+      {testResult && <p className="text-sm text-ink-2" role="status">{testResult}</p>}
+      <div className="flex gap-2">
+        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim()}>
+          <Plus size={15} aria-hidden /> Simpan agent
+        </Button>
+        <Button variant="ghost" onClick={onDone}>Batalkan</Button>
+      </div>
+    </form>
+  );
+}
+
+export function AgentsView() {
+  const s = useStore();
+  const [adding, setAdding] = useState(false);
+  const [testing, setTesting] = useState<string | null>(null);
+  const [results, setResults] = useState<Record<string, string>>({});
+  const agents = s.agents.filter((a) => a.kind !== 'human');
+
+  const test = async (id: string) => {
+    setTesting(id);
+    try {
+      const r = await s.client.testAgent(id);
+      setResults((m) => ({ ...m, [id]: r.detail }));
+    } catch (err) {
+      const e = err as { message?: string };
+      setResults((m) => ({ ...m, [id]: e.message ?? 'Tes gagal.' }));
+    } finally { setTesting(null); }
+  };
+
+  return (
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-canvas">
+      <div className="mx-auto max-w-[1080px] px-4 py-5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="tnum text-sm text-ink-2">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
+          <Button variant="primary" className="ml-auto" onClick={() => setAdding(!adding)}>
+            <Plus size={15} aria-hidden /> Tambah agent
+          </Button>
+        </div>
+
+        {adding && <div className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
+
+        {agents.length === 0 ? (
+          <EmptyState title="Belum ada agent" body="Tambahkan agent pertama dari API model, CLI lokal, atau mock untuk mencoba." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
+        ) : (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {agents.map((a) => (
+              <article key={a.id} className="rounded-[var(--radius-card)] bg-raised p-4 shadow-card" aria-label={`Kartu agent ${a.displayName}`}>
+                <div className="flex items-center gap-3">
+                  <Avatar agent={a} size={40} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{a.displayName}</p>
+                    <p className="truncate text-[13px] text-ink-3">{a.handle} · {a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind} · {a.model ?? '—'}</p>
+                  </div>
+                  <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
+                </div>
+
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-ink-3">Keahlian</p>
+                  <p className="mt-1 flex flex-wrap gap-1.5">
+                    {a.card.skills.length ? a.card.skills.map((sk) => (
+                      <span key={sk} className="rounded-[var(--radius-input)] bg-sunken px-1.5 py-0.5 text-[11px] text-ink-2">{sk}</span>
+                    )) : <span className="text-xs text-ink-3">Belum diisi</span>}
+                  </p>
+                  <p className="mt-2 text-xs text-ink-3">Kapabilitas: {a.card.capabilities.join(', ') || '—'}</p>
+                </div>
+
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-[13px]">
+                  <div>
+                    <dt className="text-ink-3">Token hari ini</dt>
+                    <dd className="tnum font-medium">{fmtNumber(a.tokensToday)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">Kunci API</dt>
+                    <dd className="flex items-center gap-1 font-medium">
+                      <KeyRound size={13} aria-hidden /> {a.secretStored ? 'Tersimpan di vault' : 'Belum ada'}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="secondary" disabled={testing === a.id} onClick={() => void test(a.id)}>
+                    <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Tes koneksi'}
+                  </Button>
+                  {results[a.id] && <span className="text-xs text-ink-2" role="status">{results[a.id]}</span>}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

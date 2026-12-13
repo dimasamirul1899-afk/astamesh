@@ -11,7 +11,12 @@ import {
   listRooms,
 } from './store.js';
 
-const dbPath = process.env.ASTAMESH_DB ?? './astamesh.db';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'data');
+mkdirSync(dataDir, { recursive: true });
+const dbPath = process.env.ASTAMESH_DB ?? join(dataDir, 'astamesh.db');
 const passphrase = process.env.ASTAMESH_PASSPHRASE ?? 'astamesh';
 const db = openDb(dbPath);
 Vault.open(db, passphrase);

@@ -3,7 +3,12 @@ import { buildApp } from './app.js';
 
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? '127.0.0.1';
-const dbPath = process.env.ASTAMESH_DB ?? './astamesh.db';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'data');
+mkdirSync(dataDir, { recursive: true });
+const dbPath = process.env.ASTAMESH_DB ?? join(dataDir, 'astamesh.db');
 const passphrase = process.env.ASTAMESH_PASSPHRASE;
 
 if (!passphrase) {

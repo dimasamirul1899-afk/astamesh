@@ -1,0 +1,210 @@
+@import "tailwindcss";
+
+/* ============================================================
+   AstaMesh design tokens — tiga lapis: primitive → semantic → component
+   Sumber: research/bedah-design-skills.md §3 (Graphite + hue cyan ASTA)
+   ============================================================ */
+
+/* ---------- Layer 1: primitive ---------- */
+:root {
+  --gray-50: oklch(98% 0.006 215);
+  --gray-100: oklch(95% 0.008 215);
+  --gray-200: oklch(90% 0.010 215);
+  --gray-300: oklch(82% 0.012 215);
+  --gray-400: oklch(70% 0.014 215);
+  --gray-500: oklch(58% 0.015 215);
+  --gray-600: oklch(46% 0.014 215);
+  --gray-700: oklch(36% 0.013 215);
+  --gray-800: oklch(26% 0.011 215);
+  --gray-900: oklch(18% 0.009 215);
+  --gray-950: oklch(12% 0.007 215);
+  --accent-300: oklch(72% 0.08 210);
+  --accent-500: oklch(46% 0.09 210);
+  --accent-600: oklch(33% 0.07 210);
+  --accent-700: oklch(27% 0.06 210);
+
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-medium: 280ms;
+  --motion-slow: 400ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --radius-input: 6px;
+  --radius-button: 8px;
+  --radius-card: 10px;
+  --radius-popover: 12px;
+  --radius-modal: 14px;
+
+  --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* ---------- Layer 2: semantic (light) ---------- */
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface-canvas: var(--gray-50);
+  --surface-raised: #ffffff;
+  --surface-overlay: #ffffff;
+  --surface-sunken: var(--gray-100);
+  --surface-sidebar: var(--gray-100);
+  --surface-hover: color-mix(in oklch, var(--gray-900) 4%, transparent);
+  --surface-pressed: color-mix(in oklch, var(--gray-900) 8%, transparent);
+  --text-primary: var(--gray-900);
+  --text-secondary: var(--gray-600);
+  --text-tertiary: var(--gray-500);
+  --border-hairline: color-mix(in oklch, var(--gray-900) 9%, transparent);
+  --border-strong: var(--gray-300);
+  --accent: var(--accent-600);
+  --accent-hover: var(--accent-700);
+  --accent-tint: color-mix(in oklch, var(--accent-600) 8%, transparent);
+  --on-accent: #ffffff;
+  --focus-ring: var(--accent-500);
+  --success: oklch(46% 0.13 155);
+  --warning: oklch(50% 0.13 70);
+  --danger: oklch(48% 0.18 25);
+  --info: oklch(46% 0.13 250);
+  --shadow-card: 0 0 0 1px rgb(0 0 0 / 0.04), 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-overlay: 0 0 0 1px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.12);
+  --skeleton: color-mix(in oklch, var(--gray-900) 7%, transparent);
+}
+
+/* ---------- Layer 2: semantic (dark) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-canvas: oklch(14% 0.012 215);
+  --surface-raised: oklch(18% 0.012 215);
+  --surface-overlay: oklch(22% 0.012 215);
+  --surface-sunken: oklch(11% 0.010 215);
+  --surface-sidebar: oklch(16% 0.012 215);
+  --surface-hover: color-mix(in oklch, white 5%, transparent);
+  --surface-pressed: color-mix(in oklch, white 9%, transparent);
+  --text-primary: oklch(93% 0.005 215);
+  --text-secondary: oklch(72% 0.010 215);
+  --text-tertiary: oklch(58% 0.012 215);
+  --border-hairline: color-mix(in oklch, white 9%, transparent);
+  --border-strong: oklch(34% 0.012 215);
+  --accent: var(--accent-300);
+  --accent-hover: oklch(78% 0.08 210);
+  --accent-tint: color-mix(in oklch, var(--accent-300) 13%, transparent);
+  --on-accent: oklch(12% 0.01 215);
+  --focus-ring: var(--accent-300);
+  --success: oklch(72% 0.13 155);
+  --warning: oklch(78% 0.13 85);
+  --danger: oklch(68% 0.16 25);
+  --info: oklch(72% 0.12 250);
+  --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.05);
+  --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px rgb(0 0 0 / 0.45);
+  --skeleton: color-mix(in oklch, white 7%, transparent);
+}
+
+/* ---------- Layer 3: component mapping ke Tailwind ---------- */
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-raised: var(--surface-raised);
+  --color-overlay: var(--surface-overlay);
+  --color-sunken: var(--surface-sunken);
+  --color-sidebar: var(--surface-sidebar);
+  --color-hover: var(--surface-hover);
+  --color-pressed: var(--surface-pressed);
+  --color-ink: var(--text-primary);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-tertiary);
+  --color-line: var(--border-hairline);
+  --color-line-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-tint: var(--accent-tint);
+  --color-on-accent: var(--on-accent);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --color-skeleton: var(--skeleton);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+  --radius-input: var(--radius-input);
+  --radius-btn: var(--radius-button);
+  --radius-card: var(--radius-card);
+  --radius-pop: var(--radius-popover);
+  --radius-modal: var(--radius-modal);
+  --shadow-card: var(--shadow-card);
+  --shadow-overlay: var(--shadow-overlay);
+}
+
+/* ---------- Base ---------- */
+html, body, #root { height: 100%; }
+body {
+  font-family: var(--font-ui);
+  font-synthesis: none;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection { background: color-mix(in oklch, var(--accent) 25%, transparent); }
+
+.scroll-area { scrollbar-gutter: stable; }
+.scroll-area::-webkit-scrollbar { width: 10px; height: 10px; }
+.scroll-area::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--text-primary) 16%, transparent);
+  border-radius: 6px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.scroll-area::-webkit-scrollbar-track { background: transparent; }
+
+/* Streaming caret — blok berkedip steps, bukan glow */
+.stream-caret {
+  display: inline-block;
+  width: 8px; height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+@keyframes caret-blink { to { visibility: hidden; } }
+
+/* Dot agent bekerja — denyut halus */
+.pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* Skeleton */
+.skeleton {
+  background: var(--skeleton);
+  border-radius: 6px;
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+@keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* Overlay masuk: hanya transform/opacity, exit 75% */
+.overlay-enter { animation: overlay-in var(--motion-medium) var(--ease-out); }
+@keyframes overlay-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+.pop-enter { animation: pop-in var(--motion-base) var(--ease-out); }
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 80ms !important;
+  }
+  .stream-caret { animation: none; }
+  .pulse-dot, .skeleton { animation: none; }
+}
