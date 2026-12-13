@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+.env
+release/
+apps/mobile/android/app/build/
+research/

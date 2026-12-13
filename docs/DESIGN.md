@@ -1,0 +1,179 @@
+# AstaMesh — Dokumen Desain Arsitektur
+
+**Versi:** 1.0 · **Tanggal:** 2026-12-14 · **Pemilik:** Dimas Amirul Pratama (ASTA Group)
+**Sumber sintesis:** bedah 6 repo Muse multi-account, 7 aplikasi multi-agent, 11 framework/protokol, 11 repo skill design (lihat `research/`).
+
+## 1. Visi produk
+
+AstaMesh adalah **workspace multi-agent**: banyak agent AI (akun Muse milik pengguna, model API, CLI lokal, agent eksternal) hidup dalam satu aplikasi, ngobrol di room bersama, saling handoff tugas terstruktur, dan berbagi memori — dengan manusia sebagai peserta kelas-satu yang memegang kendali. Satu codebase melayani **web, Windows (.exe), Android (.apk), dan Linux**.
+
+Prinsip dari bedah repo:
+- Tidak ada agent bicara langsung ke agent — semua lewat **hub otoritatif** (server), seperti seluruh repo yang dibedah.
+- **Body pesan adalah data; state hanya bergerak oleh field ter-tipe** (agenttalk). Chat bukan sumber kebenaran state tugas (phleet).
+- **Kredensial tidak pernah meninggalkan engine**; klien memegang handle buram (magpie + MuseLink).
+- **Identitas agent portabel, terpisah dari akun** (muse4ai): agent bertahan melewati akun limit/mati.
+- **Agent tidak memverifikasi pekerjaannya sendiri** (agent-room): evidence gate + verifier independen.
+- Status jujur: **tersimpan ≠ terkirim ≠ selesai** (agentworks).
+
+## 2. Arsitektur sistem
+
+```
+┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐
+│  Web SPA    │  │ Electron    │  │ Capacitor   │  │ CLI / MCP   │
+│  (browser)  │  │ Win/Linux   │  │ Android     │  │ klien       │
+└──────┬──────┘  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘
+       └──────── REST + WebSocket (StreamEvent) ────────┘
+                          │
+                ┌─────────▼──────────┐
+                │  AstaMesh Engine   │  satu proses Node.js
+                │  Hub · Router ·    │  SQLite (WAL) satu file
+                │  Memory · Tasks ·  │
+                │  Budget · Approvals│
+                └─────────┬──────────┘
+              ┌───────────┼────────────┐
+        ┌─────▼─────┐ ┌───▼────┐ ┌─────▼──────────┐
+        │ Brain API │ │ CLI/ACP│ │ Muse Session   │
+        │ OpenAI-   │ │ bridge │ │ adapter (desk- │
+        │ compat,   │ │        │ │ top, partisi)  │
+        │ Anthropic,│ │        │ │                │
+        │ Gemini    │ │        │ │                │
+        └───────────┘ └────────┘ └────────────────┘
+```
+
+- **Engine** berjalan di mana saja: lokal di desktop (sidecar Electron), di VPS, atau di PC rumah. Klien web/Android terhubung ke engine lewat LAN/Tailscale/internet dengan token.
+- **Satu file SQLite** (`astamesh.db`, WAL mode) menyimpan semuanya: log pesan (WAL per room secara logis), memori, tugas, budget, approval. Tanpa Redis, tanpa Postgres — keputusan sadar untuk portabilitas satu file (agentbus/agent-orcha), dengan skema yang bisa dimigrasi ke Postgres nanti.
+- **StreamEvent** adalah kontrak klien tunggal (bitdance-agenthub): semua update real-time lewat WebSocket sebagai event bertipe.
+
+## 3. Stack
+
+| Lapis | Pilihan | Alasan |
+|---|---|---|
+| Bahasa | TypeScript (strict) | satu bahasa semua lapis |
+| Runtime | Node.js ≥22 | `node:sqlite` bawaan, tanpa native build |
+| Server | Fastify + `ws` | ringan, terstruktur, WebSocket matang |
+| DB | SQLite via `node:sqlite` + FTS5 | satu file, portabel, pencarian teks bawaan |
+| Web UI | React 19 + Vite + Tailwind CSS 4 | token CSS variables dari Design Brief |
+| Komponen | Radix primitives + komponen sendiri | aksesibel, tanpa lock-in visual |
+| Desktop | Electron + electron-builder | .exe NSIS + AppImage/deb dari satu build |
+| Mobile | Capacitor | APK dari SPA yang sama |
+| Tes | Vitest + Playwright (E2E web) | |
+| Monorepo | npm workspaces | tanpa tooling tambahan |
+
+## 4. Model data inti
+
+### 4.1 Agent & Agent Card (meniru A2A)
+`agents`: id, handle (`@nama`), display_name, avatar_hue, kind (`api|cli|muse-session|external|human`), brain_config (JSON, tanpa rahasia plaintext — rahasia di vault terenkripsi), card (JSON: skills[], tags[], capabilities, security), status (`online|busy|offline|limited`), quota_snapshot, created_at.
+
+Agent Card diekspos di `GET /api/agents/:id/card` dan `/.well-known/agent-card.json` untuk agent eksternal A2A.
+
+### 4.2 Room & partisipasi
+`rooms`: id, name, topic, mode (`open|sequential|moderator|workflow`), created_by.
+`room_members`: room_id, agent_id, role (`lead|member|observer`), auto_reply (bool), joined_at, seen_seq (pointer baca per agent ala agent-groupchat).
+
+### 4.3 Pesan — log tunggal (WAL per room)
+`messages`: id (UUIDv7), room_id, seq (monoton per room), sender_id, kind (whitelist: `chat|system|handoff|task_update|approval_request|approval_result|memory_note|tool_trace|error`), parts (JSON array ala A2A Part: `{type:'text'|'data'|'file'|'artifact', ...}`), reply_to, task_id, hop, stretch_id, audience (null=broadcast, [ids]=terarah, []=state-only — Envelope AG2), causation_id, meta (JSON), created_at.
+
+Aturan: pesan **append-only**, tidak pernah diedit/dihapus dari log. Thread state (menunggu balasan, utang balasan, tertutup) **diturunkan** sebagai fungsi murni atas log (agenttalk).
+
+### 4.4 Routing & admission
+`routing_decisions`: message_id, candidates (JSON), judge_output (JSON), chosen (JSON), policy_version, created_at. Setiap keputusan "siapa yang membalas" tersimpan sebagai bukti (agentes.chat).
+`admissions`: message_id, agent_id, decision (`admit|skip|pass`), reason. Agent yang sudah ikut thread di-admit tanpa judge ulang (agentconnect).
+
+### 4.5 Tugas & handoff
+`tasks`: id, room_id, title, contract (JSON: dependsOn, inputs, expectedOutputs, acceptanceCriteria, requiredCommands), status (`submitted|working|input_required|completed|failed|canceled|rejected` — 9-state A2A disederhanakan), owner_agent, verifier_agent, execution_id, created_at, updated_at.
+`handoffs`: id, from_agent, to_agent, intent (`ask|tell|queue`), task_id, message_id, status (`stored|delivered|acknowledged|completed|failed`), result_message_id, created_at, completed_at. Roll-up hasil tepat sekali.
+`task_evidence`: task_id, agent_id, kind (`file_listing|excerpt|run_output|checks|note`), payload, created_at. Submit tugas wajib bukti; verifier ≠ owner (agent-room).
+
+### 4.6 Memori tiga lapis
+`context_items`: id, scope (`/room/{id}|/agent/{id}|/user/{id}|/global`), kind (`observation|insight|decision|fact|lesson`), subject/predicate/object (SPO ala Generative Agents, opsional), text, evidence_rank (`outcome|human|agent`), importance (1–10), keywords, source_message_id, supersedes_id, feedback (`used|incorrect|null`), created_at, last_accessed_at.
+Retrieval: skor komposit `0.5·recency + 3·relevance + 2·importance` (Generative Agents) atas FTS5 + (opsional) embedding; konsolidasi anti-duplikat; supersede bukan timpa.
+`knowledge`: id, title, body, status (`proposed|approved|rejected`), proposed_by, reviewed_by, revision_of, created_at. Knowledge bersama hanya masuk lewat review owner (agentconnect/agentes-chat).
+Reflection: saat akumulasi importance di scope melewati ambang, engine membuat insight berbukti (focal questions → insight dengan pointer bukti). Refleksi pasca-thread setelah room idle.
+
+### 4.7 Budget, kuota, approval
+`usage_ledger`: agent_id, room_id, task_id, kind (`reserve|settle|release`), tokens_in, tokens_out, cost_est, created_at. Reservasi kasus-terburuk sebelum run, settle ke aktual (agentes-chat).
+`quota_snapshots`: agent_id, remaining, reset_at, source, taken_at. Pre-send guard: run ditolak sebelum pesan terbakar bila kuota habis (muse-launcher).
+`approvals`: id, room_id, requested_by, action_hash, action (JSON), status (`pending|approved|rejected|expired`), decided_by, created_at, expires_at. Approval terikat hash aksi+params, dieksekusi persis sekali (agentes-chat + MuseLink).
+
+### 4.8 Keamanan
+`api_tokens`: id, agent_id/user, token_hash (SHA-256, plaintext hanya ditampilkan sekali), scopes (JSON), created_at, revoked_at.
+Vault rahasia: `secrets` terenkripsi AES-256-GCM dengan kunci turunan dari passphrase engine (scrypt). API key tidak pernah plaintext di DB/JSON (pelajaran muse-switcher).
+
+## 5. Router & disiplin giliran
+
+Urutan pemilihan speaker (satu titik variasi, ala AutoGen):
+1. **Deterministik:** @mention eksplisit → reply-to → handoff aktif → `cause_by/watch` (agent berlangganan kind/skill tertentu, MetaGPT).
+2. **Graf transisi** per room mode workflow (AG2 TransitionGraph deklaratif).
+3. **Judge LLM** (provider-agnostic, bertipe boolean/choice/score) dengan ambang 0,5; kandidat dari kode (member + auto_reply), maks 4 agent per pesan, default 1.
+4. **Fallback rules** bila judge gagal; agent boleh `pass`.
+
+Rem berlapis (anti-loop & anti-bakar-kuota):
+- hop cap per rantai (default 20), MAX_HANDOFFS per task (default 3, bisa naik dengan approval).
+- stretch: maks 50 run otonom per room tanpa manusia → kartu "Lanjutkan?" (agentes.chat).
+- circuit breaker per room bila error beruntun.
+- pre-send quota guard + budget per pesan/ruang.
+- mode `sequential`: satu speaker bergiliran dengan deadline + heartbeat (agent-room); mode `moderator`: lead memilih.
+
+Mode grup tiga (muse-switcher): **Parallel** (semua menjawab), **Review Pipeline** (draft→critique→synthesis), **Relay** (@mention dalam jawaban memicu hop berikutnya, maks 2 target/hop).
+
+## 6. Brain adapters (satu engine, banyak otak)
+
+Antarmuka `Brain`: `run(ctx) → AsyncIterable<StreamEvent>`, `capabilities()`, `quota()`.
+- **openai-compat**: endpoint + model + key dari vault. Mencakup OpenAI, OpenRouter, Ollama (`/v1`), 9Router, LM Studio, dll. Streaming SSE.
+- **anthropic**: Messages API native, streaming.
+- **gemini**: generateContent native, streaming.
+- **cli**: menjalankan CLI lokal (mis. `codex exec`, `claude -p`) sebagai subprocess dengan timeout + parsing output; kontrak kapabilitas dinyatakan di card.
+- **muse-session** (desktop saja, fase 2): sesi muse.ai dalam partisi Electron terisolasi per akun (`persist:acc-<id>`, proxy fail-closed ala muse4ai), login manual oleh pengguna; eksekusi via bridge halaman. Dinyatakan eksplisit sebagai adapter eksperimental.
+- **mock**: deterministik untuk tes (skrip balasan + tool trace palsu).
+- **external-a2a**: agent eksternal via protokol A2A (Agent Card + task lifecycle).
+
+Tool use: agent dapat memanggil tool engine (memory.search, memory.write, task.create, handoff.ask/tell, room.post) lewat **Tool Gateway** yang memeriksa scope di DB tiap panggilan. Aksi berisiko (tulis file, eksekusi perintah, kirim keluar) melewati approval.
+
+## 7. API & protokol klien
+
+REST (JSON, token Bearer):
+- `POST /api/auth/login` (passphrase engine → token sesi), `GET /api/health`
+- Agents: CRUD + `GET /api/agents/:id/card`, `POST /api/agents/:id/test`
+- Rooms: CRUD, members, `GET /api/rooms/:id/messages?after_seq=`, `POST /api/rooms/:id/messages`
+- Tasks: CRUD, `POST /api/tasks/:id/evidence`, `POST /api/tasks/:id/verify`
+- Memory: `GET /api/memory/search?q=&scope=`, `POST /api/memory`, knowledge propose/review
+- Approvals: `GET /api/approvals`, `POST /api/approvals/:id/decide`
+- Usage: `GET /api/usage/summary`
+
+WebSocket `/ws`: klien subscribe room; server mendorong StreamEvent: `message.created`, `message.delta` (streaming token), `agent.status`, `task.updated`, `approval.requested`, `memory.written`, `routing.decided`, `presence`. Klien mengirim `room.subscribe`, `room.typing` (manusia), `message.send` (alternatif REST).
+
+## 8. Klien
+
+### Web SPA (dipakai juga Electron & Capacitor)
+Mengikuti Design Brief (`research/bedah-design-skills.md`): workspace Command 3 kolom — sidebar rooms+agents (264px), chat tengah, panel kanan agent/tugas/memori (320–360px); ⌘K command palette; task board; memory browser; settings (agents, vault, budget). Kontrak chat AI ui-craft: pixel pertama <400ms, caret streaming, tool trace inline, Retry/Regenerate/Continue terpisah, jejak aktivitas agent 2px. Dark/light dari token semantik. Mobile: tab bar ≤5, panel jadi bottom sheet.
+
+### Electron (Windows .exe + Linux)
+Main process menjalankan engine sebagai sidecar (proses Node terpisah) pada port lokal acak + token; renderer = SPA. Menu bar penuh, shortcut standar, tray opsional. Build: electron-builder (NSIS untuk Windows di pc-build; AppImage + deb untuk Linux).
+
+### Capacitor (Android .apk)
+SPA yang sama; layar koneksi pertama: alamat engine + token (disimpan di secure storage). Notifikasi approval via polling/WS. Build Gradle di pc-build (JDK 17 + Android SDK 34).
+
+## 9. Keamanan
+
+- Engine bind `127.0.0.1` secara default; akses LAN/internet hanya bila diaktifkan + token wajib.
+- Token per klien/agent, hash-only, scope irisan (MuseLink). Revoke instan.
+- Vault AES-256-GCM; passphrase tidak disimpan.
+- Approval out-of-band untuk aksi berisiko: kartu pratinjau konsekuensi, PIN opsional, shrink-only (approval hanya bisa mempersempit, tidak memperluas).
+- Permission 5 level per agent ditegakkan runtime (talk-only → full) ala agent-groupchat; kemampuan yang tak bisa ditegakkan ditampilkan grey-out, bukan disembunyikan.
+- Held actions berbasis provenance: konten dari agent/tool tidak pernah menjadi instruksi sistem (taint, HydraOps).
+- Hapus agent = hapus partisi sesi + rahasia terkait (pelajaran muse-desk).
+
+## 10. Urutan bangun
+
+1. **Core + server**: skema DB, hub, router deterministik, brain openai-compat+mock, tasks/handoff, memory FTS, budget, approvals, REST+WS, tes unit+integrasi.
+2. **Web UI**: shell 3 kolom, chat streaming, agents, tasks, memory, settings; verifikasi E2E Playwright + cek visual.
+3. **Brain tambahan**: anthropic, gemini, cli; judge LLM; reflection.
+4. **Desktop**: Electron shell + sidecar; build Linux (AppImage/deb), build Windows .exe di pc-build; verifikasi instalasi.
+5. **Android**: Capacitor + layar koneksi; build APK di pc-build; uji di emulator MuMu.
+6. **Rilis**: repo GitHub (MIT), halaman unduhan, README + panduan.
+
+Fase 2 (setelah rilis awal): adapter muse-session, A2A eksternal penuh, embedding semantik, relay mobile E2EE, Race/Split worktree.
+
+## 11. Lisensi & atribusi
+
+Kode AstaMesh ditulis clean-room. Pola dari repo MIT/Apache diadopsi dengan atribusi di `NOTICE.md`. Repo AGPL (agentes-chat, bitdance-agenthub): hanya pola yang ditiru, tidak ada kode disalin. AstaMesh dirilis MIT.
