@@ -7,10 +7,11 @@
   "scripts": {
     "start": "electron .",
     "dist:linux": "npm run prepare-sidecar && electron-builder --linux AppImage deb",
-    "dist:win": "npm run prepare-sidecar && electron-builder --win nsis",
+    "dist:win": "SIDECAR_PLATFORM=win32 npm run prepare-sidecar && electron-builder --win nsis",
     "prepare-sidecar": "node scripts/prepare-sidecar.mjs"
   },
   "devDependencies": {
+    "app-builder-bin": "^5.0.0-alpha.10",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8"
   },
@@ -41,10 +42,15 @@
       {
         "from": "../web/dist",
         "to": "web-dist"
+      },
+      {
+        "from": "sidecar/runtime",
+        "to": "server/runtime"
       }
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "artifactName": "AstaMesh-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -55,7 +61,20 @@
         "AppImage",
         "deb"
       ],
-      "category": "Utility"
+      "category": "Utility",
+      "maintainer": "Dimas Amirul Pratama <dimasamirul1899@gmail.com>",
+      "artifactName": "AstaMesh-${version}-${arch}.${ext}",
+      "executableName": "astamesh"
+    },
+    "electronVersion": "33.4.11",
+    "npmRebuild": false,
+    "deb": {
+      "packageName": "astamesh"
     }
-  }
+  },
+  "author": {
+    "name": "Dimas Amirul Pratama",
+    "email": "dimasamirul1899@gmail.com"
+  },
+  "homepage": "https://github.com/dimasamirul1899-afk/astamesh"
 }

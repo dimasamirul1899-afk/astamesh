@@ -75,7 +75,7 @@ export class CliBrain implements Brain {
       finished = true;
       notify?.();
     });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       if (code === 0) {
         push({
@@ -83,7 +83,12 @@ export class CliBrain implements Brain {
           usage: { tokensIn: Math.ceil(prompt.length / 4), tokensOut: Math.ceil(outChars / 4) },
         });
       } else {
-        push({ type: 'brain.error', message: `CLI keluar dengan kode ${code}` });
+        push({
+          type: 'brain.error',
+          message: signal
+            ? `CLI dihentikan sinyal ${signal}`
+            : `CLI keluar dengan kode ${code}`,
+        });
       }
       finished = true;
       notify?.();
@@ -91,8 +96,11 @@ export class CliBrain implements Brain {
 
     if (this.cfg.inputMode !== 'arg') {
       child.stdin.write(prompt);
-      child.stdin.end();
     }
+    // Always close stdin: CLIs like `codex exec` wait for stdin EOF even
+    // when the prompt is passed as an argument, otherwise they hang
+    // until the timeout kills them.
+    child.stdin.end();
 
     for (;;) {
       while (queue.length > 0) {

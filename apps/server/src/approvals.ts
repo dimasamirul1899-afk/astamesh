@@ -3,8 +3,14 @@ import { createHash } from 'node:crypto';
 import { nowIso, uuidv7, type Approval, type ApprovalAction } from '@astamesh/core';
 import { rowToApproval, type Db } from './db.js';
 
+// Volatile routing context (which message triggered the request) is not part
+// of the approved action itself — excluding it keeps standing approvals stable.
+const VOLATILE_PARAM_KEYS = new Set(['triggerMessageId', 'messageId']);
+
 export function hashAction(action: ApprovalAction): string {
-  const canonical = JSON.stringify({ type: action.type, params: sortKeys(action.params) });
+  const params = { ...action.params };
+  for (const k of VOLATILE_PARAM_KEYS) delete params[k];
+  const canonical = JSON.stringify({ type: action.type, params: sortKeys(params) });
   return createHash('sha256').update(canonical).digest('hex');
 }
 
@@ -28,7 +34,11 @@ export function requestApproval(
   const existing = db
     .prepare("SELECT * FROM approvals WHERE action_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
     .get(hash) as Record<string, unknown> | undefined;
-  if (existing) return rowToApproval(existing);
+  if (existing) {
+    // Same action already pending: refresh volatile context (latest trigger).
+    db.prepare('UPDATE approvals SET action = ? WHERE id = ?').run(JSON.stringify(input.action), String(existing.id));
+    return getApproval(db, String(existing.id))!;
+  }
   const id = uuidv7();
   db.prepare(
     `INSERT INTO approvals (id, room_id, requested_by, action_hash, action, status, decided_by, created_at, expires_at, executed_at)

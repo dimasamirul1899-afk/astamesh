@@ -51,14 +51,16 @@ async function startServer() {
   const port = await freePort();
   const env = {
     ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
     PORT: String(port),
     ASTAMESH_DB: path.join(userData, 'astamesh.db'),
     ASTAMESH_PASSPHRASE: loadOrCreatePassphrase(userData),
     ASTAMESH_WEB_DIST: webDist(),
     NODE_PATH: app.isPackaged ? path.join(process.resourcesPath, 'server', 'node_modules') : '',
   };
-  serverProc = spawn(process.execPath, [serverEntry()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const nodeBin = app.isPackaged
+    ? path.join(process.resourcesPath, 'server', 'runtime', process.platform === 'win32' ? 'node.exe' : 'node')
+    : process.env.ASTAMESH_NODE ?? 'node';
+  serverProc = spawn(nodeBin, [serverEntry()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   serverProc.stdout.on('data', (d) => console.log('[engine]', String(d).trim()));
   serverProc.stderr.on('data', (d) => console.error('[engine]', String(d).trim()));
   const url = `http://127.0.0.1:${port}`;
