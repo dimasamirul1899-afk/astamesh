@@ -2,9 +2,9 @@
   "name": "@astamesh/mobile",
   "version": "0.1.0",
   "private": true,
-  "description": "AstaMesh Android (Capacitor) — klien remote-engine: UI web yang sama, terhubung ke engine AstaMesh.",
+  "description": "AstaMesh Android (Capacitor) \u2014 klien remote-engine: UI web yang sama, terhubung ke engine AstaMesh.",
   "scripts": {
-    "build:web": "cd ../web && VITE_ENGINE_URL=https://astamesh.astastore.id npx vite build --outDir ../mobile/www --emptyOutDir",
+    "build:web": "cd ../web && npx cross-env VITE_ENGINE_URL=https://astamesh.astastore.id vite build --outDir ../mobile/www --emptyOutDir",
     "sync": "npx cap sync android",
     "build:apk": "npm run build:web && npx cap sync android && cd android && gradlew.bat assembleDebug"
   },
@@ -13,6 +13,7 @@
     "@capacitor/core": "^7.4.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.4.0"
+    "@capacitor/cli": "^7.4.0",
+    "cross-env": "^7.0.3"
   }
 }
