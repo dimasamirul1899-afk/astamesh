@@ -42,6 +42,8 @@ interface Store {
   queuedCount: number;
   sendMessage: (text: string) => Promise<void>;
   refreshMemory: (q: string, scope: string) => Promise<void>;
+  refreshTask: (id: string) => Promise<void>;
+  meId: string;
   agentById: (id: string) => Agent | undefined;
 }
 
@@ -56,6 +58,21 @@ export function useStore(): Store {
 function applyTheme(pref: ThemePref) {
   const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+
+/** Lampirkan pesan tool_trace engine ke pesan induknya (replyTo). */
+function mergeTraceMessages(list: Message[]): Message[] {
+  const byId = new Map(list.map((m) => [m.id, m]));
+  const out: Message[] = [];
+  for (const m of list) {
+    if (m.kind === 'tool_trace' && m.replyTo && byId.has(m.replyTo)) {
+      const parent = byId.get(m.replyTo)!;
+      parent.toolTraces = [...(parent.toolTraces ?? []), ...(m.toolTraces ?? [])];
+      continue;
+    }
+    out.push(m);
+  }
+  return out;
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -82,6 +99,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
   const queueRef = useRef<{ roomId: string; text: string }[]>([]);
+  const connectionRef = useRef(connection);
+  connectionRef.current = connection;
   const activeRoomRef = useRef<string | null>(null);
   activeRoomRef.current = activeRoomId;
 
@@ -107,14 +126,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const handleEvent = useCallback((e: StreamEvent) => {
     switch (e.type) {
-      case 'message.created':
-        setMessages((ms) => (ms.some((m) => m.id === e.message.id) ? ms : [...ms, e.message]));
+      case 'message.created': {
+        const incoming = e.message;
+        setMessages((ms) => {
+          // Pesan tool_trace engine dilampirkan ke pesan induknya
+          if (incoming.kind === 'tool_trace' && incoming.replyTo) {
+            const idx = ms.findIndex((m) => m.id === incoming.replyTo);
+            if (idx >= 0) {
+              const copy = [...ms];
+              copy[idx] = { ...copy[idx], toolTraces: [...(copy[idx].toolTraces ?? []), ...(incoming.toolTraces ?? [])] };
+              return copy;
+            }
+          }
+          if (ms.some((m) => m.id === incoming.id)) return ms;
+          // Ganti bubble provisional (id streaming ≠ id final) dari pengirim yang sama
+          const provIdx = ms.findIndex((m) => m.provisional && m.roomId === incoming.roomId && m.senderId === incoming.senderId);
+          if (provIdx >= 0) {
+            const copy = [...ms];
+            copy[provIdx] = { ...incoming, toolTraces: incoming.toolTraces ?? copy[provIdx].toolTraces };
+            return copy;
+          }
+          return [...ms, incoming];
+        });
+        setRooms((rs) => rs.map((r) => (r.id === incoming.roomId && incoming.roomId !== activeRoomRef.current
+          ? { ...r, unread: r.unread + 1, lastActivity: incoming.createdAt }
+          : r)));
         break;
+      }
       case 'message.delta':
-        setMessages((ms) => ms.map((m) => (m.id === e.messageId ? { ...m, text: m.text + e.delta, streaming: true } : m)));
+        setMessages((ms) => {
+          const idx = ms.findIndex((m) => m.id === e.messageId);
+          if (idx >= 0) {
+            const copy = [...ms];
+            copy[idx] = { ...copy[idx], text: copy[idx].text + e.delta, streaming: true };
+            return copy;
+          }
+          // Delta pertama: buat bubble provisional sampai message.created final tiba
+          const maxSeq = Math.max(0, ...ms.filter((m) => m.roomId === e.roomId).map((m) => m.seq));
+          return [...ms, {
+            id: e.messageId, roomId: e.roomId, seq: maxSeq + 1, senderId: e.agentId ?? '',
+            kind: 'chat' as const, text: e.delta, createdAt: new Date().toISOString(),
+            streaming: true, provisional: true, toolTraces: [],
+          }];
+        });
+        if (e.agentId) {
+          setAgents((as) => as.map((a) => (a.id === e.agentId ? { ...a, aiState: 'streaming', status: 'busy' } : a)));
+        }
         break;
       case 'message.done':
-        setMessages((ms) => ms.map((m) => (m.id === e.messageId ? { ...m, streaming: false } : m)));
+        setMessages((ms) => ms.map((m) => (m.id === e.messageId ? { ...m, streaming: false, provisional: false } : m)));
         break;
       case 'tool.trace':
         setMessages((ms) => ms.map((m) => {
@@ -126,13 +186,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         break;
       case 'agent.status':
-        setAgents((as) => as.map((a) => (a.id === e.agentId ? { ...a, status: e.status, aiState: e.aiState, currentTask: e.currentTask } : a)));
+        setAgents((as) => as.map((a) => {
+          if (a.id !== e.agentId) return a;
+          const aiState = a.aiState === 'streaming' && e.status === 'busy' ? 'streaming' : e.aiState;
+          return { ...a, status: e.status, aiState, currentTask: e.currentTask ?? (e.status === 'busy' ? a.currentTask : undefined) };
+        }));
         break;
       case 'task.updated':
-        setTasks((ts) => ts.map((t) => (t.id === e.task.id ? e.task : t)));
+        setTasks((ts) => {
+          const old = ts.find((t) => t.id === e.task.id);
+          const merged = old && e.task.evidence.length === 0 ? { ...e.task, evidence: old.evidence } : e.task;
+          return old ? ts.map((t) => (t.id === e.task.id ? merged : t)) : [merged, ...ts];
+        });
         break;
       case 'approval.requested':
-        setApprovals((as) => [e.approval, ...as]);
+        setApprovals((as) => (as.some((a) => a.id === e.approval.id) ? as : [e.approval, ...as]));
+        if (e.approval.roomId && e.approval.roomId !== activeRoomRef.current) {
+          toast(`Persetujuan menunggu: ${e.approval.actionTitle}`, 'info');
+        }
+        break;
+      case 'approval.decided':
+        setApprovals((as) => as.map((a) => (a.id === e.approval.id ? e.approval : a)));
         break;
       case 'memory.written':
         setMemory((ms) => [e.item, ...ms]);
@@ -140,23 +214,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case 'presence':
         setOnline(e.online);
         break;
+      case 'room.typing':
+        setAgents((as) => as.map((a) => (a.id === e.agentId && a.kind === 'human'
+          ? { ...a, aiState: e.typing ? 'composing' : 'idle' }
+          : a)));
+        break;
+      case 'error':
+        toast(e.message, 'error', e.errorId);
+        break;
     }
-  }, []);
+  }, [toast]);
 
   const loadAll = useCallback(async (c: AstaClient) => {
     setLoading(true);
     setLoadError(null);
+    if (connectionRef.current.mode === 'engine' && !connectionRef.current.token) {
+      setLoadError({ message: 'Masuk dengan passphrase engine untuk memulai.', errorId: 'ERR-AUTH' });
+      setConnected(false);
+      setLoading(false);
+      return;
+    }
     try {
       const [ag, rm, tk, mem, kn, ap, us] = await Promise.all([
         c.listAgents(), c.listRooms(), c.listTasks(), c.searchMemory(''), c.listKnowledge(), c.listApprovals(), c.usage(),
       ]);
       setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem); setKnowledge(kn); setApprovals(ap); setUsage(us);
+      c.subscribeRooms(rm.map((r) => r.id));
       const first = rm[1]?.id ?? rm[0]?.id ?? null;
       setActiveRoomIdState(first);
       if (first) {
         const all: Message[] = [];
         for (const r of rm) all.push(...(await c.listMessages(r.id)));
-        setMessages(all.sort((a, b) => a.seq - b.seq));
+        setMessages(mergeTraceMessages(all.sort((a, b) => a.seq - b.seq)));
       }
       setConnected(true);
     } catch (err) {
@@ -199,9 +288,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [client, toast]);
 
-  // Kirim ulang antrean saat kembali online
+  // Kirim ulang antrean saat kembali online + ambil pesan yang terlewat
+  const wasOffline = useRef(false);
   useEffect(() => {
-    if (!online || queueRef.current.length === 0) return;
+    if (!online) { wasOffline.current = true; return; }
+    if (wasOffline.current && connected) {
+      wasOffline.current = false;
+      void (async () => {
+        try {
+          const fresh: Message[] = [];
+          for (const r of rooms) fresh.push(...(await client.listMessages(r.id)));
+          setMessages((ms) => {
+            const known = new Set(ms.map((m) => m.id));
+            const missing = mergeTraceMessages(fresh.filter((m) => !known.has(m.id)));
+            return missing.length ? [...ms, ...missing].sort((a, b) => a.seq - b.seq) : ms;
+          });
+        } catch { /* refetch gagal — WS berikutnya akan menyusul */ }
+      })();
+    }
+    if (queueRef.current.length === 0) return;
     const items = [...queueRef.current];
     queueRef.current = [];
     setQueuedCount(0);
@@ -212,14 +317,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setQueuedCount(queueRef.current.length);
       if (items.length) toast(`${items.length} pesan antrean terkirim.`, 'success');
     })();
-  }, [online, client, toast]);
+  }, [online, client, toast, rooms, connected]);
 
   const refreshMemory = useCallback(async (q: string, scope: string) => {
     try { setMemory(await client.searchMemory(q, scope)); }
     catch (err) { const e = err as { message?: string; errorId?: string }; toast(e.message ?? 'Pencarian memori gagal.', 'error', e.errorId); }
   }, [client, toast]);
 
+  const refreshTask = useCallback(async (id: string) => {
+    try {
+      const t = await client.getTask(id);
+      setTasks((ts) => ts.map((x) => (x.id === id ? t : x)));
+    } catch { /* detail tetap memakai data yang ada */ }
+  }, [client]);
+
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
+  const meId = useMemo(() => agents.find((a) => a.kind === 'human')?.id ?? 'user', [agents]);
 
   const value = useMemo<Store>(() => ({
     client, connection, setConnection, connected, online, loading, loadError,
@@ -228,8 +341,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, refreshMemory, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, agentById]);
+    sendMessage, refreshMemory, refreshTask, meId, agentById,
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,7 +1,82 @@
+import { useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { Hash, Plus, Settings, Bot, Search, X, ListChecks, Brain } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Avatar, Button, CategoryLabel, IconButton, SkeletonRows, cx } from './ui';
+import { Avatar, Button, CategoryLabel, Field, IconButton, SkeletonRows, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
+
+function CreateRoomDialog() {
+  const s = useStore();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [topic, setTopic] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const candidates = s.agents.filter((a) => a.kind !== 'human');
+
+  const toggle = (id: string) => setPicked((p) => {
+    const next = new Set(p);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const room = await s.client.createRoom(name.trim(), topic.trim(), [...picked]);
+      s.toast(`Room "${room.name}" dibuat.`, 'success');
+      setOpen(false); setName(''); setTopic(''); setPicked(new Set());
+      s.retryLoad();
+      setTimeout(() => s.setActiveRoomId(room.id), 400);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal membuat room.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Trigger asChild>
+        <span>
+          <IconButton label="Buat room"><Plus size={16} /></IconButton>
+        </span>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[var(--radius-modal)] bg-overlay p-5 shadow-overlay" aria-describedby={undefined}>
+          <Dialog.Title className="text-base font-semibold">Buat room</Dialog.Title>
+          <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <Field label="Nama room">
+              <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Rilis v1" />
+            </Field>
+            <Field label="Topik">
+              <input value={topic} onChange={(e) => setTopic(e.target.value)} className={inputCls} placeholder="Ruang kerja untuk apa?" />
+            </Field>
+            <fieldset>
+              <legend className="mb-1.5 text-[13px] font-medium">Undang agent</legend>
+              <ul className="space-y-1">
+                {candidates.map((a) => (
+                  <li key={a.id}>
+                    <label className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--radius-button)] px-2 hover:bg-hover">
+                      <input type="checkbox" checked={picked.has(a.id)} onChange={() => toggle(a.id)} className="h-4 w-4 accent-[var(--accent)]" />
+                      <Avatar agent={a} size={24} />
+                      <span className="text-sm">{a.displayName}</span>
+                      <span className="text-xs text-ink-3">{a.handle}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </fieldset>
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Buat room</Button>
+              <Dialog.Close asChild><Button variant="ghost">Batalkan</Button></Dialog.Close>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
 
 export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const s = useStore();
@@ -33,17 +108,15 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
             className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-input)] bg-sunken px-3 text-sm text-ink-3 shadow-[inset_0_0_0_1px_var(--border-hairline)] hover:text-ink-2"
           >
             <Search size={15} aria-hidden />
-            Cari room, agent, aksi
-            <kbd className="mono ml-auto rounded bg-raised px-1.5 py-0.5 text-[11px] text-ink-2 shadow-card">Ctrl K</kbd>
+            <span className="truncate whitespace-nowrap">Cari room, agent, aksi</span>
+            <kbd className="mono ml-auto shrink-0 rounded bg-raised px-1.5 py-0.5 text-[11px] whitespace-nowrap text-ink-2 shadow-card">Ctrl K</kbd>
           </button>
         </div>
 
         <div className="scroll-area flex-1 overflow-y-auto pb-3">
           <div className="flex items-center justify-between pr-2">
             <CategoryLabel>Rooms</CategoryLabel>
-            <IconButton label="Buat room" onClick={() => s.toast('Pembuatan room tersedia setelah engine terhubung penuh.', 'info')}>
-              <Plus size={16} />
-            </IconButton>
+            <CreateRoomDialog />
           </div>
           {s.loading ? <SkeletonRows rows={4} /> : (
             <ul className="space-y-0.5 px-2">
@@ -136,9 +209,9 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
 
         <div className="border-t border-line p-3">
           <div className="flex items-center gap-2.5">
-            <Avatar agent={s.agentById('human-bung')} size={30} />
+            <Avatar agent={s.agentById(s.meId)} size={30} />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">Bung Asta</p>
+              <p className="truncate text-sm font-medium">{s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
               <p className="tnum truncate text-xs text-ink-3">
                 {s.usage ? `${fmtNumber(s.usage.tokensToday)} token hari ini` : 'Memuat penggunaan…'}
               </p>

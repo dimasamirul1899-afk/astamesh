@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react';
 import { Paperclip, SendHorizonal, Square } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, cx } from './ui';
-import { ME_ID } from '../lib/mock';
 
 export function Composer() {
   const s = useStore();
@@ -101,7 +100,7 @@ export function Composer() {
             }}
           />
           {streaming ? (
-            <Button variant="danger" onClick={() => void s.client.stopRun(s.activeRoomId ?? '')} aria-label="Hentikan agent yang sedang menulis">
+            <Button variant="danger" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
               <Square size={14} aria-hidden /> Stop
             </Button>
           ) : (
@@ -115,7 +114,7 @@ export function Composer() {
           {s.queuedCount > 0 && <span className="tnum">{s.queuedCount} pesan menunggu koneksi</span>}
         </p>
       </div>
-      <span className="sr-only">Pengguna saat ini: {ME_ID}</span>
+      <span className="sr-only">Pengguna saat ini: {s.meId}</span>
     </div>
   );
 }

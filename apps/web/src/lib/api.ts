@@ -1,6 +1,6 @@
-// Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7.
-// Mode mock (VITE_MOCK=1 atau dipilih di layar koneksi): engine simulasi lokal
-// dengan streaming, tool trace, dan perubahan status agent.
+// Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
+// server terverifikasi (packages/core events/types, apps/server routes).
+// Mode mock (VITE_MOCK=1 atau dipilih di layar koneksi): engine simulasi lokal.
 import type {
   Agent, Approval, ContextItem, KnowledgeItem, Message, Room, StreamEvent, Task, ToolTrace, UsageSummary,
 } from './types';
@@ -13,6 +13,7 @@ export interface ConnectionConfig {
 }
 
 const LS_KEY = 'astamesh.connection';
+export const DEFAULT_ENGINE_URL = 'http://127.0.0.1:8787';
 
 export function loadConnection(): ConnectionConfig {
   try {
@@ -20,7 +21,7 @@ export function loadConnection(): ConnectionConfig {
     if (raw) return JSON.parse(raw) as ConnectionConfig;
   } catch { /* abaikan */ }
   const mockEnv = import.meta.env.VITE_MOCK === '1';
-  return { mode: mockEnv ? 'mock' : 'engine', baseUrl: 'http://localhost:4310', token: '' };
+  return { mode: mockEnv ? 'mock' : 'engine', baseUrl: DEFAULT_ENGINE_URL, token: '' };
 }
 
 export function saveConnection(c: ConnectionConfig) {
@@ -35,27 +36,59 @@ export class ApiError extends Error {
   }
 }
 
+export async function loginEngine(baseUrl: string, passphrase: string): Promise<{ token: string; agentId: string }> {
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passphrase }),
+    });
+  } catch {
+    throw new ApiError(`Engine di ${baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
+  }
+  const body = (await res.json().catch(() => ({}))) as { token?: string; agentId?: string; error?: string };
+  if (!res.ok || !body.token) throw new ApiError(body.error ?? `Login gagal (${res.status}).`);
+  return { token: body.token, agentId: body.agentId ?? 'user' };
+}
+
 type Listener = (e: StreamEvent) => void;
+
+export interface CreateAgentInput {
+  displayName: string;
+  handle: string;
+  kind: 'api' | 'cli' | 'mock';
+  brainType: 'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock';
+  endpoint?: string;
+  model?: string;
+  command?: string;
+  skills: string[];
+  apiKey?: string;
+}
 
 export interface AstaClient {
   health(): Promise<{ ok: boolean; latencyMs: number }>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
+  createRoom(name: string, topic: string, memberIds: string[]): Promise<Room>;
   listMessages(roomId: string, afterSeq?: number): Promise<Message[]>;
   sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message>;
   listTasks(): Promise<Task[]>;
+  getTask(id: string): Promise<Task>;
   submitEvidence(taskId: string, kind: string, payload: string): Promise<Task>;
   verifyTask(taskId: string): Promise<Task>;
   searchMemory(q: string, scope?: string): Promise<ContextItem[]>;
   listKnowledge(): Promise<KnowledgeItem[]>;
+  proposeKnowledge(title: string, body: string): Promise<KnowledgeItem>;
   reviewKnowledge(id: string, approve: boolean): Promise<KnowledgeItem>;
   listApprovals(): Promise<Approval[]>;
   decideApproval(id: string, approve: boolean): Promise<Approval>;
   usage(): Promise<UsageSummary>;
-  createAgent(input: Partial<Agent> & { apiKey?: string }): Promise<Agent>;
+  createAgent(input: CreateAgentInput): Promise<Agent>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
+  subscribeRooms(ids: string[]): void;
   setOnline(v: boolean): void;
 }
 
@@ -79,16 +112,29 @@ class MockClient implements AstaClient {
 
   private emit(e: StreamEvent) { this.listeners.forEach((fn) => fn(e)); }
   subscribe(fn: Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
+  subscribeRooms() { /* mock: semua room disiarkan */ }
   setOnline(v: boolean) { this.online = v; this.emit({ type: 'presence', online: v }); }
 
   async health() { await delay(180); return { ok: true, latencyMs: 24 }; }
   async listAgents() { await delay(220); return structuredClone(this.agents); }
   async listRooms() { await delay(220); return structuredClone(this.rooms); }
+  async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
+    await delay(200);
+    const room: Room = { id: nextId('room'), name, topic, mode: 'open', memberIds: [ME_ID, ...memberIds], unread: 0, lastActivity: new Date().toISOString(), stretchCount: 0, budgetUsed: 0 };
+    this.rooms.push(room);
+    return structuredClone(room);
+  }
   async listMessages(roomId: string, afterSeq = 0) {
     await delay(200);
     return structuredClone(this.messages.filter((m) => m.roomId === roomId && m.seq > afterSeq));
   }
   async listTasks() { await delay(200); return structuredClone(this.tasks); }
+  async getTask(id: string): Promise<Task> {
+    await delay(120);
+    const t = this.tasks.find((x) => x.id === id);
+    if (!t) throw new ApiError('Tugas tidak ditemukan.');
+    return structuredClone(t);
+  }
   async searchMemory(q: string, scope?: string) {
     await delay(160);
     const needle = q.trim().toLowerCase();
@@ -97,6 +143,12 @@ class MockClient implements AstaClient {
       (!needle || m.text.toLowerCase().includes(needle) || m.keywords.some((k) => k.includes(needle)))));
   }
   async listKnowledge() { await delay(160); return structuredClone(this.knowledge); }
+  async proposeKnowledge(title: string, body: string): Promise<KnowledgeItem> {
+    await delay(180);
+    const k: KnowledgeItem = { id: nextId('kn'), title, body, status: 'proposed', proposedBy: ME_ID, createdAt: new Date().toISOString() };
+    this.knowledge.unshift(k);
+    return structuredClone(k);
+  }
   async listApprovals() { await delay(160); return structuredClone(this.approvals); }
   async usage() { await delay(160); return structuredClone(mockUsage); }
 
@@ -152,7 +204,6 @@ class MockClient implements AstaClient {
     this.messages.push(msg);
     this.emit({ type: 'message.created', message: structuredClone(msg) });
 
-    // Tool trace pertama
     this.setAgentState(agent.id, 'tool-calling', 'busy', 'Membaca memori room');
     const trace: ToolTrace = { id: nextId('t'), title: 'Mencari memori', target: `scope /room/${roomId}`, status: 'running' };
     msg.toolTraces = [trace];
@@ -161,15 +212,14 @@ class MockClient implements AstaClient {
     trace.status = 'ok'; trace.durationMs = 874; trace.detail = '3 context item relevan (skor komposit tertinggi 8,4)';
     this.emit({ type: 'tool.trace', messageId: msg.id, roomId, trace: structuredClone(trace) });
 
-    // Streaming token
     this.setAgentState(agent.id, 'streaming', 'busy', 'Menulis jawaban');
     const words = fullText.split(' ');
     for (let i = 0; i < words.length; i += 2) {
       if (this.stopped.has(roomId)) break;
       const chunk = words.slice(i, i + 2).join(' ') + (i + 2 < words.length ? ' ' : '');
       msg.text += chunk;
-      this.emit({ type: 'message.delta', messageId: msg.id, roomId, delta: chunk });
-      await delay(55);
+      this.emit({ type: 'message.delta', messageId: msg.id, roomId, agentId: agent.id, delta: chunk });
+      await delay(110);
     }
     msg.streaming = false;
     this.emit({ type: 'message.done', messageId: msg.id, roomId });
@@ -225,21 +275,22 @@ class MockClient implements AstaClient {
     const a = this.approvals.find((x) => x.id === id);
     if (!a) throw new ApiError('Approval tidak ditemukan.');
     a.status = approve ? 'approved' : 'rejected';
+    this.emit({ type: 'approval.decided', approval: structuredClone(a) });
     return structuredClone(a);
   }
 
-  async createAgent(input: Partial<Agent> & { apiKey?: string }): Promise<Agent> {
+  async createAgent(input: CreateAgentInput): Promise<Agent> {
     await delay(300);
     const agent: Agent = {
       id: nextId('agent'),
-      handle: input.handle ?? '@agent-baru',
-      displayName: input.displayName ?? 'Agent baru',
-      hue: input.hue ?? 210,
-      kind: input.kind ?? 'api',
+      handle: input.handle.startsWith('@') ? input.handle : `@${input.handle}`,
+      displayName: input.displayName,
+      hue: 210,
+      kind: input.kind === 'mock' ? 'api' : input.kind,
       status: 'online',
       aiState: 'idle',
-      model: input.model,
-      card: input.card ?? { skills: [], tags: [], capabilities: [] },
+      model: input.model ?? input.brainType,
+      card: { skills: input.skills, tags: [], capabilities: ['memory.search'] },
       tokensToday: 0,
       secretStored: Boolean(input.apiKey),
     };
@@ -256,11 +307,187 @@ class MockClient implements AstaClient {
   }
 }
 
+/* ---------------- Pemetaan payload server → model UI ---------------- */
+
+type Raw = Record<string, unknown>;
+const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d);
+const num = (v: unknown, d = 0) => (typeof v === 'number' ? v : d);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+function mapAgent(raw: Raw, tokensToday = 0): Agent {
+  const card = (raw.card ?? {}) as Raw;
+  const caps = (card.capabilities ?? {}) as Raw;
+  const brainConfig = (raw.brainConfig ?? {}) as Raw;
+  const status = str(raw.status, 'offline') as Agent['status'];
+  return {
+    id: str(raw.id),
+    handle: `@${str(raw.handle)}`,
+    displayName: str(raw.displayName, str(raw.handle)),
+    hue: num(raw.avatarHue, 210),
+    kind: str(raw.kind, 'api') as Agent['kind'],
+    status,
+    aiState: status === 'busy' ? 'thinking' : 'idle',
+    model: str(brainConfig.model) || str(raw.brainType),
+    card: {
+      skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
+      tags: arr(card.tags).map((t) => str(t)),
+      capabilities: Object.entries(caps).filter(([, v]) => v === true).map(([k]) => k),
+      description: str(card.description) || undefined,
+    },
+    tokensToday,
+    secretStored: str(raw.brainType) === 'mock' ? false : undefined,
+  };
+}
+
+function mapRoom(raw: Raw): Room {
+  const members = arr(raw.members) as Raw[];
+  return {
+    id: str(raw.id),
+    name: str(raw.name),
+    topic: str(raw.topic),
+    mode: str(raw.mode, 'open') as Room['mode'],
+    memberIds: members.map((m) => str(m.agentId)),
+    unread: 0,
+    lastActivity: str(raw.createdAt, new Date().toISOString()),
+    stretchCount: 0,
+    budgetUsed: 0,
+  };
+}
+
+function partsText(parts: unknown): string {
+  return arr(parts)
+    .filter((p) => (p as Raw).type === 'text')
+    .map((p) => str((p as Raw).text))
+    .join('\n');
+}
+
+function mapMessage(raw: Raw): Message {
+  const kind = str(raw.kind, 'chat') as Message['kind'];
+  const text = partsText(raw.parts);
+  const m: Message = {
+    id: str(raw.id),
+    roomId: str(raw.roomId),
+    seq: num(raw.seq),
+    senderId: str(raw.senderId),
+    kind,
+    text,
+    createdAt: str(raw.createdAt, new Date().toISOString()),
+    replyTo: typeof raw.replyTo === 'string' ? raw.replyTo : undefined,
+    taskId: typeof raw.taskId === 'string' ? raw.taskId : undefined,
+    sendState: 'sent',
+  };
+  if (kind === 'tool_trace') {
+    m.toolTraces = text.split('\n').filter(Boolean).map((line, i) => {
+      const toolMatch = line.match(/^tool:\s*([a-zA-Z0-9_.-]+)\((.*)\)$/);
+      if (toolMatch) {
+        return { id: `${m.id}-t${i}`, title: `Menjalankan ${toolMatch[1]}`, target: toolMatch[2].slice(0, 120), status: 'ok' as const, detail: line };
+      }
+      const named = line.match(/\b(memory|task|handoff|room|approval)\.[a-z_]+\b/);
+      if (named) {
+        return { id: `${m.id}-t${i}`, title: `Menjalankan ${named[0]}`, target: line.replace(named[0], '').trim().slice(0, 120) || named[0], status: 'ok' as const, detail: line };
+      }
+      return { id: `${m.id}-t${i}`, title: 'Jejak alat', target: line.slice(0, 120), status: 'ok' as const, detail: line };
+    });
+  }
+  return m;
+}
+
+function contractInputs(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x));
+  if (typeof v === 'string') return [v];
+  if (v && typeof v === 'object') return [JSON.stringify(v).slice(0, 200)];
+  return [];
+}
+
+function mapTask(raw: Raw, evidence: Task['evidence'] = []): Task {
+  const contract = (raw.contract ?? {}) as Raw;
+  return {
+    id: str(raw.id),
+    roomId: str(raw.roomId),
+    title: str(raw.title),
+    status: str(raw.status, 'submitted') as Task['status'],
+    ownerId: str(raw.ownerAgent),
+    verifierId: typeof raw.verifierAgent === 'string' ? raw.verifierAgent : undefined,
+    contract: {
+      inputs: contractInputs(contract.inputs),
+      expectedOutputs: arr(contract.expectedOutputs).map((x) => str(x)),
+      acceptanceCriteria: arr(contract.acceptanceCriteria).map((x) => str(x)),
+      requiredCommands: arr(contract.requiredCommands).map((x) => str(x)),
+    },
+    evidence,
+    createdAt: str(raw.createdAt),
+    updatedAt: str(raw.updatedAt),
+  };
+}
+
+function mapEvidence(raw: Raw): Task['evidence'][number] {
+  return {
+    id: str(raw.id),
+    taskId: str(raw.taskId),
+    agentId: str(raw.agentId),
+    kind: str(raw.kind, 'note') as Task['evidence'][number]['kind'],
+    payload: str(raw.payload),
+    createdAt: str(raw.createdAt),
+  };
+}
+
+function scopeCategory(scope: string): ContextItem['scope'] {
+  if (scope.startsWith('/room/')) return 'room';
+  if (scope.startsWith('/agent/')) return 'agent';
+  if (scope.startsWith('/user/')) return 'user';
+  return 'global';
+}
+
+function mapMemory(raw: Raw): ContextItem {
+  const scope = str(raw.scope, '/global');
+  return {
+    id: str(raw.id),
+    scope: scopeCategory(scope),
+    scopeLabel: scope,
+    kind: str(raw.kind, 'observation') as ContextItem['kind'],
+    text: str(raw.text),
+    evidenceRank: str(raw.evidenceRank, 'agent') as ContextItem['evidenceRank'],
+    importance: num(raw.importance, 5),
+    keywords: arr(raw.keywords).map((k) => str(k)),
+    createdAt: str(raw.createdAt),
+    feedback: (raw.feedback as ContextItem['feedback']) ?? null,
+  };
+}
+
+function mapKnowledge(raw: Raw): KnowledgeItem {
+  return {
+    id: str(raw.id),
+    title: str(raw.title),
+    body: str(raw.body),
+    status: str(raw.status, 'proposed') as KnowledgeItem['status'],
+    proposedBy: str(raw.proposedBy),
+    createdAt: str(raw.createdAt),
+  };
+}
+
+function mapApproval(raw: Raw): Approval {
+  const action = (raw.action ?? {}) as Raw;
+  const params = (action.params ?? {}) as Raw;
+  return {
+    id: str(raw.id),
+    roomId: typeof raw.roomId === 'string' ? raw.roomId : '',
+    requestedBy: str(raw.requestedBy),
+    actionTitle: str(action.summary, str(action.type, 'Aksi')),
+    consequence: `Jenis aksi: ${str(action.type, '—')}. Dieksekusi persis sekali setelah disetujui.`,
+    detail: JSON.stringify(params),
+    status: str(raw.status, 'pending') as Approval['status'],
+    createdAt: str(raw.createdAt),
+    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : new Date(Date.now() + 15 * 60_000).toISOString(),
+  };
+}
+
 /* ---------------- Engine nyata (REST + WS) ---------------- */
 
 class EngineClient implements AstaClient {
   private listeners = new Set<Listener>();
   private ws: WebSocket | null = null;
+  private roomIds = new Set<string>();
+  private closed = false;
   constructor(private cfg: ConnectionConfig) { this.connectWs(); }
 
   private headers() {
@@ -273,56 +500,247 @@ class EngineClient implements AstaClient {
     } catch {
       throw new ApiError(`Engine di ${this.cfg.baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
     }
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new ApiError(`Engine menolak permintaan (${res.status}). ${body.slice(0, 160)}`);
-    }
-    return res.json() as Promise<T>;
+    const body = (await res.json().catch(() => ({}))) as Raw;
+    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`);
+    return body as T;
   }
+
   private connectWs() {
+    if (this.closed || !this.cfg.token) return; // tanpa token: WS pasti 401, tunggu login
     try {
-      const url = this.cfg.baseUrl.replace(/^http/, 'ws').replace(/\/$/, '') + `/ws${this.cfg.token ? `?token=${encodeURIComponent(this.cfg.token)}` : ''}`;
+      const tokenQs = this.cfg.token ? `?token=${encodeURIComponent(this.cfg.token)}` : '';
+      const url = this.cfg.baseUrl
+        ? this.cfg.baseUrl.replace(/^http/, 'ws').replace(/\/$/, '') + `/ws${tokenQs}`
+        : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${tokenQs}`;
       this.ws = new WebSocket(url);
-      this.ws.onmessage = (ev) => {
-        try { const e = JSON.parse(ev.data as string) as StreamEvent; this.listeners.forEach((fn) => fn(e)); } catch { /* abaikan frame rusak */ }
+      this.ws.onopen = () => {
+        this.listeners.forEach((fn) => fn({ type: 'presence', online: true }));
+        this.roomIds.forEach((id) => this.sendSubscribe(id));
       };
-      this.ws.onclose = () => { this.listeners.forEach((fn) => fn({ type: 'presence', online: false })); setTimeout(() => this.connectWs(), 3000); };
-      this.ws.onopen = () => this.listeners.forEach((fn) => fn({ type: 'presence', online: true }));
+      this.ws.onmessage = (ev) => {
+        try { this.dispatch(JSON.parse(ev.data as string) as Raw); } catch { /* abaikan frame rusak */ }
+      };
+      this.ws.onclose = () => {
+        this.listeners.forEach((fn) => fn({ type: 'presence', online: false }));
+        if (!this.closed) setTimeout(() => this.connectWs(), 3000);
+      };
+      this.ws.onerror = () => { try { this.ws?.close(); } catch { /* abaikan */ } };
     } catch { /* WS gagal — REST tetap jalan */ }
   }
+
+  private sendSubscribe(roomId: string) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
+  }
+
+  subscribeRooms(ids: string[]) {
+    ids.forEach((id) => { if (!this.roomIds.has(id)) { this.roomIds.add(id); this.sendSubscribe(id); } });
+  }
+
+  private dispatch(raw: Raw) {
+    const type = str(raw.type);
+    const emit = (e: StreamEvent) => this.listeners.forEach((fn) => fn(e));
+    switch (type) {
+      case 'message.created':
+        emit({ type: 'message.created', message: mapMessage((raw.message ?? {}) as Raw) });
+        break;
+      case 'message.delta':
+        emit({ type: 'message.delta', messageId: str(raw.messageId), roomId: str(raw.roomId), agentId: str(raw.agentId), delta: str(raw.delta) });
+        break;
+      case 'agent.status': {
+        const status = str(raw.status, 'online') as Agent['status'];
+        emit({ type: 'agent.status', agentId: str(raw.agentId), status, aiState: status === 'busy' ? 'thinking' : 'idle' });
+        break;
+      }
+      case 'presence':
+        for (const a of arr(raw.agents) as Raw[]) {
+          const status = str(a.status, 'offline') as Agent['status'];
+          emit({ type: 'agent.status', agentId: str(a.agentId), status, aiState: status === 'busy' ? 'thinking' : 'idle' });
+        }
+        emit({ type: 'presence', online: true });
+        break;
+      case 'task.updated':
+        emit({ type: 'task.updated', task: mapTask((raw.task ?? {}) as Raw) });
+        break;
+      case 'approval.requested':
+        emit({ type: 'approval.requested', approval: mapApproval((raw.approval ?? {}) as Raw) });
+        break;
+      case 'approval.decided':
+        emit({ type: 'approval.decided', approval: mapApproval((raw.approval ?? {}) as Raw) });
+        break;
+      case 'memory.written':
+        emit({ type: 'memory.written', item: mapMemory((raw.item ?? {}) as Raw) });
+        break;
+      case 'room.typing':
+        emit({ type: 'room.typing', roomId: str(raw.roomId), agentId: str(raw.agentId), typing: raw.typing === true });
+        break;
+      case 'error':
+        emit({ type: 'error', message: str(raw.message, 'Engine melaporkan kesalahan.') });
+        break;
+      default:
+        break; // routing.decided dll. tidak ditampilkan
+    }
+  }
+
   subscribe(fn: Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   setOnline() { /* kehadiran ditentukan WS */ }
 
   async health() { const t = performance.now(); await this.req('/api/health'); return { ok: true, latencyMs: Math.round(performance.now() - t) }; }
-  listAgents() { return this.req<Agent[]>('/api/agents'); }
-  listRooms() { return this.req<Room[]>('/api/rooms'); }
-  listMessages(roomId: string, afterSeq = 0) { return this.req<Message[]>(`/api/rooms/${roomId}/messages?after_seq=${afterSeq}`); }
-  sendMessage(roomId: string, text: string, replyTo?: string) {
-    return this.req<Message>(`/api/rooms/${roomId}/messages`, { method: 'POST', body: JSON.stringify({ text, reply_to: replyTo }) });
+
+  async listAgents(): Promise<Agent[]> {
+    const [agentsRes, usage] = await Promise.all([
+      this.req<{ agents: Raw[] }>('/api/agents'),
+      this.usage().catch(() => ({ tokensToday: 0, costToday: 0, perAgent: [] })),
+    ]);
+    const tokens = new Map(usage.perAgent.map((p) => [p.agentId, p.tokens]));
+    const agents = agentsRes.agents.map((a) => mapAgent(a, tokens.get(str(a.id)) ?? 0));
+    // Kuota per agent (snapshot terakhir) — best effort
+    await Promise.all(agents.filter((a) => a.kind !== 'human').map(async (a) => {
+      try {
+        const r = await this.req<{ quota: Raw | null }>(`/api/agents/${a.id}`);
+        const rem = r.quota?.remaining;
+        if (typeof rem === 'number' && rem >= 0 && rem <= 100) a.quotaRemaining = rem;
+        if (typeof r.quota?.resetAt === 'string') a.quotaResetAt = r.quota.resetAt;
+      } catch { /* kuota opsional */ }
+    }));
+    return agents;
   }
-  listTasks() { return this.req<Task[]>('/api/tasks'); }
-  submitEvidence(taskId: string, kind: string, payload: string) {
-    return this.req<Task>(`/api/tasks/${taskId}/evidence`, { method: 'POST', body: JSON.stringify({ kind, payload }) });
+
+  async listRooms(): Promise<Room[]> {
+    const r = await this.req<{ rooms: Raw[] }>('/api/rooms');
+    return r.rooms.map(mapRoom);
   }
-  verifyTask(taskId: string) { return this.req<Task>(`/api/tasks/${taskId}/verify`, { method: 'POST', body: '{}' }); }
-  searchMemory(q: string, scope?: string) {
-    const p = new URLSearchParams({ q }); if (scope && scope !== 'all') p.set('scope', scope);
-    return this.req<ContextItem[]>(`/api/memory/search?${p}`);
+
+  async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
+    const r = await this.req<{ room: Raw; members: Raw[] }>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ name, topic, mode: 'open', groupMode: 'relay', memberIds }),
+    });
+    return mapRoom({ ...r.room, members: r.members });
   }
-  listKnowledge() { return this.req<KnowledgeItem[]>('/api/memory/knowledge'); }
-  reviewKnowledge(id: string, approve: boolean) {
-    return this.req<KnowledgeItem>(`/api/memory/knowledge/${id}/review`, { method: 'POST', body: JSON.stringify({ approve }) });
+
+  async listMessages(roomId: string, afterSeq = 0): Promise<Message[]> {
+    const r = await this.req<{ messages: Raw[] }>(`/api/rooms/${roomId}/messages?after_seq=${afterSeq}&limit=200`);
+    return r.messages.map(mapMessage);
   }
-  listApprovals() { return this.req<Approval[]>('/api/approvals'); }
-  decideApproval(id: string, approve: boolean) {
-    return this.req<Approval>(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ approve }) });
+
+  async sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message> {
+    const r = await this.req<{ message: Raw }>(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text, replyTo: replyTo ?? null }),
+    });
+    return mapMessage(r.message);
   }
-  usage() { return this.req<UsageSummary>('/api/usage/summary'); }
-  createAgent(input: Partial<Agent> & { apiKey?: string }) {
-    return this.req<Agent>('/api/agents', { method: 'POST', body: JSON.stringify(input) });
+
+  async listTasks(): Promise<Task[]> {
+    const r = await this.req<{ tasks: Raw[] }>('/api/tasks');
+    return r.tasks.map((t) => mapTask(t));
   }
-  testAgent(id: string) { return this.req<{ ok: boolean; detail: string }>(`/api/agents/${id}/test`, { method: 'POST', body: '{}' }); }
-  async stopRun(roomId: string) { await this.req(`/api/rooms/${roomId}/stop`, { method: 'POST', body: '{}' }); }
+
+  async getTask(id: string): Promise<Task> {
+    const r = await this.req<{ task: Raw; evidence: Raw[] }>(`/api/tasks/${id}`);
+    return mapTask(r.task, r.evidence.map(mapEvidence));
+  }
+
+  async submitEvidence(taskId: string, kind: string, payload: string): Promise<Task> {
+    await this.req(`/api/tasks/${taskId}/evidence`, { method: 'POST', body: JSON.stringify({ kind, payload }) });
+    return this.getTask(taskId);
+  }
+
+  async verifyTask(taskId: string): Promise<Task> {
+    await this.req(`/api/tasks/${taskId}/verify`, { method: 'POST', body: JSON.stringify({ decision: 'approve' }) });
+    return this.getTask(taskId);
+  }
+
+  async searchMemory(q: string, scope?: string): Promise<ContextItem[]> {
+    const p = new URLSearchParams({ q, limit: '50' });
+    const r = await this.req<{ results: Raw[] }>(`/api/memory/search?${p}`);
+    const items = r.results.map(mapMemory);
+    return scope && scope !== 'all' ? items.filter((i) => i.scope === scope) : items;
+  }
+
+  async listKnowledge(): Promise<KnowledgeItem[]> {
+    const r = await this.req<{ knowledge: Raw[] }>('/api/knowledge');
+    return r.knowledge.map(mapKnowledge);
+  }
+
+  async proposeKnowledge(title: string, body: string): Promise<KnowledgeItem> {
+    const r = await this.req<{ knowledge: Raw }>('/api/knowledge', { method: 'POST', body: JSON.stringify({ title, body }) });
+    return mapKnowledge(r.knowledge);
+  }
+
+  async reviewKnowledge(id: string, approve: boolean): Promise<KnowledgeItem> {
+    const r = await this.req<{ knowledge: Raw }>(`/api/knowledge/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision: approve ? 'approve' : 'reject' }),
+    });
+    return mapKnowledge(r.knowledge);
+  }
+
+  async listApprovals(): Promise<Approval[]> {
+    const r = await this.req<{ approvals: Raw[] }>('/api/approvals');
+    return r.approvals.map(mapApproval);
+  }
+
+  async decideApproval(id: string, approve: boolean): Promise<Approval> {
+    const r = await this.req<{ approval: Raw }>(`/api/approvals/${id}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision: approve ? 'approve' : 'reject' }),
+    });
+    return mapApproval(r.approval);
+  }
+
+  async usage(): Promise<UsageSummary> {
+    const r = await this.req<{ usage: Raw[] }>('/api/usage/summary');
+    const perAgent = r.usage.map((u) => ({ agentId: str(u.agentId), tokens: num(u.tokensIn) + num(u.tokensOut) }));
+    return { tokensToday: perAgent.reduce((n, p) => n + p.tokens, 0), costToday: 0, perAgent };
+  }
+
+  async createAgent(input: CreateAgentInput): Promise<Agent> {
+    const handle = input.handle.replace(/^@/, '');
+    const brainConfig: Record<string, unknown> = {};
+    if (input.brainType === 'cli') brainConfig.command = input.command ?? '';
+    else if (input.brainType !== 'mock') {
+      brainConfig.baseUrl = input.endpoint || 'https://api.openai.com/v1';
+      brainConfig.model = input.model || 'gpt-4o-mini';
+    }
+    const r = await this.req<{ agent: Raw }>('/api/agents', {
+      method: 'POST',
+      body: JSON.stringify({
+        handle,
+        displayName: input.displayName,
+        kind: input.kind === 'mock' ? 'api' : input.kind,
+        brainType: input.brainType,
+        brainConfig,
+        card: {
+          name: input.displayName,
+          handle,
+          version: '1.0.0',
+          brainType: input.brainType,
+          skills: input.skills.map((s) => ({ id: s.toLowerCase().replace(/\s+/g, '-'), name: s })),
+          tags: [],
+          capabilities: { streaming: true, tools: true, handoff: true, memory: true },
+          security: { schemes: ['bearer'] },
+        },
+        permissionLevel: 3,
+      }),
+    });
+    const agent = mapAgent(r.agent);
+    if (input.apiKey) {
+      await this.req('/api/secrets', { method: 'POST', body: JSON.stringify({ agentId: agent.id, name: 'api_key', value: input.apiKey }) });
+      agent.secretStored = true;
+    }
+    return agent;
+  }
+
+  async testAgent(id: string) {
+    const r = await this.req<{ ok: boolean; brainType: string; capabilities: Raw; quota: Raw | null }>(`/api/agents/${id}/test`, { method: 'POST', body: '{}' });
+    const caps = Object.entries(r.capabilities ?? {}).filter(([, v]) => v === true).map(([k]) => k).join(', ');
+    return { ok: r.ok, detail: `Otak ${r.brainType} siap · kapabilitas: ${caps || '—'}` };
+  }
+
+  async stopRun(): Promise<void> {
+    throw new ApiError('Engine belum mendukung penghentian run dari klien. Agent menyelesaikan run yang sedang berjalan.');
+  }
 }
 
 export function createClient(cfg: ConnectionConfig): AstaClient {

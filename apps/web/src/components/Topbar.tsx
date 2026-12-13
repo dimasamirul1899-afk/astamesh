@@ -43,7 +43,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           </div>
         )}
         {working.length > 0 && s.view === 'chat' && (
-          <Button variant="secondary" size="sm" onClick={() => void s.client.stopRun(room?.id ?? '')}>
+          <Button variant="secondary" size="sm" onClick={() => void s.client.stopRun(room?.id ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))}>
             <Square size={13} aria-hidden /> Hentikan
           </Button>
         )}

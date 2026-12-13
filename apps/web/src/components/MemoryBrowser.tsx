@@ -128,9 +128,10 @@ export function MemoryBrowser() {
               className="space-y-2 rounded-[var(--radius-card)] bg-sunken p-3.5"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!proposeTitle.trim()) return;
-                s.toast('Usulan knowledge terkirim untuk ditinjau.', 'success');
-                setProposeTitle(''); setProposeBody('');
+                if (!proposeTitle.trim() || !proposeBody.trim()) return;
+                void s.client.proposeKnowledge(proposeTitle.trim(), proposeBody.trim())
+                  .then(() => { s.toast('Usulan knowledge terkirim untuk ditinjau.', 'success'); setProposeTitle(''); setProposeBody(''); s.retryLoad(); })
+                  .catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Usulan gagal terkirim.', 'error', err.errorId));
               }}
             >
               <h3 className="text-sm font-semibold">Usulkan knowledge</h3>
@@ -142,7 +143,7 @@ export function MemoryBrowser() {
                 <span className="mb-1 block text-[13px] font-medium">Isi</span>
                 <textarea value={proposeBody} onChange={(e) => setProposeBody(e.target.value)} rows={3} className="w-full rounded-[var(--radius-input)] bg-raised px-3 py-2 text-sm shadow-card outline-none" placeholder="Tulis ringkas dan bisa diverifikasi." />
               </label>
-              <Button type="submit" variant="secondary" size="sm" disabled={!proposeTitle.trim()}>Kirim usulan</Button>
+              <Button type="submit" variant="secondary" size="sm" disabled={!proposeTitle.trim() || !proposeBody.trim()}>Kirim usulan</Button>
             </form>
           </section>
         </div>

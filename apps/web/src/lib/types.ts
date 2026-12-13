@@ -68,6 +68,7 @@ export interface Message {
   taskId?: string;
   toolTraces?: ToolTrace[];
   streaming?: boolean;
+  provisional?: boolean;
   sendState?: 'queued' | 'sent' | 'failed';
   errorId?: string;
   handoffTo?: string;
@@ -146,13 +147,16 @@ export interface Approval {
 
 export type StreamEvent =
   | { type: 'message.created'; message: Message }
-  | { type: 'message.delta'; messageId: string; roomId: string; delta: string }
+  | { type: 'message.delta'; messageId: string; roomId: string; agentId?: string; delta: string }
   | { type: 'message.done'; messageId: string; roomId: string }
   | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
   | { type: 'task.updated'; task: Task }
   | { type: 'approval.requested'; approval: Approval }
+  | { type: 'approval.decided'; approval: Approval }
   | { type: 'memory.written'; item: ContextItem }
   | { type: 'presence'; online: boolean }
+  | { type: 'room.typing'; roomId: string; agentId: string; typing: boolean }
+  | { type: 'error'; message: string; errorId?: string }
   | { type: 'tool.trace'; messageId: string; roomId: string; trace: ToolTrace };
 
 export interface UsageSummary {

@@ -4,7 +4,6 @@ import type { Message, ToolTrace } from '../lib/types';
 import { useStore } from '../lib/store';
 import { Avatar, Button, cx } from './ui';
 import { fmtDuration, fmtTime } from '../lib/format';
-import { ME_ID } from '../lib/mock';
 
 const AI_STATE_LABEL: Record<string, string> = {
   idle: '', composing: 'menyusun', thinking: 'berpikir', streaming: 'menulis',
@@ -47,7 +46,7 @@ export const MessageItem = memo(function MessageItem({ message, onHandoff }: { m
   const s = useStore();
   const [copied, setCopied] = useState(false);
   const sender = s.agentById(message.senderId);
-  const isMe = message.senderId === ME_ID;
+  const isMe = message.senderId === s.meId;
   const hue = sender?.hue ?? 215;
   const stateLabel = sender && !isMe ? AI_STATE_LABEL[sender.aiState] : '';
 
@@ -97,7 +96,7 @@ export const MessageItem = memo(function MessageItem({ message, onHandoff }: { m
           <span className="tnum text-xs text-ink-3">{fmtTime(message.createdAt)}</span>
           {message.kind === 'handoff' && (
             <span className="inline-flex items-center gap-1 rounded-[var(--radius-input)] bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent">
-              <ArrowRightLeft size={11} aria-hidden /> Handoff ke {s.agentById(message.handoffTo ?? '')?.handle ?? message.handoffTo}
+              <ArrowRightLeft size={11} aria-hidden /> Handoff{message.handoffTo ? ` ke ${s.agentById(message.handoffTo)?.handle ?? message.handoffTo}` : ''}
             </span>
           )}
           {message.streaming && stateLabel && (

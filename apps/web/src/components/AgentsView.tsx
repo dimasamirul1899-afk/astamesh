@@ -3,15 +3,15 @@ import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
-import type { AgentKind } from '../lib/types';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
   const s = useStore();
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
-  const [kind, setKind] = useState<AgentKind>('api');
+  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock'>('openai-compat');
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1');
   const [model, setModel] = useState('');
+  const [command, setCommand] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [skills, setSkills] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,9 +22,11 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     try {
       const agent = await s.client.createAgent({
         displayName: name.trim(),
-        handle: handle.trim().startsWith('@') ? handle.trim() : `@${handle.trim()}`,
-        kind, model: model.trim() || undefined,
-        card: { skills: skills.split(',').map((x) => x.trim()).filter(Boolean), tags: [], capabilities: ['memory.search'] },
+        handle: handle.trim(),
+        kind: brain === 'cli' ? 'cli' : brain === 'mock' ? 'mock' : 'api',
+        brainType: brain,
+        endpoint, model: model.trim() || undefined, command: command.trim() || undefined,
+        skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
         apiKey: apiKey || undefined,
       });
       const test = await s.client.testAgent(agent.id);
@@ -53,25 +55,34 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
           <input value={handle} onChange={(e) => setHandle(e.target.value)} required className={inputCls} placeholder="@sinta" />
         </Field>
         <Field label="Jenis otak">
-          <select value={kind} onChange={(e) => setKind(e.target.value as AgentKind)} className={inputCls}>
-            <option value="api">API model (OpenAI-compat / Anthropic / Gemini)</option>
+          <select value={brain} onChange={(e) => setBrain(e.target.value as typeof brain)} className={inputCls}>
+            <option value="openai-compat">API OpenAI-compat (OpenAI, OpenRouter, Ollama)</option>
+            <option value="anthropic">API Anthropic</option>
+            <option value="gemini">API Gemini</option>
             <option value="cli">CLI lokal</option>
             <option value="mock">Mock (untuk tes)</option>
           </select>
         </Field>
-        <Field label="Model">
-          <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
-        </Field>
-        {kind === 'api' && (
+        {brain !== 'cli' && brain !== 'mock' && (
+          <Field label="Model">
+            <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
+          </Field>
+        )}
+        {brain === 'openai-compat' && (
           <Field label="Endpoint">
             <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
+          </Field>
+        )}
+        {brain === 'cli' && (
+          <Field label="Perintah CLI" hint="Contoh: codex exec — dijalankan engine sebagai subprocess.">
+            <input value={command} onChange={(e) => setCommand(e.target.value)} className={inputCls} placeholder="codex exec" />
           </Field>
         )}
         <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card.">
           <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
         </Field>
       </div>
-      {kind === 'api' && (
+      {(brain === 'openai-compat' || brain === 'anthropic' || brain === 'gemini') && (
         <Field label="API key" hint="Disimpan terenkripsi di vault engine. Setelah tersimpan, kunci tidak pernah ditampilkan lagi.">
           <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} placeholder="sk-…" autoComplete="off" />
         </Field>
@@ -150,7 +161,7 @@ export function AgentsView() {
                   <div>
                     <dt className="text-ink-3">Kunci API</dt>
                     <dd className="flex items-center gap-1 font-medium">
-                      <KeyRound size={13} aria-hidden /> {a.secretStored ? 'Tersimpan di vault' : 'Belum ada'}
+                      <KeyRound size={13} aria-hidden /> {a.secretStored === true ? 'Tersimpan di vault' : a.secretStored === false ? 'Belum ada' : 'Di vault engine'}
                     </dd>
                   </div>
                 </dl>

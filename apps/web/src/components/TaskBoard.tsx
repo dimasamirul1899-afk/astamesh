@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileText, Play, ShieldCheck, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, Field, IconButton, inputCls } from './ui';
 import { TASK_STATUS_LABEL } from './RightPanel';
 import { fmtRelative } from '../lib/format';
-import { ME_ID } from '../lib/mock';
 import type { Task, TaskStatus } from '../lib/types';
 
 const COLUMNS: { status: TaskStatus; label: string }[] = [
@@ -56,7 +55,8 @@ function TaskDetail({ task }: { task: Task }) {
   const [busy, setBusy] = useState(false);
   const owner = s.agentById(task.ownerId);
   const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
-  const iAmOwner = task.ownerId === ME_ID;
+  useEffect(() => { void s.refreshTask(task.id); }, [task.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const iAmOwner = task.ownerId === s.meId;
   const canVerify = task.status !== 'completed' && task.status !== 'failed' && !iAmOwner && task.evidence.length > 0;
 
   const submit = async () => {

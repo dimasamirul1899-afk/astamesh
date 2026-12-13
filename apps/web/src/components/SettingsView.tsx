@@ -3,12 +3,13 @@ import { Monitor, Moon, Sun, PlugZap, Wallet } from 'lucide-react';
 import { useStore, type ThemePref } from '../lib/store';
 import { Button, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
-import { createClient } from '../lib/api';
+import { createClient, loginEngine } from '../lib/api';
 
 export function SettingsView() {
   const s = useStore();
   const [baseUrl, setBaseUrl] = useState(s.connection.baseUrl);
   const [token, setToken] = useState(s.connection.token);
+  const [passphrase, setPassphrase] = useState('');
   const [mode, setMode] = useState(s.connection.mode);
   const [testing, setTesting] = useState(false);
   const [testMsg, setTestMsg] = useState<string | null>(null);
@@ -50,6 +51,9 @@ export function SettingsView() {
                 <Field label="Alamat engine" hint="Contoh: http://100.64.0.10:4310 lewat Tailscale, atau http://localhost:4310.">
                   <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="http://localhost:4310" />
                 </Field>
+                <Field label="Passphrase engine" hint="Isi untuk masuk ulang dan menerbitkan token sesi baru. Kosongkan bila memakai token di bawah.">
+                  <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} className={inputCls} placeholder="Passphrase" autoComplete="current-password" />
+                </Field>
                 <Field label="Token akses" hint="Token Bearer dari engine. Tersimpan di perangkat ini saja.">
                   <input type="password" value={token} onChange={(e) => setToken(e.target.value)} className={inputCls} placeholder="Token" autoComplete="off" />
                 </Field>
@@ -59,7 +63,16 @@ export function SettingsView() {
               <Button variant="secondary" disabled={testing} onClick={() => void test()}>
                 <PlugZap size={15} aria-hidden /> {testing ? 'Menguji…' : 'Tes koneksi'}
               </Button>
-              <Button variant="primary" onClick={() => { s.setConnection({ mode, baseUrl, token }); s.toast('Pengaturan koneksi disimpan.', 'success'); }}>
+              <Button variant="primary" onClick={() => void (async () => {
+                try {
+                  const finalToken = mode === 'engine' && passphrase ? (await loginEngine(baseUrl, passphrase)).token : token;
+                  s.setConnection({ mode, baseUrl, token: finalToken });
+                  s.toast('Pengaturan koneksi disimpan.', 'success');
+                } catch (err) {
+                  const e = err as { message?: string; errorId?: string };
+                  s.toast(e.message ?? 'Login gagal.', 'error', e.errorId);
+                }
+              })()}>
                 Simpan dan hubungkan
               </Button>
             </div>
