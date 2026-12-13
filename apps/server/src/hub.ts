@@ -59,6 +59,8 @@ interface RoomRuntime {
   paused: boolean;
   stretchRuns: number;
   stretchId: string | null;
+  stopRequested: boolean;
+  activeController: AbortController | null;
 }
 
 export interface PostMessageInput {
@@ -87,7 +89,7 @@ export class Hub implements ToolHost {
   private rt(roomId: string): RoomRuntime {
     let r = this.runtime.get(roomId);
     if (!r) {
-      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null };
+      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null };
       this.runtime.set(roomId, r);
     }
     return r;
@@ -117,6 +119,16 @@ export class Hub implements ToolHost {
   }
 
   // ---------- message intake ----------
+
+  /** Stop the room's active agent chain: abort the running brain, skip queued speakers. */
+  stopRoom(roomId: string): void {
+    const r = this.rt(roomId);
+    r.stopRequested = true;
+    r.activeController?.abort();
+    r.stretchRuns = 0;
+    this.postSystem(roomId, 'Rantai agent dihentikan oleh pengguna.', 'system');
+    this.emit({ type: 'error', roomId, message: 'rantai agent dihentikan' });
+  }
 
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
     const room = getRoom(this.db, roomId);
@@ -156,6 +168,7 @@ export class Hub implements ToolHost {
       const r = this.rt(roomId);
       r.stretchRuns = 0;
       r.stretchId = msg.stretchId;
+      r.stopRequested = false;
       r.paused = false;
       r.consecutiveErrors = 0;
     }
@@ -274,6 +287,7 @@ export class Hub implements ToolHost {
     const queue = [...chosen, ...out.candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
     let runs = 0;
     for (const agentId of queue) {
+      if (r.stopRequested) break;
       if (runs >= MAX_SPEAKERS) break;
       const agent = getAgent(this.db, agentId);
       if (!agent || agent.kind === 'human') continue;
@@ -365,6 +379,8 @@ export class Hub implements ToolHost {
     const provisionalId = uuidv7();
     const brain = createBrain(agent, { db: this.db, vault: this.vault });
     const controller = new AbortController();
+    const rtRoom = this.rt(room.id);
+    rtRoom.activeController = controller;
     let text = '';
     let usage: { tokensIn: number; tokensOut: number } | undefined;
     const traces: string[] = [];
@@ -383,6 +399,10 @@ export class Hub implements ToolHost {
         signal: controller.signal,
       });
       for await (const ev of stream) {
+        if (rtRoom.stopRequested) {
+          controller.abort();
+          break;
+        }
         if (ev.type === 'brain.delta') {
           text += ev.text;
           this.emit({

@@ -270,6 +270,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { messages };
   });
 
+  app.post('/api/rooms/:id/stop', { preHandler: authGuard }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    hub.stopRoom(id);
+    return { ok: true };
+  });
+
   app.post('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     const parsed = postMessageSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));

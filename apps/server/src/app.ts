@@ -7,6 +7,36 @@ import { registerRoutes } from './routes.js';
 import { ensureUserAgent } from './store.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.json': 'application/json', '.map': 'application/json',
+};
+
+async function registerStatic(app: FastifyInstance): Promise<void> {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    process.env.ASTAMESH_WEB_DIST,
+    join(here, '..', '..', '..', 'apps', 'web', 'dist'),
+    join(here, '..', 'web-dist'),
+  ].filter((p): p is string => !!p);
+  const dist = candidates.find((p) => existsSync(join(p, 'index.html')));
+  if (!dist) return;
+  app.get('/*', async (req, reply) => {
+    const url = (req.url ?? '/').split('?')[0];
+    if (url.startsWith('/api/') || url === '/ws') return reply.code(404).send({ error: 'not_found' });
+    const rel = normalize(url).replace(/^([/\\])+/, '');
+    const file = join(dist, rel);
+    if (rel && file.startsWith(dist) && existsSync(file) && extname(file)) {
+      return reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').send(readFileSync(file));
+    }
+    return reply.header('content-type', MIME['.html']).send(readFileSync(join(dist, 'index.html')));
+  });
+}
 
 export interface AppOptions {
   dbPath: string;
@@ -29,6 +59,20 @@ export function buildApp(opts: AppOptions): BuiltApp {
   ensureUserAgent(db);
 
   const app = Fastify({ logger: opts.logger ?? false });
+  // CORS: token-authenticated local-first engine; allow browser/Electron/Capacitor
+  // origins to call the API. Authorization header still required for everything.
+  app.addHook('onRequest', async (req, reply) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      reply.header('access-control-allow-origin', origin);
+      reply.header('access-control-allow-headers', 'authorization, content-type');
+      reply.header('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      reply.header('vary', 'Origin');
+    }
+    if (req.method === 'OPTIONS') return reply.code(204).send();
+  });
+  // Serve the built SPA same-origin when present (web deployment + Electron sidecar).
+  void registerStatic(app);
   // Treat empty JSON bodies as {} (POST actions like /start send no body).
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
     const text = typeof body === 'string' ? body : '';
