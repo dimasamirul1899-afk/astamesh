@@ -13,7 +13,8 @@ export interface ConnectionConfig {
 }
 
 const LS_KEY = 'astamesh.connection';
-export const DEFAULT_ENGINE_URL = 'http://127.0.0.1:8787';
+export const DEFAULT_ENGINE_URL =
+  (import.meta.env.VITE_ENGINE_URL as string | undefined) ?? 'http://127.0.0.1:8787';
 
 export function loadConnection(): ConnectionConfig {
   try {
