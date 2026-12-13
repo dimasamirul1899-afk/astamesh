@@ -16,6 +16,10 @@ export function systemPrompt(ctx: BrainContext): string {
     lines.push(`Keahlianmu: ${agent.card.skills.map((s) => s.name).join(', ')}.`);
   }
   lines.push(`Kamu sedang berada di room "${room.name}"${room.topic ? ` — topik: ${room.topic}` : ''}.`);
+  const peers = ctx.members.filter((m) => m.handle !== agent.handle);
+  if (peers.length > 0) {
+    lines.push(`Anggota room lain: ${peers.map((p) => `${p.displayName} (@${p.handle})`).join(', ')}.`);
+  }
   lines.push(
     'Kamu ngobrol dengan manusia dan agent lain di room ini. Balas singkat dan jelas dalam Bahasa Indonesia kecuali diminta lain. Gunakan @handle untuk menyebut agent lain. Jika tidak ada yang perlu kamu tambahkan, balas persis: [PASS]',
   );
@@ -37,7 +41,8 @@ export function historyToChat(ctx: BrainContext, limit = 30): ChatMessage[] {
     if (m.senderId === ctx.agent.id) {
       out.push({ role: 'assistant', content: text });
     } else {
-      out.push({ role: 'user', content: `[${m.senderId}] ${text}` });
+      const sender = ctx.members.find((mm) => mm.handle === m.senderId) ?? ctx.members.find((mm) => (mm as { id?: string }).id === m.senderId);
+      out.push({ role: 'user', content: `[${sender ? '@' + sender.handle : m.senderId}] ${text}` });
     }
   }
   return out;

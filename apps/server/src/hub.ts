@@ -388,9 +388,14 @@ export class Hub implements ToolHost {
     let errorMessage = '';
 
     try {
+      const members = listMembers(this.db, room.id)
+        .map((mm) => getAgent(this.db, mm.agentId))
+        .filter((a): a is Agent => !!a)
+        .map((a) => ({ handle: a.handle, displayName: a.displayName, kind: a.kind, id: a.id }));
       const stream = brain.run({
         agent,
         room,
+        members,
         trigger,
         history,
         memory,

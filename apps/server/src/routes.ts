@@ -132,7 +132,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/agents', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = createAgentSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     try {
       const agent = createAgent(db, parsed.data);
       return reply.code(201).send({ agent });
@@ -149,7 +149,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.patch('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = updateAgentSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const id = (req.params as { id: string }).id;
     const current = getAgent(db, id);
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
@@ -226,7 +226,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/rooms', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createRoomSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const room = createRoom(db, { ...parsed.data, createdBy: req.auth!.agentId });
     addMember(db, room.id, req.auth!.agentId, 'lead', false);
     for (const id of parsed.data.memberIds) {
@@ -278,7 +278,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     const parsed = postMessageSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const roomId = (req.params as { id: string }).id;
     if (!getRoom(db, roomId)) return fail(reply, 404, 'room tidak ditemukan');
     if (!req.auth!.isOwner && !getMember(db, roomId, req.auth!.agentId)) {
@@ -304,7 +304,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/tasks', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createTaskSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const task = createTask(db, parsed.data);
     return reply.code(201).send({ task });
   });
@@ -352,7 +352,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/handoffs', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createHandoffSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const body = req.body as { roomId?: string };
     if (!body.roomId) return fail(reply, 400, 'roomId wajib diisi');
     const res = await hub.createHandoff({ roomId: body.roomId, ...parsed.data });
@@ -375,7 +375,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/memory', { preHandler: authGuard }, async (req, reply) => {
     const parsed = memoryWriteSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => i.message).join('; '));
+    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const item = writeContextItem(db, {
       ...parsed.data,
       evidenceRank: req.auth!.isOwner ? 'human' : parsed.data.evidenceRank,

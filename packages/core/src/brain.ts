@@ -19,6 +19,8 @@ export interface ToolCallResult {
 export interface BrainContext {
   agent: Agent;
   room: Room;
+  /** Room members (handle + display name) so the agent can @mention peers. */
+  members: { handle: string; displayName: string; kind: string }[];
   /** The message that triggered this run. */
   trigger: Message;
   /** Recent room history, oldest first, including the trigger. */
