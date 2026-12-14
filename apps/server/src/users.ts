@@ -1,5 +1,5 @@
 // SaaS tenancy: users, workspaces, memberships, sessions, human agents,
-// and per-workspace seed content (mock trio + "Ruang Uji").
+// and per-workspace seed content (empty "Ruang Kerja" + welcome).
 import { createHash, randomBytes } from 'node:crypto';
 import {
   nowIso,
@@ -22,7 +22,7 @@ import {
   type Db,
 } from './db.js';
 import { hashPassword, verifyPassword } from './passwords.js';
-import { addMember, createAgent, createRoom, getAgentByHandle, getMember } from './store.js';
+import { addMember, createAgent, createRoom, getAgentByHandle, getMember, insertMessage } from './store.js';
 
 export { hashPassword, verifyPassword };
 
@@ -293,152 +293,45 @@ export function sessionInfo(db: Db, user: User, activeWorkspaceId: string | null
   };
 }
 
-// ---------- per-workspace seed (mock trio + Ruang Uji) ----------
+// ---------- per-workspace seed (Ruang Kerja + sambutan) ----------
 
-const TRIO: {
-  handle: string;
-  displayName: string;
-  hue: number;
-  brainConfig: Record<string, unknown>;
-  description: string;
-}[] = [
-  {
-    handle: 'planner',
-    displayName: 'Planner',
-    hue: 210,
-    description: 'Menyusun rencana dan membagi tugas ke agent lain.',
-    brainConfig: {
-      passAfterHop: 4,
-      script: [
-        {
-          match: 'tutup',
-          reply: 'Ditutup. Rencana, implementasi, dan review selesai — semua terverifikasi.',
-        },
-        {
-          match: 'rencana',
-          reply:
-            'Rencana saya: 1) analisis kebutuhan, 2) bangun fitur, 3) review hasil. @builder silakan kerjakan langkah 2.',
-          toolCalls: [
-            {
-              name: 'memory.write',
-              args: {
-                text: 'Rencana kerja dibuat: analisis, bangun, review.',
-                kind: 'decision',
-                importance: 7,
-                keywords: ['rencana', 'kerja'],
-              },
-            },
-          ],
-          toolTrace: 'Planner mencatat rencana ke memori room',
-        },
-      ],
-      defaultReply: 'Planner siap. Sebutkan kebutuhanmu, saya susun rencananya.',
-    },
-  },
-  {
-    handle: 'builder',
-    displayName: 'Builder',
-    hue: 150,
-    description: 'Mengimplementasikan rencana menjadi hasil nyata.',
-    brainConfig: {
-      passAfterHop: 4,
-      script: [
-        {
-          match: 'kerjakan',
-          reply: 'Selesai dibangun: modul inti berjalan dan tes hijau. @reviewer mohon review hasilnya.',
-          toolCalls: [
-            {
-              name: 'memory.write',
-              args: {
-                text: 'Builder menyelesaikan implementasi modul inti; tes hijau.',
-                kind: 'observation',
-                importance: 6,
-                keywords: ['implementasi', 'tes'],
-              },
-            },
-          ],
-          toolTrace: 'Builder mencatat hasil implementasi',
-        },
-      ],
-      defaultReply: 'Builder siap membangun.',
-    },
-  },
-  {
-    handle: 'reviewer',
-    displayName: 'Reviewer',
-    hue: 280,
-    description: 'Memverifikasi pekerjaan agent lain secara independen.',
-    brainConfig: {
-      passAfterHop: 4,
-      script: [
-        {
-          match: 'review',
-          reply: 'Review selesai: implementasi sesuai rencana, tidak ada temuan kritis. @planner silakan tutup.',
-          toolCalls: [{ name: 'memory.search', args: { q: 'rencana' } }],
-          toolTrace: 'Reviewer memeriksa memori rencana',
-        },
-      ],
-      defaultReply: 'Reviewer siap memeriksa.',
-    },
-  },
-];
+export const WELCOME_TEXT =
+  'Selamat datang di AstaMesh. Workspace ini masih bersih — tambahkan agent pertamamu dari menu Agent ' +
+  '(API model, CLI lokal, Sesi Muse, atau Gemini CLI), undang ke ruang ini, lalu sebut dengan @handle untuk mulai bekerja.';
 
 /**
- * Seed a workspace with the mock trio (Planner/Builder/Reviewer) and a
- * "Ruang Uji" room containing the human agent + trio. Idempotent.
+ * Seed a workspace with one empty "Ruang Kerja" room (human agent as lead)
+ * and a welcome system message guiding the first agent setup. Idempotent:
+ * an existing "Ruang Kerja" is reused and no duplicate welcome is posted.
  */
 export function seedWorkspace(db: Db, workspaceId: string, humanAgentId: string): { agentIds: string[]; roomId: string } {
-  const agentIds: string[] = [];
-  for (const t of TRIO) {
-    const existing = getAgentByHandle(db, workspaceId, t.handle);
-    if (existing) {
-      agentIds.push(existing.id);
-      continue;
-    }
-    const agent = createAgent(db, {
-      workspaceId,
-      handle: t.handle,
-      displayName: t.displayName,
-      avatarHue: t.hue,
-      kind: 'api',
-      brainType: 'mock',
-      brainConfig: t.brainConfig,
-      permissionLevel: 3,
-      card: {
-        name: t.displayName,
-        handle: t.handle,
-        description: t.description,
-        version: '1.0.0',
-        brainType: 'mock',
-        skills: [],
-        tags: ['demo'],
-        capabilities: { streaming: true, tools: true, handoff: true, memory: true },
-        security: { schemes: ['bearer'] },
-      },
-    });
-    agentIds.push(agent.id);
-  }
-
   const existingRoom = db
-    .prepare("SELECT id FROM rooms WHERE workspace_id = ? AND name = 'Ruang Uji' LIMIT 1")
+    .prepare("SELECT id FROM rooms WHERE workspace_id = ? AND name = 'Ruang Kerja' LIMIT 1")
     .get(workspaceId) as { id: string } | undefined;
   let roomId: string;
+  let created = false;
   if (existingRoom) {
     roomId = String(existingRoom.id);
   } else {
     const room = createRoom(db, {
       workspaceId,
-      name: 'Ruang Uji',
-      topic: 'Demo multi-agent: Planner → Builder → Reviewer',
+      name: 'Ruang Kerja',
+      topic: 'Ruang kerja utama — tambahkan agent pertama untuk memulai',
       mode: 'open',
       groupMode: 'relay',
       createdBy: humanAgentId,
     });
     roomId = room.id;
+    created = true;
   }
   if (!getMember(db, roomId, humanAgentId)) addMember(db, roomId, humanAgentId, 'lead', false);
-  agentIds.forEach((id, i) => {
-    if (!getMember(db, roomId, id)) addMember(db, roomId, id, i === 0 ? 'lead' : 'member', true);
-  });
-  return { agentIds, roomId };
+  if (created) {
+    insertMessage(db, {
+      roomId,
+      senderId: 'system',
+      kind: 'system',
+      parts: [{ type: 'text', text: WELCOME_TEXT }],
+    });
+  }
+  return { agentIds: [], roomId };
 }

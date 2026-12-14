@@ -237,7 +237,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const loadAll = useCallback(async (c: AstaClient) => {
     setLoading(true);
     setLoadError(null);
-    if (connectionRef.current.mode === 'engine' && !connectionRef.current.token) {
+    if (!connectionRef.current.token) {
       setLoadError({ message: 'Masuk dengan email dan kata sandi untuk memulai.', errorId: 'ERR-AUTH' });
       setConnected(false);
       setLoading(false);
@@ -261,7 +261,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setConnected(true);
     } catch (err) {
       const e = err as { message?: string; errorId?: string; status?: number };
-      if (e.status === 401 && connectionRef.current.mode === 'engine') {
+      if (e.status === 401) {
         // Sesi berakhir: bersihkan token agar layar masuk muncul lagi.
         const cleared = { ...connectionRef.current, token: '' };
         saveConnection(cleared);

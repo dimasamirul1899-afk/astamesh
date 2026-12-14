@@ -3,13 +3,13 @@ import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
-import type { MuseAccount } from '../lib/types';
+import type { GeminiCliStatus, MuseAccount } from '../lib/types';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
   const s = useStore();
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
-  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock' | 'muse-session'>('openai-compat');
+  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'muse-session' | 'gemini-cli'>('openai-compat');
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1');
   const [model, setModel] = useState('');
   const [command, setCommand] = useState('');
@@ -20,6 +20,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [museAccountId, setMuseAccountId] = useState('');
   const [threadMode, setThreadMode] = useState<'side' | 'main'>('side');
+  const [geminiCli, setGeminiCli] = useState<GeminiCliStatus | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -31,6 +32,9 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         if (connected.length > 0) setMuseAccountId(connected[0].id);
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
+    s.client.geminiCliStatus()
+      .then((st) => { if (alive) setGeminiCli(st); })
+      .catch(() => { if (alive) setGeminiCli(null); });
     return () => { alive = false; };
   }, [s.client]);
 
@@ -40,7 +44,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
       const agent = await s.client.createAgent({
         displayName: name.trim(),
         handle: handle.trim(),
-        kind: brain === 'cli' ? 'cli' : brain === 'mock' ? 'mock' : brain === 'muse-session' ? 'muse-session' : 'api',
+        kind: brain === 'cli' || brain === 'gemini-cli' ? 'cli' : brain === 'muse-session' ? 'muse-session' : 'api',
         brainType: brain,
         endpoint, model: model.trim() || undefined, command: command.trim() || undefined,
         museAccountId: brain === 'muse-session' ? museAccountId : undefined,
@@ -80,9 +84,19 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             <option value="gemini">API Gemini</option>
             <option value="cli">CLI lokal</option>
             {museAccounts.length > 0 && <option value="muse-session">Sesi Muse (akun muse.ai)</option>}
-            <option value="mock">Mock (untuk tes)</option>
+            {geminiCli?.installed && <option value="gemini-cli">Gemini CLI (login Google)</option>}
           </select>
         </Field>
+        {brain === 'gemini-cli' && (
+          <Field
+            label="Model (opsional)"
+            hint={geminiCli?.loggedIn
+              ? 'Sesi login Google terhubung. Kosongkan untuk model bawaan Gemini CLI.'
+              : 'Gemini CLI belum login. Agent bisa dibuat sekarang, tetapi baru menjawab setelah login di Pengaturan → Akun Gemini (CLI).'}
+          >
+            <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
+          </Field>
+        )}
         {brain === 'muse-session' && (
           <>
             <Field label="Akun Muse" hint="Satu akun Muse melayani satu agent pada satu waktu (antrean per akun).">
@@ -100,7 +114,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             </Field>
           </>
         )}
-        {brain !== 'cli' && brain !== 'mock' && brain !== 'muse-session' && (
+        {brain !== 'cli' && brain !== 'muse-session' && brain !== 'gemini-cli' && (
           <Field label="Model">
             <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
           </Field>
@@ -166,7 +180,7 @@ export function AgentsView() {
         {adding && <div className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
 
         {agents.length === 0 ? (
-          <EmptyState title="Belum ada agent" body="Tambahkan agent pertama dari API model, CLI lokal, atau mock untuk mencoba." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
+          <EmptyState title="Belum ada agent" body="Tambahkan agent pertama: API model, CLI lokal, Sesi Muse, atau Gemini CLI." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
         ) : (
           <div className="card-grid mt-4">
             {agents.map((a) => (

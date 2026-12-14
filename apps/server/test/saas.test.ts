@@ -117,20 +117,31 @@ afterAll(async () => {
 });
 
 describe('auth email', () => {
-  it('register membuat workspace pribadi + seed trio + Ruang Uji', async () => {
+  it('register membuat workspace pribadi bersih + Ruang Kerja + sambutan', async () => {
     expect(ani.user.email).toBe('ani@example.com');
     expect(ani.workspaces).toHaveLength(1);
     expect(ani.workspaces[0].name).toBe('Workspace Ani');
     expect(ani.workspaces[0].role).toBe('owner');
     expect(ani.agentId).toBeTruthy();
 
-    const rooms = await api<{ rooms: { name: string }[] }>('GET', '/api/rooms', ani.token);
-    expect(rooms.json.rooms.map((r) => r.name)).toContain('Ruang Uji');
+    const rooms = await api<{ rooms: { id: string; name: string }[] }>('GET', '/api/rooms', ani.token);
+    // Ruang Kerja hasil seed + "Ruang Rahasia Ani" dari beforeAll.
+    expect(rooms.json.rooms.map((r) => r.name)).toEqual(expect.arrayContaining(['Ruang Kerja', 'Ruang Rahasia Ani']));
 
     const agents = await api<{ agents: { handle: string; kind: string }[] }>('GET', '/api/agents', ani.token);
-    const handles = agents.json.agents.map((a) => a.handle);
-    expect(handles).toEqual(expect.arrayContaining(['planner', 'builder', 'reviewer', 'ani']));
+    // Hanya human Ani + agen-ani dari beforeAll — tanpa trio demo.
+    expect(agents.json.agents.map((a) => a.handle).sort()).toEqual(['agen-ani', 'ani']);
     expect(agents.json.agents.find((a) => a.handle === 'ani')?.kind).toBe('human');
+
+    const kerja = rooms.json.rooms.find((r) => r.name === 'Ruang Kerja')!;
+    const msgs = await api<{ messages: { kind: string; parts: { type: string; text?: string }[] }[] }>(
+      'GET',
+      `/api/rooms/${kerja.id}/messages`,
+      ani.token,
+    );
+    expect(msgs.json.messages).toHaveLength(1);
+    expect(msgs.json.messages[0].kind).toBe('system');
+    expect(msgs.json.messages[0].parts[0].text).toContain('tambahkan agent pertamamu');
   });
 
   it('me, login, logout, dan validasi', async () => {
@@ -414,7 +425,7 @@ describe('invite & switch workspace', () => {
     expect(created.json.activeWorkspaceId).toBe(created.json.workspace.id);
 
     const rooms = await api<{ rooms: { name: string }[] }>('GET', '/api/rooms', ani.token);
-    expect(rooms.json.rooms.map((r) => r.name)).toEqual(['Ruang Uji']);
+    expect(rooms.json.rooms.map((r) => r.name)).toEqual(['Ruang Kerja']);
 
     const renamed = await api<{ workspace: { name: string } }>(
       'PATCH',
@@ -616,7 +627,7 @@ describe('migrasi DB lama single-user', () => {
       const mem = await mapi<{ items: { id: string }[] }>('GET', '/api/memory', login.json.token);
       expect(mem.json.items.map((i) => i.id)).toContain('mem-lama');
 
-      // User baru di engine hasil migrasi tetap bisa register + seed planner sendiri.
+      // User baru di engine hasil migrasi tetap bisa register; workspace-nya bersih (tanpa agent demo).
       const reg = await mapi<AuthPayload>('POST', '/api/auth/register', undefined, {
         name: 'Dewi',
         email: 'dewi@example.com',
@@ -624,7 +635,7 @@ describe('migrasi DB lama single-user', () => {
       });
       expect(reg.status).toBe(201);
       const dewiAgents = await mapi<{ agents: { handle: string }[] }>('GET', '/api/agents', reg.json.token);
-      expect(dewiAgents.json.agents.map((a) => a.handle)).toContain('planner');
+      expect(dewiAgents.json.agents.map((a) => a.handle)).toEqual(['dewi']);
 
       await migrated.close();
     } finally {

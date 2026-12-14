@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, FlaskConical, KeyRound, LogIn, MailCheck, UserPlus, XCircle } from 'lucide-react';
+import { CheckCircle2, KeyRound, LogIn, MailCheck, UserPlus, XCircle } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Button, Field, Logo, cx, inputCls } from './ui';
 import {
@@ -72,7 +72,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
       }
       if (showPassphrase) {
         const { token } = await loginEngine(baseUrl, passphrase);
-        s.setConnection({ mode: 'engine', baseUrl, token });
+        s.setConnection({ baseUrl, token });
         return;
       }
       const result =
@@ -80,7 +80,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
           ? await registerWithEmail(baseUrl, name.trim(), email.trim(), password, turnstileToken ?? undefined)
           : await loginWithEmail(baseUrl, email.trim(), password, turnstileToken ?? undefined);
       s.setMe(result);
-      s.setConnection({ mode: 'engine', baseUrl, token: result.token });
+      s.setConnection({ baseUrl, token: result.token });
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       setMsg(`${e.message ?? 'Engine tidak menjawab.'} (${e.errorId ?? ''})`);
@@ -217,9 +217,6 @@ export function ConnectScreen({ notice }: { notice?: string }) {
                   {showPassphrase ? 'Masuk dengan email' : 'Masuk dengan passphrase engine'}
                 </button>
               )}
-              <button type="button" className="inline-flex cursor-pointer items-center gap-1 font-label text-label-lg text-on-surface-variant hover:text-on-surface" onClick={() => s.setConnection({ mode: 'mock', baseUrl, token: '' })}>
-                <FlaskConical size={13} aria-hidden /> Mode mock
-              </button>
             </div>
           </form>
         )}

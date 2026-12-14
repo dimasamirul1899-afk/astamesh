@@ -117,7 +117,7 @@ function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
         <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 glass-panel rounded-xl p-5" aria-describedby={undefined}>
           <Dialog.Title className="font-title text-title-md text-on-surface">Buat workspace baru</Dialog.Title>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Workspace baru dilengkapi trio agent mock dan Ruang Uji.</p>
+          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Workspace baru dimulai bersih dengan satu Ruang Kerja kosong.</p>
           <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             <Field label="Nama workspace">
               <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Proyek Klien" />

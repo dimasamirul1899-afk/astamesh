@@ -195,6 +195,20 @@ export interface MuseAccount {
   createdAt: string;
 }
 
+export interface GeminiCliStatus {
+  installed: boolean;
+  version: string | null;
+  loggedIn: boolean;
+  homeDir: string;
+  loginCommand: string;
+}
+
+export interface GeminiCliTestResult {
+  ok: boolean;
+  detail: string;
+  code?: string;
+}
+
 export interface UsageSummary {
   tokensToday: number;
   costToday: number;

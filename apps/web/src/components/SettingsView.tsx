@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Cookie, LogOut, MailCheck, MailWarning, Monitor, Moon, PlugZap, Sparkles, Sun, Trash2, UserPlus, Wallet } from 'lucide-react';
+import { Cookie, Copy, LogOut, MailCheck, MailWarning, Monitor, Moon, PlugZap, Sparkles, Sun, Terminal, Trash2, UserPlus, Wallet } from 'lucide-react';
 import { useStore, type ThemePref } from '../lib/store';
 import { Button, Chip, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 import { initials } from '../lib/format';
 import { createClient } from '../lib/api';
-import type { MuseAccount, MuseAccountStatus, WorkspaceMember } from '../lib/types';
+import type { GeminiCliStatus, MuseAccount, MuseAccountStatus, WorkspaceMember } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
 
@@ -372,10 +372,108 @@ function MuseAccountsSection() {
   );
 }
 
+function GeminiCliSection() {
+  const s = useStore();
+  const [status, setStatus] = useState<GeminiCliStatus | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testDetail, setTestDetail] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const load = async () => {
+    try {
+      setStatus(await s.client.geminiCliStatus());
+    } catch {
+      // Bukan owner engine (403) atau engine lama: bagian ini disembunyikan.
+      setStatus(null);
+    }
+  };
+
+  useEffect(() => { void load(); }, [s.client]);
+
+  if (status === null) return null;
+
+  const test = async () => {
+    setTesting(true);
+    setTestDetail(null);
+    try {
+      const { result, status: fresh } = await s.client.geminiCliTest();
+      setStatus(fresh);
+      setTestDetail(result.detail);
+      s.toast(result.ok ? 'Tes Gemini CLI berhasil.' : 'Tes Gemini CLI belum berhasil.', result.ok ? 'success' : 'error');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setTestDetail(e.message ?? 'Tes gagal dijalankan.');
+      s.toast(e.message ?? 'Tes Gemini CLI gagal.', 'error', e.errorId);
+    } finally { setTesting(false); }
+  };
+
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(status.loginCommand);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      s.toast('Gagal menyalin perintah. Salin manual dari teks di bawah.', 'error');
+    }
+  };
+
+  return (
+    <section aria-label="Akun Gemini (CLI)" className={sectionCls}>
+      <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Terminal size={16} aria-hidden /> Akun Gemini (CLI)</h2>
+      <p className="mt-1 font-body text-body-sm text-on-surface-variant">
+        Agent bisa memakai brain Gemini CLI dengan sesi login Google milikmu sendiri di mesin engine — tanpa API key.
+        Kredensial OAuth tersimpan di folder sesi engine dan tidak pernah ditampilkan di UI. Run chat berjalan baca-saja
+        (mode plan) dan satu sesi melayani satu run pada satu waktu.
+      </p>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {status.installed ? (
+          <Chip tone="success">Terpasang{status.version ? ` · v${status.version}` : ''}</Chip>
+        ) : (
+          <Chip tone="error">Belum terpasang</Chip>
+        )}
+        {status.installed && (status.loggedIn ? (
+          <Chip tone="success">Login terhubung</Chip>
+        ) : (
+          <Chip tone="warning">Belum login</Chip>
+        ))}
+        <Button size="sm" variant="secondary" disabled={testing || !status.installed} onClick={() => void test()}>
+          <PlugZap size={13} aria-hidden /> {testing ? 'Menguji…' : 'Tes'}
+        </Button>
+      </div>
+      {testDetail && <p className="mt-2 font-body text-body-sm text-on-surface-variant" role="status">{testDetail}</p>}
+
+      {!status.installed && (
+        <p className="mt-3 font-body text-body-sm text-on-surface-variant">
+          Pasang Gemini CLI di mesin engine dengan <code className="font-mono text-mono-sm">npm i -g @google/gemini-cli</code>, lalu muat ulang halaman ini.
+        </p>
+      )}
+
+      {status.installed && !status.loggedIn && (
+        <div className="mt-4 space-y-3 border-t border-outline-variant pt-4">
+          <p className="font-body text-body-sm text-on-surface-variant">Login sekali lewat terminal mesin engine:</p>
+          <ol className="list-decimal space-y-2 pl-5 font-body text-body-sm text-on-surface-variant">
+            <li>
+              Jalankan perintah ini di terminal mesin engine:
+              <span className="mt-1.5 flex flex-wrap items-center gap-2">
+                <code className="glass-soft rounded-md px-2 py-1 font-mono text-mono-sm text-on-surface">{status.loginCommand}</code>
+                <Button size="sm" variant="ghost" onClick={() => void copyCommand()}>
+                  <Copy size={13} aria-hidden /> {copied ? 'Tersalin' : 'Salin'}
+                </Button>
+              </span>
+            </li>
+            <li>Selesaikan login Google di browser yang terbuka (pilih akun Google milikmu, setujui akses Gemini CLI).</li>
+            <li>Kembali ke halaman ini lalu klik <strong>Tes</strong> untuk memastikan sesi bekerja.</li>
+          </ol>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SettingsView() {
   const s = useStore();
   const [baseUrl, setBaseUrl] = useState(s.connection.baseUrl);
-  const [mode, setMode] = useState(s.connection.mode);
   const [testing, setTesting] = useState(false);
   const [testMsg, setTestMsg] = useState<string | null>(null);
 
@@ -383,7 +481,7 @@ export function SettingsView() {
     setTesting(true);
     setTestMsg(null);
     try {
-      const c = createClient({ mode, baseUrl, token: s.connection.token });
+      const c = createClient({ baseUrl, token: s.connection.token });
       const h = await c.health();
       c.dispose();
       setTestMsg(`Engine menjawab dalam ${h.latencyMs} ms.`);
@@ -405,29 +503,22 @@ export function SettingsView() {
         <ProfileSection />
         <WorkspaceSection />
         <MuseAccountsSection />
+        <GeminiCliSection />
 
         <section aria-label="Koneksi engine" className={sectionCls}>
           <h2 className="font-title text-title-md text-on-surface">Koneksi engine</h2>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Klien ini berbicara ke satu engine AstaMesh. Mode mock menjalankan simulasi lokal untuk mencoba UI tanpa server.</p>
+          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Klien ini berbicara ke satu engine AstaMesh nyata.</p>
           <div className="mt-4 space-y-4">
-            <Field label="Mode">
-              <select value={mode} onChange={(e) => setMode(e.target.value as 'mock' | 'engine')} className={inputCls}>
-                <option value="engine">Engine nyata</option>
-                <option value="mock">Mock (simulasi lokal)</option>
-              </select>
+            <Field label="Alamat engine" hint="Mengubah alamat akan mengakhiri sesi; Anda perlu masuk lagi.">
+              <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://mesh.astastore.id" />
             </Field>
-            {mode === 'engine' && (
-              <Field label="Alamat engine" hint="Mengubah alamat akan mengakhiri sesi; Anda perlu masuk lagi.">
-                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://mesh.astastore.id" />
-              </Field>
-            )}
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" disabled={testing} onClick={() => void test()}>
                 <PlugZap size={15} aria-hidden /> {testing ? 'Menguji…' : 'Tes koneksi'}
               </Button>
               <Button variant="primary" onClick={() => {
-                const sameEngine = mode === s.connection.mode && baseUrl === s.connection.baseUrl;
-                s.setConnection({ mode, baseUrl, token: sameEngine ? s.connection.token : '' });
+                const sameEngine = baseUrl === s.connection.baseUrl;
+                s.setConnection({ baseUrl, token: sameEngine ? s.connection.token : '' });
                 s.toast('Pengaturan koneksi disimpan.', 'success');
               }}>
                 Simpan dan hubungkan

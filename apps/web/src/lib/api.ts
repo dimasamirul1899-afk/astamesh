@@ -1,13 +1,10 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
-// Mode mock (VITE_MOCK=1 atau dipilih di layar koneksi): engine simulasi lokal.
 import type {
-  Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, ToolTrace, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
 } from './types';
-import { mockAgents, mockApprovals, mockKnowledge, mockMemory, mockMessages, mockReplies, mockRooms, mockTasks, mockUsage, ME_ID } from './mock';
 
 export interface ConnectionConfig {
-  mode: 'mock' | 'engine';
   baseUrl: string;
   token: string;
 }
@@ -19,10 +16,12 @@ export const DEFAULT_ENGINE_URL =
 export function loadConnection(): ConnectionConfig {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) return JSON.parse(raw) as ConnectionConfig;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ConnectionConfig>;
+      return { baseUrl: parsed.baseUrl ?? DEFAULT_ENGINE_URL, token: parsed.token ?? '' };
+    }
   } catch { /* abaikan */ }
-  const mockEnv = import.meta.env.VITE_MOCK === '1';
-  return { mode: mockEnv ? 'mock' : 'engine', baseUrl: DEFAULT_ENGINE_URL, token: '' };
+  return { baseUrl: DEFAULT_ENGINE_URL, token: '' };
 }
 
 export function saveConnection(c: ConnectionConfig) {
@@ -135,8 +134,8 @@ type Listener = (e: StreamEvent) => void;
 export interface CreateAgentInput {
   displayName: string;
   handle: string;
-  kind: 'api' | 'cli' | 'mock' | 'muse-session';
-  brainType: 'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock' | 'muse-session';
+  kind: 'api' | 'cli' | 'muse-session';
+  brainType: 'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'muse-session' | 'gemini-cli';
   endpoint?: string;
   model?: string;
   command?: string;
@@ -182,313 +181,13 @@ export interface AstaClient {
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
   deleteMuseAccount(id: string): Promise<void>;
+  geminiCliStatus(): Promise<GeminiCliStatus>;
+  geminiCliTest(): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }>;
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
   setOnline(v: boolean): void;
   dispose(): void;
-}
-
-/* ---------------- Mock engine ---------------- */
-
-const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
-let uid = 1000;
-const nextId = (p: string) => `${p}-${++uid}`;
-
-class MockClient implements AstaClient {
-  private listeners = new Set<Listener>();
-  private agents = structuredClone(mockAgents);
-  private rooms = structuredClone(mockRooms);
-  private messages = structuredClone(mockMessages);
-  private tasks = structuredClone(mockTasks);
-  private memory = structuredClone(mockMemory);
-  private knowledge = structuredClone(mockKnowledge);
-  private approvals = structuredClone(mockApprovals);
-  private online = true;
-  private stopped = new Set<string>();
-
-  private emit(e: StreamEvent) { this.listeners.forEach((fn) => fn(e)); }
-  subscribe(fn: Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
-  subscribeRooms() { /* mock: semua room disiarkan */ }
-  setOnline(v: boolean) { this.online = v; this.emit({ type: 'presence', online: v }); }
-  dispose() { this.listeners.clear(); }
-
-  async health() { await delay(180); return { ok: true, latencyMs: 24 }; }
-
-  private mockMe: MeInfo = {
-    user: { id: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta', emailVerified: true },
-    workspaces: [{ id: 'mock-ws', name: 'Workspace ASTA (mock)', role: 'owner' }],
-    activeWorkspaceId: 'mock-ws',
-    agentId: ME_ID,
-    role: 'owner',
-  };
-  async me() { await delay(80); return structuredClone(this.mockMe); }
-  async logout() { await delay(60); }
-  async switchWorkspace() { await delay(80); return structuredClone(this.mockMe); }
-  async createWorkspace(name: string) {
-    await delay(120);
-    const ws = { id: nextId('ws'), name, role: 'owner' as const };
-    this.mockMe.workspaces.push(ws);
-    this.mockMe.activeWorkspaceId = ws.id;
-    return structuredClone(this.mockMe);
-  }
-  async renameWorkspace(workspaceId: string, name: string) {
-    await delay(80);
-    const ws = this.mockMe.workspaces.find((w) => w.id === workspaceId);
-    if (ws) ws.name = name;
-  }
-  async listMembers(): Promise<WorkspaceMember[]> {
-    await delay(80);
-    return [{ userId: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta', role: 'owner', agentId: ME_ID, handle: 'bung' }];
-  }
-  async inviteMember(): Promise<WorkspaceMember> {
-    throw new ApiError('Mode mock tidak mendukung undang member.');
-  }
-  async updateProfile(displayName: string) {
-    await delay(80);
-    this.mockMe.user.displayName = displayName;
-    return structuredClone(this.mockMe);
-  }
-  async changePassword() { await delay(80); }
-  async resendVerification() { await delay(80); return { alreadyVerified: true }; }
-  async listAgents() { await delay(220); return structuredClone(this.agents); }
-  async listRooms() { await delay(220); return structuredClone(this.rooms); }
-  async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
-    await delay(200);
-    const room: Room = { id: nextId('room'), name, topic, mode: 'open', memberIds: [ME_ID, ...memberIds], unread: 0, lastActivity: new Date().toISOString(), stretchCount: 0, budgetUsed: 0 };
-    this.rooms.push(room);
-    return structuredClone(room);
-  }
-  async listMessages(roomId: string, afterSeq = 0) {
-    await delay(200);
-    return structuredClone(this.messages.filter((m) => m.roomId === roomId && m.seq > afterSeq));
-  }
-  async listTasks() { await delay(200); return structuredClone(this.tasks); }
-  async getTask(id: string): Promise<Task> {
-    await delay(120);
-    const t = this.tasks.find((x) => x.id === id);
-    if (!t) throw new ApiError('Tugas tidak ditemukan.');
-    return structuredClone(t);
-  }
-  async searchMemory(q: string, scope?: string) {
-    await delay(160);
-    const needle = q.trim().toLowerCase();
-    return structuredClone(this.memory.filter((m) =>
-      (!scope || scope === 'all' || m.scope === scope) &&
-      (!needle || m.text.toLowerCase().includes(needle) || m.keywords.some((k) => k.includes(needle)))));
-  }
-  async listKnowledge() { await delay(160); return structuredClone(this.knowledge); }
-  async proposeKnowledge(title: string, body: string): Promise<KnowledgeItem> {
-    await delay(180);
-    const k: KnowledgeItem = { id: nextId('kn'), title, body, status: 'proposed', proposedBy: ME_ID, createdAt: new Date().toISOString() };
-    this.knowledge.unshift(k);
-    return structuredClone(k);
-  }
-  async listApprovals() { await delay(160); return structuredClone(this.approvals); }
-  async usage() { await delay(160); return structuredClone(mockUsage); }
-
-  async sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message> {
-    if (!this.online) throw new ApiError('Tidak ada koneksi ke engine. Pesan masuk antrean lokal.');
-    const seq = Math.max(0, ...this.messages.filter((m) => m.roomId === roomId).map((m) => m.seq)) + 1;
-    const msg: Message = {
-      id: nextId('m'), roomId, seq, senderId: ME_ID, kind: 'chat', text,
-      createdAt: new Date().toISOString(), replyTo, sendState: 'sent',
-    };
-    this.messages.push(msg);
-    this.emit({ type: 'message.created', message: msg });
-    const room = this.rooms.find((r) => r.id === roomId);
-    if (room) { room.stretchCount = 0; room.lastActivity = msg.createdAt; }
-    void this.simulateReply(roomId, text);
-    return structuredClone(msg);
-  }
-
-  private pickResponder(roomId: string, text: string): Agent | undefined {
-    const mention = text.match(/@([a-z0-9_-]+)/i)?.[1]?.toLowerCase();
-    const room = this.rooms.find((r) => r.id === roomId);
-    const candidates = this.agents.filter((a) => a.kind !== 'human' && a.status !== 'offline' && room?.memberIds.includes(a.id));
-    if (mention) return candidates.find((a) => a.handle === `@${mention}`) ?? candidates[0];
-    return candidates.find((a) => a.id === 'malika') ?? candidates[0];
-  }
-
-  private setAgentState(agentId: string, aiState: Agent['aiState'], status?: Agent['status'], task?: string) {
-    const a = this.agents.find((x) => x.id === agentId);
-    if (!a) return;
-    a.aiState = aiState;
-    if (status) a.status = status;
-    if (task !== undefined) a.currentTask = task || undefined;
-    this.emit({ type: 'agent.status', agentId, status: a.status, aiState, currentTask: a.currentTask });
-  }
-
-  private async simulateReply(roomId: string, userText: string) {
-    const agent = this.pickResponder(roomId, userText);
-    if (!agent) return;
-    this.stopped.delete(roomId);
-    const replies = mockReplies[agent.id] ?? mockReplies.malika;
-    const fullText = replies[Math.floor(Math.random() * replies.length)];
-
-    await delay(350);
-    this.setAgentState(agent.id, 'thinking', 'busy', 'Menyiapkan jawaban');
-    await delay(1400);
-    if (this.stopped.has(roomId)) { this.setAgentState(agent.id, 'idle', 'online', ''); return; }
-
-    const seq = Math.max(0, ...this.messages.filter((m) => m.roomId === roomId).map((m) => m.seq)) + 1;
-    const msg: Message = {
-      id: nextId('m'), roomId, seq, senderId: agent.id, kind: 'chat', text: '',
-      createdAt: new Date().toISOString(), streaming: true, toolTraces: [],
-    };
-    this.messages.push(msg);
-    this.emit({ type: 'message.created', message: structuredClone(msg) });
-
-    this.setAgentState(agent.id, 'tool-calling', 'busy', 'Membaca memori room');
-    const trace: ToolTrace = { id: nextId('t'), title: 'Mencari memori', target: `scope /room/${roomId}`, status: 'running' };
-    msg.toolTraces = [trace];
-    this.emit({ type: 'tool.trace', messageId: msg.id, roomId, trace: structuredClone(trace) });
-    await delay(900);
-    trace.status = 'ok'; trace.durationMs = 874; trace.detail = '3 context item relevan (skor komposit tertinggi 8,4)';
-    this.emit({ type: 'tool.trace', messageId: msg.id, roomId, trace: structuredClone(trace) });
-
-    this.setAgentState(agent.id, 'streaming', 'busy', 'Menulis jawaban');
-    const words = fullText.split(' ');
-    for (let i = 0; i < words.length; i += 2) {
-      if (this.stopped.has(roomId)) break;
-      const chunk = words.slice(i, i + 2).join(' ') + (i + 2 < words.length ? ' ' : '');
-      msg.text += chunk;
-      this.emit({ type: 'message.delta', messageId: msg.id, roomId, agentId: agent.id, delta: chunk });
-      await delay(110);
-    }
-    msg.streaming = false;
-    this.emit({ type: 'message.done', messageId: msg.id, roomId });
-    this.setAgentState(agent.id, 'complete', 'online', '');
-    const room = this.rooms.find((r) => r.id === roomId);
-    if (room) room.stretchCount += 1;
-    await delay(600);
-    this.setAgentState(agent.id, 'idle', 'online', '');
-  }
-
-  async stopRun(roomId: string) {
-    this.stopped.add(roomId);
-    const streaming = this.messages.find((m) => m.roomId === roomId && m.streaming);
-    if (streaming) {
-      streaming.streaming = false;
-      this.emit({ type: 'message.done', messageId: streaming.id, roomId });
-      this.setAgentState(streaming.senderId, 'idle', 'online', '');
-    }
-  }
-
-  async submitEvidence(taskId: string, kind: string, payload: string): Promise<Task> {
-    await delay(200);
-    const t = this.tasks.find((x) => x.id === taskId);
-    if (!t) throw new ApiError('Tugas tidak ditemukan.');
-    t.evidence.push({ id: nextId('ev'), taskId, agentId: ME_ID, kind: kind as never, payload, createdAt: new Date().toISOString() });
-    t.updatedAt = new Date().toISOString();
-    this.emit({ type: 'task.updated', task: structuredClone(t) });
-    return structuredClone(t);
-  }
-
-  async verifyTask(taskId: string): Promise<Task> {
-    await delay(240);
-    const t = this.tasks.find((x) => x.id === taskId);
-    if (!t) throw new ApiError('Tugas tidak ditemukan.');
-    if (t.ownerId === ME_ID) throw new ApiError('Owner tidak dapat memverifikasi tugasnya sendiri.');
-    t.status = 'completed';
-    t.verifiedBy = ME_ID;
-    t.updatedAt = new Date().toISOString();
-    this.emit({ type: 'task.updated', task: structuredClone(t) });
-    return structuredClone(t);
-  }
-
-  async reviewKnowledge(id: string, approve: boolean): Promise<KnowledgeItem> {
-    await delay(180);
-    const k = this.knowledge.find((x) => x.id === id);
-    if (!k) throw new ApiError('Knowledge tidak ditemukan.');
-    k.status = approve ? 'approved' : 'rejected';
-    return structuredClone(k);
-  }
-
-  async decideApproval(id: string, approve: boolean): Promise<Approval> {
-    await delay(200);
-    const a = this.approvals.find((x) => x.id === id);
-    if (!a) throw new ApiError('Approval tidak ditemukan.');
-    a.status = approve ? 'approved' : 'rejected';
-    this.emit({ type: 'approval.decided', approval: structuredClone(a) });
-    return structuredClone(a);
-  }
-
-  async createAgent(input: CreateAgentInput): Promise<Agent> {
-    await delay(300);
-    const agent: Agent = {
-      id: nextId('agent'),
-      handle: input.handle.startsWith('@') ? input.handle : `@${input.handle}`,
-      displayName: input.displayName,
-      hue: 210,
-      kind: input.kind === 'mock' ? 'api' : input.kind,
-      status: 'online',
-      aiState: 'idle',
-      model: input.brainType === 'muse-session' ? 'Sesi Muse' : input.model ?? input.brainType,
-      card: { skills: input.skills, tags: [], capabilities: ['memory.search'] },
-      tokensToday: 0,
-      secretStored: Boolean(input.apiKey),
-    };
-    this.agents.push(agent);
-    return structuredClone(agent);
-  }
-
-  async testAgent(id: string) {
-    await delay(500);
-    const a = this.agents.find((x) => x.id === id);
-    if (!a) return { ok: false, detail: 'Agent tidak ditemukan.' };
-    if (a.status === 'offline') return { ok: false, detail: 'Agent offline — endpoint tidak menjawab dalam 5 detik.' };
-    return { ok: true, detail: `Terhubung ke ${a.model ?? a.kind} · latensi 182 ms` };
-  }
-
-  private museAccounts: MuseAccount[] = [
-    {
-      id: 'mock-muse-1',
-      label: 'Akun Muse (mock)',
-      status: 'connected',
-      lastCheckedAt: new Date().toISOString(),
-      lastError: null,
-      createdAt: new Date().toISOString(),
-    },
-  ];
-  async listMuseAccounts() { await delay(120); return structuredClone(this.museAccounts); }
-  async createMuseAccount(label: string): Promise<MuseAccount> {
-    await delay(200);
-    const acc: MuseAccount = {
-      id: nextId('muse'), label, status: 'connecting',
-      lastCheckedAt: null, lastError: null, createdAt: new Date().toISOString(),
-    };
-    this.museAccounts.push(acc);
-    return structuredClone(acc);
-  }
-  async connectMuseAccount(id: string): Promise<MuseAccount> {
-    await delay(200);
-    const acc = this.museAccounts.find((a) => a.id === id);
-    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
-    acc.status = 'connecting';
-    return structuredClone(acc);
-  }
-  async importMuseCookies(id: string, cookies: string): Promise<MuseAccount> {
-    await delay(300);
-    const acc = this.museAccounts.find((a) => a.id === id);
-    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
-    if (!cookies.includes('hatch_sess')) throw new ApiError('Cookie sesi hatch_sess untuk muse.ai tidak ditemukan di impor.');
-    acc.status = 'connected';
-    acc.lastCheckedAt = new Date().toISOString();
-    acc.lastError = null;
-    return structuredClone(acc);
-  }
-  async testMuseAccount(id: string): Promise<MuseAccount> {
-    await delay(300);
-    const acc = this.museAccounts.find((a) => a.id === id);
-    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
-    acc.lastCheckedAt = new Date().toISOString();
-    return structuredClone(acc);
-  }
-  async deleteMuseAccount(id: string): Promise<void> {
-    await delay(150);
-    this.museAccounts = this.museAccounts.filter((a) => a.id !== id);
-  }
 }
 
 /* ---------------- Pemetaan payload server → model UI ---------------- */
@@ -511,7 +210,7 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
     kind: str(raw.kind, 'api') as Agent['kind'],
     status,
     aiState: status === 'busy' ? 'thinking' : 'idle',
-    model: str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(brainConfig.model) || str(raw.brainType),
+    model: str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(raw.brainType) === 'gemini-cli' ? str(brainConfig.model) || 'Gemini CLI' : str(brainConfig.model) || str(raw.brainType),
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
       tags: arr(card.tags).map((t) => str(t)),
@@ -953,7 +652,9 @@ class EngineClient implements AstaClient {
     else if (input.brainType === 'muse-session') {
       brainConfig.accountId = input.museAccountId ?? '';
       brainConfig.threadMode = input.threadMode ?? 'side';
-    } else if (input.brainType !== 'mock') {
+    } else if (input.brainType === 'gemini-cli') {
+      if (input.model) brainConfig.model = input.model;
+    } else {
       brainConfig.baseUrl = input.endpoint || 'https://api.openai.com/v1';
       brainConfig.model = input.model || 'gpt-4o-mini';
     }
@@ -962,7 +663,7 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({
         handle,
         displayName: input.displayName,
-        kind: input.kind === 'mock' ? 'api' : input.kind,
+        kind: input.kind,
         brainType: input.brainType,
         brainConfig,
         card: {
@@ -1041,8 +742,35 @@ class EngineClient implements AstaClient {
   async deleteMuseAccount(id: string): Promise<void> {
     await this.req(`/api/muse-accounts/${id}`, { method: 'DELETE' });
   }
+
+  private mapGeminiCliStatus(raw: Raw): GeminiCliStatus {
+    return {
+      installed: raw.installed === true,
+      version: typeof raw.version === 'string' ? raw.version : null,
+      loggedIn: raw.loggedIn === true,
+      homeDir: str(raw.homeDir),
+      loginCommand: str(raw.loginCommand),
+    };
+  }
+
+  async geminiCliStatus(): Promise<GeminiCliStatus> {
+    const r = await this.req<{ status: Raw }>('/api/gemini-cli/status');
+    return this.mapGeminiCliStatus(r.status);
+  }
+
+  async geminiCliTest(): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }> {
+    const r = await this.req<{ result: Raw; status: Raw }>('/api/gemini-cli/test', { method: 'POST', body: '{}' });
+    return {
+      result: {
+        ok: r.result.ok === true,
+        detail: str(r.result.detail),
+        code: typeof r.result.code === 'string' ? r.result.code : undefined,
+      },
+      status: this.mapGeminiCliStatus(r.status),
+    };
+  }
 }
 
 export function createClient(cfg: ConnectionConfig): AstaClient {
-  return cfg.mode === 'mock' ? new MockClient() : new EngineClient(cfg);
+  return new EngineClient(cfg);
 }
