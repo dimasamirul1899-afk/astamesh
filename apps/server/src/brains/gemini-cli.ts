@@ -1,7 +1,11 @@
-// Gemini CLI brain: answers through the engine owner's own Google login
-// session in the official Gemini CLI (headless stream-json). Text-only in
-// v1: AstaMesh tools are not executed from Gemini replies, and the CLI
-// itself runs read-only (`--approval-mode plan`, empty sandbox cwd).
+// Gemini CLI brain: answers through the agent creator's own Gemini CLI
+// account (their Google login session in the official CLI, headless
+// stream-json). The account is chosen via brainConfig.accountId and its
+// session HOME is resolved by GeminiAccountsManager — an arbitrary
+// homeDir from brainConfig is never honored, so one user cannot point
+// an agent at another user's session. Text-only in v1: AstaMesh tools
+// are not executed from Gemini replies, and the CLI itself runs
+// read-only (`--approval-mode plan`, empty sandbox cwd).
 import {
   messageText,
   type Brain,
@@ -12,13 +16,15 @@ import {
 } from '@astamesh/core';
 import { recordQuota } from '../budget.js';
 import type { Db } from '../db.js';
+import type { GeminiAccountsManager } from '../gemini-accounts.js';
 import { GeminiCliError, geminiCliErrorMessage, type GeminiCliService } from '../gemini-cli.js';
 import { systemPrompt } from './shared.js';
 
 export interface GeminiCliConfig {
   command?: string;
   model?: string;
-  homeDir?: string;
+  /** Gemini CLI account (gemini_cli_accounts.id) serving this agent. */
+  accountId?: string;
   extraArgs?: string[];
   timeoutMs?: number;
 }
@@ -63,7 +69,15 @@ export class GeminiCliBrain implements Brain {
     private cfg: GeminiCliConfig,
     private service: GeminiCliService | null,
     private db: Db,
+    private accounts: GeminiAccountsManager | null = null,
   ) {}
+
+  /** Session HOME for this agent's account (legacy fallback included). */
+  resolveHomeDir(): string | null {
+    if (!this.accounts) return null;
+    if (this.cfg.accountId) return this.accounts.homeDirForAccount(this.cfg.accountId);
+    return this.accounts.defaultHomeDir();
+  }
 
   capabilities(): BrainCapabilities {
     return { streaming: true, tools: false };
@@ -95,12 +109,13 @@ export class GeminiCliBrain implements Brain {
       notify = null;
     };
 
+    const homeDir = this.resolveHomeDir() ?? undefined;
     const runPromise = this.service
       .runOnce(prompt, {
         command: this.cfg.command,
         model: this.cfg.model,
         extraArgs: this.cfg.extraArgs,
-        homeDir: this.cfg.homeDir,
+        homeDir,
         timeoutMs: this.cfg.timeoutMs ?? 240_000,
         signal: ctx.signal,
         onDelta: (delta) => push({ type: 'brain.delta', text: delta }),

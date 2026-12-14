@@ -1,10 +1,13 @@
-// Gemini CLI login session service (engine-owner property).
+// Gemini CLI login session service (per-account sessions).
 //
 // Drives the official Gemini CLI (@google/gemini-cli) in headless mode
-// (`gemini -p ... --output-format stream-json`) using the engine owner's
-// own Google login session. The OAuth credential lives in the CLI's own
-// files under a dedicated session HOME (<homeDir>/.gemini); this service
-// only checks that the credential file exists, never reads its contents.
+// (`gemini -p ... --output-format stream-json`) using a Google login
+// session stored in a dedicated session HOME. Accounts are managed by
+// GeminiAccountsManager (gemini-accounts.ts): every account owns a HOME
+// at <baseHomeDir>/<accountId>/; the OAuth credential lives in the
+// CLI's own files under that HOME (.gemini/oauth_creds.json) and this
+// service only checks that the credential file exists, never reads its
+// contents.
 //
 // Runs are read-only: `--approval-mode plan` plus an empty sandbox cwd,
 // so a chat run cannot edit files on the engine machine. API-key env vars
@@ -41,7 +44,7 @@ export function geminiCliErrorMessage(code: GeminiCliErrorCode, detail?: string)
     not_installed:
       'Gemini CLI belum terpasang di mesin engine. Pasang dengan: npm i -g @google/gemini-cli',
     not_logged_in:
-      'Gemini CLI belum login. Login lewat Pengaturan → Akun Gemini (CLI), lalu coba lagi.',
+      'Gemini CLI belum login. Login lewat halaman Agent → Akun Gemini (CLI), lalu coba lagi.',
     quota_exhausted:
       'Kuota Gemini akun login habis atau kena rate limit. Run ditunda sampai kuota pulih.',
     timeout: 'Gemini CLI tidak menyelesaikan jawaban dalam batas waktu.',
@@ -271,7 +274,7 @@ export class GeminiStreamParser {
 export interface GeminiCliOptions {
   /** CLI binary name or path. Default 'gemini'. */
   command?: string;
-  /** Session HOME (holds .gemini). Default set by app assembly. */
+  /** Base dir for per-account session HOMEs (<base>/<accountId>). Set by app assembly. */
   homeDir: string;
   env?: NodeJS.ProcessEnv;
   /** Test seam: replace process spawning. */
@@ -287,6 +290,8 @@ export interface GeminiCliRunOptions {
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;
   onTrace?: (text: string) => void;
+  /** Session HOME of the account serving this run. Defaults to the base dir. */
+  homeDir?: string;
 }
 
 const CREDENTIAL_FILE = 'oauth_creds.json';
@@ -321,6 +326,7 @@ export class GeminiCliService {
     this.spawnFn = opts.spawnFn ?? spawn;
   }
 
+  /** Base dir holding every per-account session HOME. */
   homeDir(): string {
     return this.opts.homeDir;
   }
@@ -347,8 +353,13 @@ export class GeminiCliService {
     return env;
   }
 
+  /** Status of the base HOME (service-level tests / legacy flat session). */
   async status(): Promise<GeminiCliStatusInfo> {
-    const homeDir = this.opts.homeDir;
+    return this.statusForHome(this.opts.homeDir);
+  }
+
+  /** Status of one account's session HOME. */
+  async statusForHome(homeDir: string): Promise<GeminiCliStatusInfo> {
     let version: string | null = null;
     try {
       version = await this.readVersion();
@@ -393,10 +404,15 @@ export class GeminiCliService {
     });
   }
 
-  /** Short honest probe: one tiny prompt through the real run path. */
+  /** Short honest probe against the base HOME. */
   async test(): Promise<{ ok: boolean; detail: string; code?: GeminiCliErrorCode }> {
+    return this.testForHome(this.opts.homeDir);
+  }
+
+  /** Short honest probe: one tiny prompt through the real run path. */
+  async testForHome(homeDir: string): Promise<{ ok: boolean; detail: string; code?: GeminiCliErrorCode }> {
     try {
-      const result = await this.runOnce('Balas persis: OK', { timeoutMs: 90_000 });
+      const result = await this.runOnce('Balas persis: OK', { timeoutMs: 90_000, homeDir });
       if (/\bOK\b/.test(result.text)) {
         return { ok: true, detail: 'Gemini CLI menjawab. Sesi login bekerja.' };
       }

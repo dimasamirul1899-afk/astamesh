@@ -133,6 +133,7 @@ export function updateAgent(
     card: AgentCard;
     status: Agent['status'];
     permissionLevel: number;
+    userId: string | null;
   }>,
 ): Agent | null {
   const current = getAgent(db, id);
@@ -146,9 +147,10 @@ export function updateAgent(
     card: patch.card ?? current.card,
     status: patch.status ?? current.status,
     permissionLevel: patch.permissionLevel ?? current.permissionLevel,
+    userId: patch.userId !== undefined ? patch.userId : current.userId,
   };
   db.prepare(
-    `UPDATE agents SET display_name = ?, avatar_hue = ?, brain_type = ?, brain_config = ?, card = ?, status = ?, permission_level = ? WHERE id = ?`,
+    `UPDATE agents SET display_name = ?, avatar_hue = ?, brain_type = ?, brain_config = ?, card = ?, status = ?, permission_level = ?, user_id = ? WHERE id = ?`,
   ).run(
     next.displayName,
     next.avatarHue,
@@ -157,6 +159,7 @@ export function updateAgent(
     JSON.stringify(next.card),
     next.status,
     next.permissionLevel,
+    next.userId,
     id,
   );
   return next;

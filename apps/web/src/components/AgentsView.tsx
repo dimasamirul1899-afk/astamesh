@@ -3,7 +3,7 @@ import { KeyRound, MessageCircle, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
-import type { GeminiCliStatus, MuseAccount } from '../lib/types';
+import type { GeminiCliAccount, MuseAccount } from '../lib/types';
 import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
@@ -21,7 +21,8 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [museAccountId, setMuseAccountId] = useState('');
   const [threadMode, setThreadMode] = useState<'side' | 'main'>('side');
-  const [geminiCli, setGeminiCli] = useState<GeminiCliStatus | null>(null);
+  const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
+  const [geminiAccountId, setGeminiAccountId] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -33,9 +34,14 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         if (preferred) setMuseAccountId(preferred.id);
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
-    s.client.geminiCliStatus()
-      .then((st) => { if (alive) setGeminiCli(st); })
-      .catch(() => { if (alive) setGeminiCli(null); });
+    s.client.listGeminiAccounts()
+      .then((list) => {
+        if (!alive) return;
+        setGeminiAccounts(list);
+        const preferred = list.find((a) => a.status.loggedIn) ?? list[0];
+        if (preferred) setGeminiAccountId(preferred.id);
+      })
+      .catch(() => { if (alive) setGeminiAccounts([]); });
     return () => { alive = false; };
   }, [s.client]);
 
@@ -49,6 +55,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         brainType: brain,
         endpoint, model: model.trim() || undefined, command: command.trim() || undefined,
         museAccountId: brain === 'muse-session' ? museAccountId : undefined,
+        geminiAccountId: brain === 'gemini-cli' ? geminiAccountId : undefined,
         threadMode: brain === 'muse-session' ? threadMode : undefined,
         skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
         apiKey: apiKey || undefined,
@@ -85,18 +92,27 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             <option value="gemini">API Gemini</option>
             <option value="cli">CLI lokal</option>
             <option value="muse-session">Sesi Muse (akun muse.ai milikmu)</option>
-            {geminiCli?.installed && <option value="gemini-cli">Gemini CLI (login Google)</option>}
+            <option value="gemini-cli">Gemini CLI (login Google milikmu)</option>
           </select>
         </Field>
         {brain === 'gemini-cli' && (
-          <Field
-            label="Model (opsional)"
-            hint={geminiCli?.loggedIn
-              ? 'Sesi login Google terhubung. Kosongkan untuk model bawaan Gemini CLI.'
-              : 'Gemini CLI belum login. Agent bisa dibuat sekarang, tetapi baru menjawab setelah login di panel Akun Gemini (CLI) di atas.'}
-          >
-            <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
-          </Field>
+          <>
+            <Field
+              label="Akun Gemini CLI"
+              hint={geminiAccounts.length === 0
+                ? 'Belum ada akun Gemini CLI milikmu. Tambah akun dulu di panel Akun Gemini (CLI) di atas, lalu kembali ke form ini.'
+                : 'Satu akun melayani satu run pada satu waktu. Agent baru menjawab setelah akun berstatus Login terhubung.'}
+            >
+              <select value={geminiAccountId} onChange={(e) => setGeminiAccountId(e.target.value)} className={inputCls} disabled={geminiAccounts.length === 0}>
+                {geminiAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.label}{a.status.loggedIn ? '' : ' (belum login)'}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Model (opsional)" hint="Kosongkan untuk model bawaan Gemini CLI.">
+              <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
+            </Field>
+          </>
         )}
         {brain === 'muse-session' && (
           <>
@@ -146,7 +162,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
       )}
       {testResult && <p className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
       <div className="flex gap-2">
-        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && !museAccountId)}>
+        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && !museAccountId) || (brain === 'gemini-cli' && !geminiAccountId)}>
           <Plus size={15} aria-hidden /> Simpan agent
         </Button>
         <Button variant="ghost" onClick={onDone}>Batalkan</Button>

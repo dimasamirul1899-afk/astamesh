@@ -646,7 +646,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
     const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
-    const brain = createBrain(agent, { db, vault, muse, geminiCli });
+    const brain = createBrain(agent, { db, vault, muse, geminiCli, geminiAccounts });
     const caps = brain.capabilities();
     const quota = await brain.quota();
     if (agent.brainType === 'cli' && !String(agent.brainConfig.command ?? '')) {
@@ -740,16 +740,38 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { ok: true };
   });
 
-  // ---- Gemini CLI login session (engine owner only) ----
-  // The Google OAuth credential stays in the CLI's own files under the
-  // session HOME; responses only report presence, never contents.
-  app.get('/api/gemini-cli/status', { preHandler: engineOwnerOnly }, async () => ({
-    status: await geminiCli.status(),
+  // ---- Gemini CLI accounts (per-user, several accounts allowed) ----
+  // Each account owns a session HOME under the engine; the CLI's OAuth
+  // credential stays in the CLI's own files there and responses only
+  // report presence, never contents. Management is sessionOnly + scoped
+  // to the calling user, exactly like Muse accounts.
+  app.get('/api/gemini-cli/accounts', { preHandler: sessionOnly }, async (req) => ({
+    accounts: await geminiAccounts.listAccounts(req.auth!.userId),
   }));
 
-  app.post('/api/gemini-cli/test', { preHandler: engineOwnerOnly }, async () => {
-    const result = await geminiCli.test();
-    return { result, status: await geminiCli.status() };
+  app.post('/api/gemini-cli/accounts', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = createGeminiCliAccountSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const account = await geminiAccounts.createAccount(parsed.data.label, req.auth!.userId);
+    return reply.code(201).send({ account });
+  });
+
+  app.get('/api/gemini-cli/accounts/:id/status', { preHandler: sessionOnly }, async (req, reply) => {
+    const status = await geminiAccounts.statusOf((req.params as { id: string }).id, req.auth!.userId);
+    if (!status) return fail(reply, 404, 'akun Gemini CLI tidak ditemukan');
+    return { status };
+  });
+
+  app.post('/api/gemini-cli/accounts/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
+    const out = await geminiAccounts.testAccount((req.params as { id: string }).id, req.auth!.userId);
+    if (!out) return fail(reply, 404, 'akun Gemini CLI tidak ditemukan');
+    return out;
+  });
+
+  app.delete('/api/gemini-cli/accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const deleted = geminiAccounts.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
+    if (!deleted) return fail(reply, 404, 'akun Gemini CLI tidak ditemukan');
+    return { ok: true };
   });
 
   // ---- rooms ----

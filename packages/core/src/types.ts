@@ -387,21 +387,34 @@ export interface MuseAccountInfo {
   createdAt: string;
 }
 
-// ---------- Gemini CLI login session (engine-owner property) ----------
+// ---------- Gemini CLI login accounts (per-user property) ----------
 
 /**
- * Public view of the engine's Gemini CLI login session. `loggedIn` only
- * reports that the CLI credential file exists in the session HOME; the
+ * Public view of one Gemini CLI login session. `loggedIn` only reports
+ * that the CLI credential file exists in the session HOME; the
  * credential itself is never read or exposed.
  */
 export interface GeminiCliStatusInfo {
   installed: boolean;
   version: string | null;
   loggedIn: boolean;
-  /** Session HOME the engine uses for Gemini CLI (login target). */
+  /** Session HOME for this account (login target). */
   homeDir: string;
-  /** Exact command the owner runs once in a terminal to log in. */
+  /** Exact command the account owner runs once in a terminal to log in. */
   loginCommand: string;
+}
+
+/**
+ * One Gemini CLI account owned by a user. A user may hold several
+ * accounts (several Google logins); each has its own session HOME at
+ * <dbDir>/gemini-cli-home/<accountId>/. Agents pick an account through
+ * brainConfig.accountId, which must belong to the agent's creator.
+ */
+export interface GeminiCliAccountInfo {
+  id: string;
+  label: string;
+  createdAt: string;
+  status: GeminiCliStatusInfo;
 }
 
 /** Auth payload returned by register/login/me. */

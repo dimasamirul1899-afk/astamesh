@@ -256,6 +256,10 @@ export const createMuseAccountSchema = z.object({
   label: z.string().trim().min(1, 'label wajib diisi').max(80),
 });
 
+export const createGeminiCliAccountSchema = z.object({
+  label: z.string().trim().min(1, 'label wajib diisi').max(80),
+});
+
 export const importMuseCookiesSchema = z.object({
   cookies: z.string().trim().min(1, 'cookie wajib diisi').max(200_000),
 });

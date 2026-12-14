@@ -209,6 +209,14 @@ export interface GeminiCliTestResult {
   code?: string;
 }
 
+/** One Gemini CLI account owned by the signed-in user (several allowed). */
+export interface GeminiCliAccount {
+  id: string;
+  label: string;
+  createdAt: string;
+  status: GeminiCliStatus;
+}
+
 export interface UsageSummary {
   tokensToday: number;
   costToday: number;

@@ -244,6 +244,96 @@ describe('GeminiCliService + fixture', () => {
   });
 });
 
+// ---------- unit: accounts manager ----------
+
+describe('GeminiAccountsManager', () => {
+  it('adopsi sesi lama menjadi akun pertama bootstrap owner (idempotent)', async () => {
+    const { openDb } = await import('../src/db.js');
+    const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
+    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct-'));
+    try {
+      const bin = makeFixtureBin(tmp);
+      const base = join(tmp, 'gemini-cli-home');
+      mkdirSync(join(base, '.gemini'), { recursive: true });
+      writeFileSync(join(base, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
+      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const { bootstrapOwnerId } = await import('../src/db.js');
+      const ownerId = bootstrapOwnerId(db)!;
+      const svc = makeService(bin, base);
+      const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: ownerId });
+
+      const accounts = await mgr.listAccounts(ownerId);
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0].label).toBe('Akun utama');
+      expect(accounts[0].status.loggedIn).toBe(true);
+      expect(accounts[0].status.homeDir).toBe(join(base, accounts[0].id));
+      expect(existsSync(join(base, '.gemini'))).toBe(false);
+      expect(mgr.homeDirForAccount(accounts[0].id)).toBe(accounts[0].status.homeDir);
+      expect(mgr.defaultHomeDir()).toBe(accounts[0].status.homeDir);
+
+      // Boot kedua tidak mengadopsi ulang.
+      const mgr2 = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: ownerId });
+      expect(await mgr2.listAccounts(ownerId)).toHaveLength(1);
+      db.close();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('dua akun per user terpisah; scope user menolak akun asing', async () => {
+    const { openDb } = await import('../src/db.js');
+    const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
+    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct2-'));
+    try {
+      const bin = makeFixtureBin(tmp);
+      const base = join(tmp, 'gemini-cli-home');
+      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const svc = makeService(bin, base);
+      const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: null });
+
+      const a1 = await mgr.createAccount('Satu', 'user-a');
+      const a2 = await mgr.createAccount('Dua', 'user-a');
+      expect(a1.id).not.toBe(a2.id);
+      expect(a1.status.homeDir).toBe(join(base, a1.id));
+      expect(a2.status.homeDir).toBe(join(base, a2.id));
+      expect(await mgr.listAccounts('user-a')).toHaveLength(2);
+      expect(await mgr.listAccounts('user-b')).toHaveLength(0);
+      expect(await mgr.getAccount(a1.id, 'user-b')).toBeNull();
+      expect(await mgr.statusOf(a1.id, 'user-b')).toBeNull();
+      expect(mgr.deleteAccount(a1.id, 'user-b')).toBe(false);
+      expect(mgr.deleteAccount(a1.id, 'user-a')).toBe(true);
+      expect(existsSync(a1.status.homeDir)).toBe(false);
+      db.close();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('brain memilih HOME akun pilihannya, bukan akun lain', async () => {
+    const { openDb } = await import('../src/db.js');
+    const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
+    const { GeminiCliBrain } = await import('../src/brains/gemini-cli.js');
+    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct3-'));
+    try {
+      const bin = makeFixtureBin(tmp);
+      const base = join(tmp, 'gemini-cli-home');
+      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const svc = makeService(bin, base);
+      const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: null });
+      const a1 = await mgr.createAccount('Satu', 'user-a');
+      const a2 = await mgr.createAccount('Dua', 'user-a');
+      const brain = new GeminiCliBrain({ accountId: a2.id }, svc, db, mgr);
+      expect(brain.resolveHomeDir()).toBe(a2.status.homeDir);
+      expect(brain.resolveHomeDir()).not.toBe(a1.status.homeDir);
+      const legacy = new GeminiCliBrain({}, svc, db, mgr);
+      expect(legacy.resolveHomeDir()).toBe(base);
+      db.close();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------- E2E ----------
 
 let built: BuiltApp;
@@ -317,8 +407,8 @@ afterAll(async () => {
 });
 
 describe('E2E fixture gemini-cli', () => {
-  it('endpoint Gemini CLI menolak tanpa sesi, token agent, dan bukan owner engine', async () => {
-    const noAuth = await api('GET', '/api/gemini-cli/status');
+  it('endpoint akun menolak tanpa sesi dan token agent; user biasa mengelola akunnya sendiri', async () => {
+    const noAuth = await api('GET', '/api/gemini-cli/accounts');
     expect(noAuth.status).toBe(401);
 
     const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
@@ -329,49 +419,82 @@ describe('E2E fixture gemini-cli', () => {
       brainConfig: { defaultReply: 'siap' },
     });
     const issued = await api<{ token: string }>('POST', `/api/agents/${agent.json.agent.id}/token`, ownerToken, {});
-    const asAgent = await api('GET', '/api/gemini-cli/status', issued.json.token);
+    const asAgent = await api('GET', '/api/gemini-cli/accounts', issued.json.token);
     expect(asAgent.status).toBe(403);
 
-    const other = await api<{ token: string }>('POST', '/api/auth/register', undefined, {
+    const other = await api<{ token: string; user: { id: string } }>('POST', '/api/auth/register', undefined, {
       name: 'Pengguna Lain',
       email: 'lain@example.com',
       password: 'rahasia-uji-1',
     });
     expect(other.status).toBe(201);
-    const asOther = await api('GET', '/api/gemini-cli/status', other.json.token);
-    expect(asOther.status).toBe(403);
-    const createAsOther = await api('POST', '/api/agents', other.json.token, {
-      handle: 'gemi-bajakan',
-      displayName: 'Bajakan',
+    const otherToken = other.json.token;
+
+    // Daftar akun user biasa kosong dan scoped: akun owner tidak terlihat.
+    const empty = await api<{ accounts: { id: string }[] }>('GET', '/api/gemini-cli/accounts', otherToken);
+    expect(empty.status).toBe(200);
+    expect(empty.json.accounts).toHaveLength(0);
+
+    // Tanpa accountId -> 400; dengan akun milik owner -> 400.
+    const ownerAccounts = await api<{ accounts: { id: string }[] }>('GET', '/api/gemini-cli/accounts', ownerToken);
+    const ownerAccountId = ownerAccounts.json.accounts[0].id;
+    const noAccount = await api('POST', '/api/agents', otherToken, {
+      handle: 'gemi-tanpa-akun',
+      displayName: 'Tanpa Akun',
       brainType: 'gemini-cli',
       permissionLevel: 3,
       brainConfig: {},
     });
-    expect(createAsOther.status).toBe(403);
+    expect(noAccount.status).toBe(400);
+    const foreign = await api('POST', '/api/agents', otherToken, {
+      handle: 'gemi-bajakan',
+      displayName: 'Bajakan',
+      brainType: 'gemini-cli',
+      permissionLevel: 3,
+      brainConfig: { accountId: ownerAccountId },
+    });
+    expect(foreign.status).toBe(400);
+
+    // Status akun orang lain -> 404 (tidak bocor).
+    const foreignStatus = await api('GET', `/api/gemini-cli/accounts/${ownerAccountId}/status`, otherToken);
+    expect(foreignStatus.status).toBe(404);
   }, 30_000);
 
-  it('status + tes owner: terpasang, login, tes OK', async () => {
-    const st = await api<{ status: { installed: boolean; loggedIn: boolean; version: string } }>(
+  it('sesi lama teradopsi menjadi akun pertama owner; status + tes OK', async () => {
+    const list = await api<{ accounts: { id: string; label: string; status: { loggedIn: boolean; version: string; homeDir: string } }[] }>(
       'GET',
-      '/api/gemini-cli/status',
+      '/api/gemini-cli/accounts',
       ownerToken,
     );
-    expect(st.status).toBe(200);
+    expect(list.status).toBe(200);
+    expect(list.json.accounts).toHaveLength(1);
+    const acc = list.json.accounts[0];
+    expect(acc.label).toBe('Akun utama');
+    expect(acc.status.loggedIn).toBe(true);
+    expect(acc.status.version).toContain('fixture');
+    expect(acc.status.homeDir.endsWith(acc.id)).toBe(true);
+
+    const st = await api<{ status: { installed: boolean; loggedIn: boolean } }>(
+      'GET',
+      `/api/gemini-cli/accounts/${acc.id}/status`,
+      ownerToken,
+    );
     expect(st.json.status.installed).toBe(true);
     expect(st.json.status.loggedIn).toBe(true);
-    expect(st.json.status.version).toContain('fixture');
 
-    const test = await api<{ result: { ok: boolean } }>('POST', '/api/gemini-cli/test', ownerToken, {});
+    const test = await api<{ result: { ok: boolean } }>('POST', `/api/gemini-cli/accounts/${acc.id}/test`, ownerToken, {});
     expect(test.json.result.ok).toBe(true);
   }, 30_000);
 
-  it('agent gemini-cli menjawab di room lewat CLI fixture', async () => {
+  it('agent gemini-cli menjawab di room lewat akun pilihannya', async () => {
+    const list = await api<{ accounts: { id: string }[] }>('GET', '/api/gemini-cli/accounts', ownerToken);
+    const accountId = list.json.accounts[0].id;
     const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
       handle: 'gemi',
       displayName: 'Gemi',
       brainType: 'gemini-cli',
       permissionLevel: 3,
-      brainConfig: {},
+      brainConfig: { accountId },
     });
     expect(agent.status).toBe(201);
     const agentId = agent.json.agent.id;
@@ -385,17 +508,71 @@ describe('E2E fixture gemini-cli', () => {
     await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@gemi halo fixture' });
 
     const reply = await waitFor(async () => {
-      const list = await api<{ messages: { senderId: string; parts?: { type: string; text?: string }[] }[] }>(
+      const msgs = await api<{ messages: { senderId: string; parts?: { type: string; text?: string }[] }[] }>(
         'GET',
         `/api/rooms/${roomId}/messages`,
         ownerToken,
       );
-      const found = list.json.messages.find(
+      const found = msgs.json.messages.find(
         (m) => m.senderId === agentId && messageTextOf(m).includes('dari fixture'),
       );
       return found ?? null;
     });
     expect(messageTextOf(reply)).toContain('Halo dari fixture Gemini.');
+  }, 60_000);
+
+  it('user biasa punya 2 akun; agent memakai HOME akun pilihannya', async () => {
+    const other = await api<{ token: string }>('POST', '/api/auth/login', undefined, {
+      email: 'lain@example.com',
+      password: 'rahasia-uji-1',
+    });
+    const otherToken = other.json.token;
+    const a1 = await api<{ account: { id: string; status: { homeDir: string; loggedIn: boolean } } }>(
+      'POST', '/api/gemini-cli/accounts', otherToken, { label: 'Akun Satu' },
+    );
+    const a2 = await api<{ account: { id: string; status: { homeDir: string; loggedIn: boolean } } }>(
+      'POST', '/api/gemini-cli/accounts', otherToken, { label: 'Akun Dua' },
+    );
+    expect(a1.status).toBe(201);
+    expect(a2.status).toBe(201);
+    expect(a1.json.account.status.homeDir).not.toBe(a2.json.account.status.homeDir);
+    expect(a1.json.account.status.loggedIn).toBe(false);
+
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', otherToken, {
+      handle: 'gemi-dua',
+      displayName: 'Gemi Dua',
+      brainType: 'gemini-cli',
+      permissionLevel: 3,
+      brainConfig: { accountId: a2.json.account.id },
+    });
+    expect(agent.status).toBe(201);
+    const agentId = agent.json.agent.id;
+
+    writeFileSync(modeFile, 'echo');
+    try {
+      const room = await api<{ room: { id: string } }>('POST', '/api/rooms', otherToken, {
+        name: 'Ruang Dua Akun',
+        topic: 'uji',
+        memberIds: [agentId],
+      });
+      const roomId = room.json.room.id;
+      await api('POST', `/api/rooms/${roomId}/messages`, otherToken, { text: '@gemi-dua cek home' });
+      const reply = await waitFor(async () => {
+        const msgs = await api<{ messages: { senderId: string; parts?: { type: string; text?: string }[] }[] }>(
+          'GET',
+          `/api/rooms/${roomId}/messages`,
+          otherToken,
+        );
+        const found = msgs.json.messages.find(
+          (m) => m.senderId === agentId && messageTextOf(m).includes('HOME:'),
+        );
+        return found ?? null;
+      });
+      expect(messageTextOf(reply)).toContain(`HOME:${a2.json.account.status.homeDir}`);
+      expect(messageTextOf(reply)).not.toContain(`HOME:${a1.json.account.status.homeDir}`);
+    } finally {
+      writeFileSync(modeFile, 'ok');
+    }
   }, 60_000);
 
   it('belum login tampil jujur sebagai pesan error di room', async () => {

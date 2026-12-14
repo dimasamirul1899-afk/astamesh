@@ -11,12 +11,14 @@ import { MuseSessionBrain, type MuseSessionConfig } from './muse-session.js';
 import { OpenAiCompatBrain, type OpenAiCompatConfig } from './openai-compat.js';
 import type { MuseSessionManager } from '../muse-accounts.js';
 import type { GeminiCliService } from '../gemini-cli.js';
+import type { GeminiAccountsManager } from '../gemini-accounts.js';
 
 export interface BrainDeps {
   db: Db;
   vault: Vault;
   muse?: MuseSessionManager | null;
   geminiCli?: GeminiCliService | null;
+  geminiAccounts?: GeminiAccountsManager | null;
 }
 
 function secretName(cfg: Record<string, unknown>): string {
@@ -104,12 +106,13 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
         {
           command: typeof cfg.command === 'string' ? cfg.command : undefined,
           model: typeof cfg.model === 'string' && cfg.model.trim() ? cfg.model : undefined,
-          homeDir: typeof cfg.homeDir === 'string' && cfg.homeDir.trim() ? cfg.homeDir : undefined,
+          accountId: typeof cfg.accountId === 'string' && cfg.accountId.trim() ? cfg.accountId : undefined,
           extraArgs: Array.isArray(cfg.extraArgs) ? cfg.extraArgs.map(String) : undefined,
           timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
         } satisfies GeminiCliConfig,
         deps.geminiCli ?? null,
         deps.db,
+        deps.geminiAccounts ?? null,
       );
     case 'external-a2a':
       return new UnavailableBrain('external-a2a', 'adapter A2A eksternal tersedia di fase 2');

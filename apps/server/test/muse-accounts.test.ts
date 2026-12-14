@@ -183,18 +183,33 @@ describe('akun Muse per-user', () => {
     expect(del.status).toBe(403);
   });
 
-  it('Gemini CLI tetap hanya owner engine', async () => {
-    const status = await api('GET', '/api/gemini-cli/status', budi.token);
-    expect(status.status).toBe(403);
+  it('Gemini CLI per-user: akun sendiri boleh, tanpa akun ditolak', async () => {
+    const list = await api<{ accounts: unknown[] }>('GET', '/api/gemini-cli/accounts', budi.token);
+    expect(list.status).toBe(200);
+    expect(list.json.accounts).toHaveLength(0);
 
-    const agent = await api('POST', '/api/agents', budi.token, {
+    const noAccount = await api('POST', '/api/agents', budi.token, {
       handle: 'gemini-budi',
       displayName: 'Gemini Budi',
       kind: 'cli',
       brainType: 'gemini-cli',
       brainConfig: {},
     });
-    expect(agent.status).toBe(403);
+    expect(noAccount.status).toBe(400);
+
+    const acc = await api<{ account: { id: string } }>('POST', '/api/gemini-cli/accounts', budi.token, {
+      label: 'Akun Budi',
+    });
+    expect(acc.status).toBe(201);
+
+    const agent = await api('POST', '/api/agents', budi.token, {
+      handle: 'gemini-budi',
+      displayName: 'Gemini Budi',
+      kind: 'cli',
+      brainType: 'gemini-cli',
+      brainConfig: { accountId: acc.json.account.id },
+    });
+    expect(agent.status).toBe(201);
   });
 
   it('tanpa token tetap 401', async () => {

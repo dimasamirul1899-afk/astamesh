@@ -1,7 +1,7 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
 import type {
-  Agent, Approval, ContextItem, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
 } from './types';
 
 export interface ConnectionConfig {
@@ -198,6 +198,7 @@ export interface CreateAgentInput {
   model?: string;
   command?: string;
   museAccountId?: string;
+  geminiAccountId?: string;
   threadMode?: 'side' | 'main';
   skills: string[];
   apiKey?: string;
@@ -239,8 +240,11 @@ export interface AstaClient {
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
   deleteMuseAccount(id: string): Promise<void>;
-  geminiCliStatus(): Promise<GeminiCliStatus>;
-  geminiCliTest(): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }>;
+  listGeminiAccounts(): Promise<GeminiCliAccount[]>;
+  createGeminiAccount(label: string): Promise<GeminiCliAccount>;
+  geminiAccountStatus(id: string): Promise<GeminiCliStatus>;
+  testGeminiAccount(id: string): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }>;
+  deleteGeminiAccount(id: string): Promise<void>;
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
@@ -711,6 +715,7 @@ class EngineClient implements AstaClient {
       brainConfig.accountId = input.museAccountId ?? '';
       brainConfig.threadMode = input.threadMode ?? 'side';
     } else if (input.brainType === 'gemini-cli') {
+      brainConfig.accountId = input.geminiAccountId ?? '';
       if (input.model) brainConfig.model = input.model;
     } else {
       brainConfig.baseUrl = input.endpoint || 'https://api.openai.com/v1';
@@ -811,13 +816,35 @@ class EngineClient implements AstaClient {
     };
   }
 
-  async geminiCliStatus(): Promise<GeminiCliStatus> {
-    const r = await this.req<{ status: Raw }>('/api/gemini-cli/status');
+  private mapGeminiAccount(raw: Raw): GeminiCliAccount {
+    return {
+      id: str(raw.id),
+      label: str(raw.label),
+      createdAt: str(raw.createdAt),
+      status: this.mapGeminiCliStatus((raw.status ?? {}) as Raw),
+    };
+  }
+
+  async listGeminiAccounts(): Promise<GeminiCliAccount[]> {
+    const r = await this.req<{ accounts: Raw[] }>('/api/gemini-cli/accounts');
+    return r.accounts.map((a) => this.mapGeminiAccount(a));
+  }
+
+  async createGeminiAccount(label: string): Promise<GeminiCliAccount> {
+    const r = await this.req<{ account: Raw }>('/api/gemini-cli/accounts', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    });
+    return this.mapGeminiAccount(r.account);
+  }
+
+  async geminiAccountStatus(id: string): Promise<GeminiCliStatus> {
+    const r = await this.req<{ status: Raw }>(`/api/gemini-cli/accounts/${id}/status`);
     return this.mapGeminiCliStatus(r.status);
   }
 
-  async geminiCliTest(): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }> {
-    const r = await this.req<{ result: Raw; status: Raw }>('/api/gemini-cli/test', { method: 'POST', body: '{}' });
+  async testGeminiAccount(id: string): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }> {
+    const r = await this.req<{ result: Raw; status: Raw }>(`/api/gemini-cli/accounts/${id}/test`, { method: 'POST', body: '{}' });
     return {
       result: {
         ok: r.result.ok === true,
@@ -826,6 +853,10 @@ class EngineClient implements AstaClient {
       },
       status: this.mapGeminiCliStatus(r.status),
     };
+  }
+
+  async deleteGeminiAccount(id: string): Promise<void> {
+    await this.req(`/api/gemini-cli/accounts/${id}`, { method: 'DELETE' });
   }
 }
 
