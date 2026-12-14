@@ -219,7 +219,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.3.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.4.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({ turnstileSiteKey: turnstile.siteKey }));
@@ -471,7 +471,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.3.0',
+    version: '0.4.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
