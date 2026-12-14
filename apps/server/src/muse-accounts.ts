@@ -392,7 +392,7 @@ const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
 const CONNECT_POLL_TIMEOUT_MS = 10 * 60_000;
 
 export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const fromEnv = env.ASTAMESH_CHROMIUM_PATH?.trim();
+  const fromEnv = env.ASTAMESH_CHROMIUM_PATH?.trim() || env.ASTAMESH_MUSE_BROWSER_PATH?.trim();
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
   const cacheRoot = join(homedir(), '.cache', 'ms-playwright');
   if (!existsSync(cacheRoot)) return undefined;
@@ -870,7 +870,15 @@ export class MuseSessionManager {
     } finally {
       await context.close().catch(() => {});
     }
-    if (!hasHatchSession(filtered)) throw noSession();
+    if (!hasHatchSession(filtered)) {
+      // muse.ai native-auth leaves hatch_native_auth_* cookies while the
+      // account picker / email-code step is still unfinished; tell the user
+      // exactly what remains instead of a generic "no session".
+      if (filtered.some((c) => c.name.startsWith('hatch_native_auth_'))) {
+        throw new Error('Login Muse di browser slot belum selesai. Buka browser lagi, klik Log in pada akunmu dan selesaikan kode verifikasi bila diminta, lalu klik Saya sudah login.');
+      }
+      throw noSession();
+    }
     return this.importParsedCookies(id, filtered);
   }
 
