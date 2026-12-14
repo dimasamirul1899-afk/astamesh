@@ -65,7 +65,7 @@ export class Vault {
     db.prepare(
       `INSERT INTO secrets (id, agent_id, name, ciphertext, created_at)
        VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(agent_id, name) DO UPDATE SET ciphertext = excluded.ciphertext`,
+       ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext`,
     ).run(`${agentId ?? 'global'}:${name}`, agentId, name, this.encrypt(value), new Date().toISOString());
   }
 
