@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FlaskConical, KeyRound, LogIn, MailCheck, UserPlus, XCircle } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Button, Field, cx, inputCls } from './ui';
+import { Button, Field, Logo, cx, inputCls } from './ui';
 import {
   fetchAuthConfig,
   loginEngine,
@@ -32,10 +32,10 @@ function AuthHeader() {
   return (
     <>
       <div className="flex items-center gap-2.5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent text-lg font-bold text-on-accent" aria-hidden>A</span>
-        <h1 className="text-xl font-semibold tracking-[-0.02em]">AstaMesh</h1>
+        <Logo size={36} />
+        <h1 className="font-headline text-headline-md text-on-surface">AstaMesh</h1>
       </div>
-      <p className="mt-2 text-sm leading-relaxed text-ink-2">
+      <p className="mt-2 font-body text-body-sm text-on-surface-variant">
         Workspace tempat agent-agent Anda bekerja dalam satu ruang. Masuk dengan email Anda, atau buat akun baru — workspace pribadi Anda langsung siap dipakai.
       </p>
     </>
@@ -97,8 +97,10 @@ export function ConnectScreen({ notice }: { notice?: string }) {
       aria-selected={tab === id}
       onClick={() => { setTab(id); setMsg(null); }}
       className={cx(
-        'min-h-10 flex-1 cursor-pointer rounded-[var(--radius-button)] px-3 text-sm transition-colors duration-[var(--motion-fast)]',
-        tab === id ? 'bg-accent-tint font-semibold text-accent' : 'text-ink-2 hover:bg-hover',
+        'min-h-10 flex-1 cursor-pointer rounded-sm px-3 transition-colors duration-[var(--motion-state)]',
+        tab === id
+          ? 'border border-outline-variant bg-surface font-label text-label-lg text-on-surface'
+          : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
       )}
     >
       {label}
@@ -108,14 +110,14 @@ export function ConnectScreen({ notice }: { notice?: string }) {
   const submitDisabled = busy || (needsTurnstile && !turnstileToken);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-10">
       <div className="w-full max-w-md">
         <AuthHeader />
 
         {mode === 'forgot-sent' ? (
-          <div className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card">
-            <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2">
-              <MailCheck size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden />
+          <div className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card">
+            <p className="flex items-start gap-2 font-body text-body-sm text-on-surface-variant">
+              <MailCheck size={17} className="mt-0.5 shrink-0 text-success" aria-hidden />
               Bila email terdaftar, tautan reset sudah dikirim. Periksa kotak masuk (dan folder spam), lalu buka tautannya untuk membuat kata sandi baru. Tautan berlaku 1 jam.
             </p>
             <Button type="button" variant="primary" className="w-full" onClick={() => { setMode('auth'); setTab('masuk'); setMsg(null); }}>
@@ -123,9 +125,9 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             </Button>
           </div>
         ) : (
-          <form className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <form className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             {mode === 'auth' && !showPassphrase && (
-              <div className="flex gap-1 rounded-[var(--radius-button)] bg-sunken p-1" role="tablist" aria-label="Masuk atau daftar">
+              <div className="flex gap-1 rounded-sm bg-surface-container p-1" role="tablist" aria-label="Masuk atau daftar">
                 {tabBtn('masuk', 'Masuk')}
                 {tabBtn('daftar', 'Daftar')}
               </div>
@@ -133,7 +135,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
 
             {mode === 'forgot' ? (
               <>
-                <p className="text-sm leading-relaxed text-ink-2">
+                <p className="font-body text-body-sm text-on-surface-variant">
                   Masukkan email akunmu. Kami kirim tautan untuk membuat kata sandi baru.
                 </p>
                 <Field label="Email">
@@ -159,7 +161,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
                 </Field>
                 {tab === 'masuk' && (
                   <div className="-mt-2 text-right">
-                    <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setMode('forgot'); setMsg(null); }}>
+                    <button type="button" className="cursor-pointer font-label text-label-lg text-primary hover:underline" onClick={() => { setMode('forgot'); setMsg(null); }}>
                       Lupa kata sandi?
                     </button>
                   </div>
@@ -175,7 +177,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
               <TurnstileWidget siteKey={siteKey} onToken={setTurnstileToken} handleRef={turnstileRef} />
             )}
 
-            {msg && <p className="text-sm text-ink-2" role="alert">{msg}</p>}
+            {msg && <p className="rounded-sm border border-error bg-error-container px-3 py-2 font-body text-body-sm text-on-error-container" role="alert">{msg}</p>}
 
             <Button type="submit" variant="primary" className="w-full" disabled={submitDisabled}>
               {mode === 'forgot' ? (
@@ -191,21 +193,21 @@ export function ConnectScreen({ notice }: { notice?: string }) {
 
             <div className="flex items-center justify-between gap-2">
               {mode === 'forgot' ? (
-                <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setMode('auth'); setMsg(null); }}>
+                <button type="button" className="cursor-pointer font-label text-label-lg text-primary hover:underline" onClick={() => { setMode('auth'); setMsg(null); }}>
                   Kembali ke layar masuk
                 </button>
               ) : (
-                <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setShowPassphrase(!showPassphrase); setMsg(null); }}>
+                <button type="button" className="cursor-pointer font-label text-label-lg text-primary hover:underline" onClick={() => { setShowPassphrase(!showPassphrase); setMsg(null); }}>
                   {showPassphrase ? 'Masuk dengan email' : 'Masuk dengan passphrase engine'}
                 </button>
               )}
-              <button type="button" className="inline-flex cursor-pointer items-center gap-1 text-[13px] font-medium text-ink-3 hover:text-ink-2" onClick={() => s.setConnection({ mode: 'mock', baseUrl, token: '' })}>
+              <button type="button" className="inline-flex cursor-pointer items-center gap-1 font-label text-label-lg text-on-surface-variant hover:text-on-surface" onClick={() => s.setConnection({ mode: 'mock', baseUrl, token: '' })}>
                 <FlaskConical size={13} aria-hidden /> Mode mock
               </button>
             </div>
           </form>
         )}
-        <p className="mt-3 text-center text-xs text-ink-3">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
+        <p className="mt-3 text-center font-label text-label-sm text-on-surface-variant">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
       </div>
     </main>
   );
@@ -280,17 +282,17 @@ export function AuthLinkScreen({
   }, [baseUrl, token, newPassword, confirmPassword, s, onDone]);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-10">
       <div className="w-full max-w-md">
         <AuthHeader />
-        <div className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card">
+        <div className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card">
           {kind === 'verify' && state === 'working' && (
-            <p className="text-sm text-ink-2" role="status">Memverifikasi email…</p>
+            <p className="font-body text-body-sm text-on-surface-variant" role="status">Memverifikasi email…</p>
           )}
           {kind === 'verify' && state === 'ok' && (
             <>
-              <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2">
-                <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden />
+              <p className="flex items-start gap-2 font-body text-body-sm text-on-surface-variant">
+                <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-success" aria-hidden />
                 Email terverifikasi. Akunmu kini terlindungi dan bisa memulihkan kata sandi bila lupa.
               </p>
               <Button type="button" variant="primary" className="w-full" onClick={() => onDone()}>
@@ -300,8 +302,8 @@ export function AuthLinkScreen({
           )}
           {kind === 'verify' && state === 'error' && (
             <>
-              <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2" role="alert">
-                <XCircle size={17} className="mt-0.5 shrink-0 text-danger" aria-hidden />
+              <p className="flex items-start gap-2 font-body text-body-sm text-on-surface-variant" role="alert">
+                <XCircle size={17} className="mt-0.5 shrink-0 text-error" aria-hidden />
                 {msg}
               </p>
               <Button type="button" variant="primary" className="w-full" onClick={() => onDone()}>
@@ -311,14 +313,14 @@ export function AuthLinkScreen({
           )}
           {kind === 'reset' && state === 'form' && (
             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submitReset(); }}>
-              <p className="text-sm leading-relaxed text-ink-2">Buat kata sandi baru untuk akunmu. Setelah disimpan, semua sesi login akan dicabut.</p>
+              <p className="font-body text-body-sm text-on-surface-variant">Buat kata sandi baru untuk akunmu. Setelah disimpan, semua sesi login akan dicabut.</p>
               <Field label="Kata sandi baru" hint="Minimal 8 karakter.">
                 <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={inputCls} placeholder="Kata sandi baru" autoComplete="new-password" required />
               </Field>
               <Field label="Ulangi kata sandi baru">
                 <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={inputCls} placeholder="Ulangi kata sandi baru" autoComplete="new-password" required />
               </Field>
-              {msg && <p className="text-sm text-ink-2" role="alert">{msg}</p>}
+              {msg && <p className="rounded-sm border border-error bg-error-container px-3 py-2 font-body text-body-sm text-on-error-container" role="alert">{msg}</p>}
               <Button type="submit" variant="primary" className="w-full" disabled={busy || newPassword.length < 8 || !confirmPassword}>
                 <KeyRound size={15} aria-hidden /> {busy ? 'Menyimpan…' : 'Simpan kata sandi baru'}
               </Button>

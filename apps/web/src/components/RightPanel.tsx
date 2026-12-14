@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Pause, ArrowRightLeft, Search, X } from 'lucide-react';
+import { ArrowRightLeft, Pause, Search, X } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Avatar, Button, EmptyState, IconButton, StatusDot, cx } from './ui';
+import { Avatar, Button, Chip, EmptyState, IconButton, StatusDot, agentColor, cx } from './ui';
 import { fmtNumber, fmtRelative } from '../lib/format';
 import type { TaskStatus } from '../lib/types';
 
@@ -11,8 +11,8 @@ const TASK_STATUS: Record<TaskStatus, string> = {
 };
 export const TASK_STATUS_LABEL = TASK_STATUS;
 const STATUS_DOT: Record<TaskStatus, string> = {
-  submitted: 'var(--text-tertiary)', working: 'var(--info)', input_required: 'var(--warning)',
-  completed: 'var(--success)', failed: 'var(--danger)', canceled: 'var(--text-tertiary)', rejected: 'var(--danger)',
+  submitted: 'var(--outline)', working: 'var(--primary)', input_required: 'var(--warning)',
+  completed: 'var(--success)', failed: 'var(--error)', canceled: 'var(--outline)', rejected: 'var(--error)',
 };
 
 function AgentTab() {
@@ -20,50 +20,80 @@ function AgentTab() {
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
   const members = s.agents.filter((a) => room?.memberIds.includes(a.id));
   return (
-    <div className="space-y-3 p-3">
-      {members.map((a) => (
-        <section key={a.id} className="rounded-[var(--radius-card)] bg-raised p-3 shadow-card" aria-label={`Agent ${a.displayName}`}>
-          <div className="flex items-center gap-2.5">
-            <Avatar agent={a} size={34} />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold">{a.displayName}</p>
-              <p className="truncate text-xs text-ink-3">{a.handle} · {a.model ?? a.kind}</p>
+    <div className="space-y-3 p-4">
+      {members.map((a) => {
+        const working = a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking';
+        return (
+          <section key={a.id} className="rounded-md border border-outline-variant bg-surface p-3" aria-label={`Agent ${a.displayName}`}>
+            <div className="flex items-start gap-3">
+              <Avatar agent={a} size={44} />
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate font-title text-title-md text-on-surface">{a.displayName}</h3>
+                <p className="font-mono text-mono-sm" style={{ color: a.kind === 'human' ? 'var(--on-surface-variant)' : agentColor(a) }}>{a.handle}</p>
+                <span className="mt-1 inline-flex">
+                  {working
+                    ? <Chip tone="primary">Sedang bekerja</Chip>
+                    : <StatusDot status={a.status} />}
+                </span>
+              </div>
             </div>
-            <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
-          </div>
-          <dl className="mt-3 space-y-1.5 text-[13px]">
-            <div className="flex justify-between gap-2">
-              <dt className="text-ink-3">Tugas aktif</dt>
-              <dd className="truncate text-right font-medium">{a.currentTask ?? '—'}</dd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-ink-3">Token hari ini</dt>
-              <dd className="tnum font-medium">{fmtNumber(a.tokensToday)}</dd>
-            </div>
+
+            <dl className="mt-3 space-y-2 rounded-md border border-outline-variant bg-surface p-3">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="font-label text-label-sm text-on-surface-variant">Otak / Model</dt>
+                <dd className="truncate font-mono text-mono-sm text-on-surface">{a.model ?? '—'}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="font-label text-label-sm text-on-surface-variant">Jenis</dt>
+                <dd className="font-mono text-mono-sm text-on-surface">{a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="font-label text-label-sm text-on-surface-variant">Tugas aktif</dt>
+                <dd className="truncate text-right font-label text-label-sm text-on-surface">{a.currentTask ?? '—'}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
+                <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>
+              </div>
+            </dl>
+
             {a.quotaRemaining != null && (
-              <div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-ink-3">Kuota tersisa</dt>
-                  <dd className="tnum font-medium">{a.quotaRemaining}%</dd>
+              <div className="mt-3 rounded-md border border-outline-variant bg-surface p-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-label text-label-lg text-on-surface">Kuota Token Harian</span>
+                  <span className="font-mono text-mono-sm text-on-surface-variant tnum">{100 - a.quotaRemaining}% terpakai</span>
                 </div>
-                <div className="mt-1 h-[3px] rounded-full bg-sunken" role="progressbar" aria-valuenow={a.quotaRemaining} aria-valuemin={0} aria-valuemax={100} aria-label={`Kuota ${a.displayName} tersisa ${a.quotaRemaining} persen`}>
-                  <div className="h-full rounded-full" style={{ width: `${a.quotaRemaining}%`, background: a.quotaRemaining < 15 ? 'var(--warning)' : 'var(--accent)' }} />
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-container-high" role="progressbar" aria-valuenow={100 - a.quotaRemaining} aria-valuemin={0} aria-valuemax={100} aria-label={`Kuota ${a.displayName} terpakai ${100 - a.quotaRemaining} persen`}>
+                  <div className="h-full rounded-full" style={{ width: `${100 - a.quotaRemaining}%`, background: a.quotaRemaining < 15 ? 'var(--warning)' : 'var(--primary)' }} />
+                </div>
+                <span className="mt-1 block font-mono text-mono-sm text-on-surface-variant tnum">tersisa {a.quotaRemaining}%</span>
+              </div>
+            )}
+
+            {a.card.skills.length > 0 && (
+              <div className="mt-3">
+                <span className="font-label text-label-sm text-on-surface-variant">Keahlian Aktif</span>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {a.card.skills.map((sk) => (
+                    <span key={sk} className="rounded-sm border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
+                  ))}
                 </div>
               </div>
             )}
-          </dl>
-          {a.kind !== 'human' && (
-            <div className="mt-3 flex gap-2">
-              <Button variant="ghost" size="sm" onClick={() => s.toast(`${a.displayName} dijeda untuk room ini.`, 'info')}>
-                <Pause size={13} aria-hidden /> Jeda
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => void s.sendMessage(`@${a.handle.slice(1)} ambil alih tugas yang sedang berjalan`)}>
-                <ArrowRightLeft size={13} aria-hidden /> Handoff ke sini
-              </Button>
-            </div>
-          )}
-        </section>
-      ))}
+
+            {a.kind !== 'human' && (
+              <div className="mt-3 flex items-center gap-2 border-t border-outline-variant pt-3">
+                <Button variant="secondary" size="sm" className="flex-1" onClick={() => s.toast(`${a.displayName} dijeda untuk room ini.`, 'info')}>
+                  <Pause size={13} aria-hidden /> Jeda
+                </Button>
+                <Button variant="secondary" size="sm" className="flex-1" onClick={() => void s.sendMessage(`@${a.handle.slice(1)} ambil alih tugas yang sedang berjalan`)}>
+                  <ArrowRightLeft size={13} aria-hidden /> Handoff ke sini
+                </Button>
+              </div>
+            )}
+          </section>
+        );
+      })}
       {members.length === 0 && <EmptyState title="Belum ada peserta" body="Undang agent ke room ini dari menu peserta." />}
     </div>
   );
@@ -84,21 +114,21 @@ function TasksTab() {
             <button
               type="button"
               onClick={() => { s.setSelectedTaskId(t.id); s.setView('tasks'); }}
-              className="w-full cursor-pointer rounded-[var(--radius-card)] bg-raised p-3 text-left shadow-card transition-colors duration-[var(--motion-fast)] hover:bg-hover"
+              className="w-full cursor-pointer rounded-md border border-outline-variant bg-surface p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
             >
-              <span className="flex items-center gap-2 text-[13px]">
+              <span className="flex items-center gap-2">
                 <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: STATUS_DOT[t.status] }} aria-hidden />
-                <span className="font-medium text-ink-2">{TASK_STATUS[t.status]}</span>
-                <span className="tnum ml-auto text-xs text-ink-3">{fmtRelative(t.updatedAt)}</span>
+                <span className="font-label text-label-lg text-on-surface">{TASK_STATUS[t.status]}</span>
+                <span className="ml-auto font-mono text-mono-sm text-on-surface-variant tnum">{fmtRelative(t.updatedAt)}</span>
               </span>
-              <span className="mt-1 block text-sm font-medium">{t.title}</span>
-              <span className="mt-1 flex items-center gap-1.5 text-xs text-ink-3">
+              <span className="mt-1 block font-label text-label-lg text-on-surface">{t.title}</span>
+              <span className="mt-1 flex items-center gap-1.5 font-body text-body-sm text-on-surface-variant">
                 <Avatar agent={owner} size={16} /> {owner?.displayName}
                 {t.progress && <span className="tnum">· langkah {t.progress.done}/{t.progress.total}</span>}
               </span>
               {t.progress && (
-                <span className="mt-2 block h-[3px] rounded-full bg-sunken">
-                  <span className="block h-full rounded-full bg-accent" style={{ width: `${(t.progress.done / t.progress.total) * 100}%` }} />
+                <span className="mt-2 block h-2 overflow-hidden rounded-full bg-surface-container-high">
+                  <span className="block h-full rounded-full bg-primary" style={{ width: `${(t.progress.done / t.progress.total) * 100}%` }} />
                 </span>
               )}
             </button>
@@ -118,24 +148,24 @@ function MemoryTab() {
     <div className="p-3">
       <label className="sr-only" htmlFor="mem-search">Cari memori</label>
       <div className="relative">
-        <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3" aria-hidden />
+        <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-on-surface-variant" aria-hidden />
         <input
           id="mem-search"
           value={q}
           onChange={(e) => { setQ(e.target.value); void s.refreshMemory(e.target.value, 'all'); }}
           placeholder="Cari memori bersama…"
-          className="h-10 w-full rounded-[var(--radius-input)] bg-sunken pr-3 pl-9 text-sm shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-ink-3"
+          className="h-10 w-full rounded-sm border border-outline-variant bg-surface pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
         />
       </div>
       <ul className="mt-3 space-y-2">
         {items.map((m) => (
-          <li key={m.id} className="rounded-[var(--radius-card)] bg-raised p-3 shadow-card">
-            <p className="flex items-center gap-2 text-xs text-ink-3">
-              <span className="mono">{m.scopeLabel}</span>
-              <span className="ml-auto">bukti: {m.evidenceRank === 'outcome' ? 'hasil' : m.evidenceRank === 'human' ? 'manusia' : 'agent'}</span>
+          <li key={m.id} className="rounded-md border border-outline-variant bg-surface p-3">
+            <p className="flex items-center gap-2">
+              <span className="font-mono text-mono-sm text-on-surface-variant">{m.scopeLabel}</span>
+              <span className="ml-auto font-label text-label-sm text-on-surface-variant">bukti: {m.evidenceRank === 'outcome' ? 'hasil' : m.evidenceRank === 'human' ? 'manusia' : 'agent'}</span>
             </p>
-            <p className="mt-1 text-sm leading-relaxed">{m.text}</p>
-            <p className="tnum mt-1.5 text-xs text-ink-3">Penting {m.importance}/10 · {fmtRelative(m.createdAt)}</p>
+            <p className="mt-1 font-body text-body-sm text-on-surface">{m.text}</p>
+            <p className="mt-1.5 font-mono text-mono-sm text-on-surface-variant tnum">Penting {m.importance}/10 · {fmtRelative(m.createdAt)}</p>
           </li>
         ))}
         {items.length === 0 && <EmptyState title="Tidak ada memori cocok" body="Coba kata kunci lain atau hapus pencarian." />}
@@ -147,22 +177,23 @@ function MemoryTab() {
 
 export function RightPanel() {
   const s = useStore();
+  const roomTaskCount = s.tasks.filter((t) => t.roomId === s.activeRoomId).length;
   const tabs = [
     ['agent', 'Agent'],
-    ['tugas', 'Tugas'],
-    ['memori', 'Memori'],
+    ['tugas', `Tugas (${roomTaskCount})`],
+    ['memori', `Memori (${s.memory.length})`],
   ] as const;
 
   return (
     <aside
       aria-label="Panel konteks"
       className={cx(
-        'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col border-l border-line bg-canvas shadow-overlay transition-transform duration-[var(--motion-medium)]',
+        'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col border-l border-outline-variant bg-surface-container-low shadow-overlay transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
         'xl:static xl:w-[340px] xl:shadow-none',
         s.rightOpen ? 'translate-x-0' : 'translate-x-full xl:hidden',
       )}
     >
-      <div className="flex h-14 items-center gap-1 border-b border-line px-3" role="tablist" aria-label="Tab panel kanan">
+      <div className="flex h-14 items-center gap-1 border-b border-outline-variant px-3" role="tablist" aria-label="Tab panel kanan">
         {tabs.map(([id, label]) => (
           <button
             key={id}
@@ -171,8 +202,10 @@ export function RightPanel() {
             aria-selected={s.rightTab === id}
             onClick={() => s.setRightTab(id)}
             className={cx(
-              'min-h-10 cursor-pointer rounded-[var(--radius-button)] px-3 text-sm transition-colors duration-[var(--motion-fast)]',
-              s.rightTab === id ? 'bg-accent-tint font-semibold text-accent' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              'flex-1 cursor-pointer rounded-sm px-2 py-1.5 transition-colors duration-[var(--motion-state)]',
+              s.rightTab === id
+                ? 'border border-outline-variant bg-surface font-label text-label-lg text-on-surface'
+                : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
             )}
           >
             {label}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Avatar, Button, EmptyState, Field, StatusDot, inputCls } from './ui';
+import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
@@ -42,11 +42,11 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
 
   return (
     <form
-      className="space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card"
+      className="space-y-4 rounded-md border border-outline-variant bg-surface p-5"
       onSubmit={(e) => { e.preventDefault(); void submit(); }}
       aria-label="Form tambah agent"
     >
-      <h2 className="text-base font-semibold">Tambah agent</h2>
+      <h2 className="font-title text-title-md text-on-surface">Tambah agent</h2>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Nama tampil">
           <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Sinta" />
@@ -87,7 +87,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
           <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} placeholder="sk-…" autoComplete="off" />
         </Field>
       )}
-      {testResult && <p className="text-sm text-ink-2" role="status">{testResult}</p>}
+      {testResult && <p className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim()}>
           <Plus size={15} aria-hidden /> Simpan agent
@@ -117,10 +117,10 @@ export function AgentsView() {
   };
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-canvas">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
       <div className="mx-auto max-w-[1080px] px-4 py-5 sm:px-6">
         <div className="flex flex-wrap items-center gap-3">
-          <p className="tnum text-sm text-ink-2">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
           <Button variant="primary" className="ml-auto" onClick={() => setAdding(!adding)}>
             <Plus size={15} aria-hidden /> Tambah agent
           </Button>
@@ -133,44 +133,45 @@ export function AgentsView() {
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             {agents.map((a) => (
-              <article key={a.id} className="rounded-[var(--radius-card)] bg-raised p-4 shadow-card" aria-label={`Kartu agent ${a.displayName}`}>
-                <div className="flex items-center gap-3">
-                  <Avatar agent={a} size={40} />
+              <article key={a.id} className="rounded-md border border-outline-variant bg-surface p-4" aria-label={`Kartu agent ${a.displayName}`}>
+                <div className="flex items-start gap-3">
+                  <Avatar agent={a} size={44} />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">{a.displayName}</p>
-                    <p className="truncate text-[13px] text-ink-3">{a.handle} · {a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind} · {a.model ?? '—'}</p>
+                    <p className="truncate font-title text-title-md text-on-surface">{a.displayName}</p>
+                    <p className="font-mono text-mono-sm" style={{ color: agentColor(a) }}>{a.handle}</p>
+                    <p className="truncate font-body text-body-sm text-on-surface-variant">{a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind} · {a.model ?? '—'}</p>
                   </div>
                   <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
                 </div>
 
                 <div className="mt-3">
-                  <p className="text-xs font-medium text-ink-3">Keahlian</p>
-                  <p className="mt-1 flex flex-wrap gap-1.5">
+                  <p className="font-label text-label-sm text-on-surface-variant">Keahlian Aktif</p>
+                  <p className="mt-1.5 flex flex-wrap gap-1.5">
                     {a.card.skills.length ? a.card.skills.map((sk) => (
-                      <span key={sk} className="rounded-[var(--radius-input)] bg-sunken px-1.5 py-0.5 text-[11px] text-ink-2">{sk}</span>
-                    )) : <span className="text-xs text-ink-3">Belum diisi</span>}
+                      <span key={sk} className="rounded-sm border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
+                    )) : <span className="font-body text-body-sm text-on-surface-variant">Belum diisi</span>}
                   </p>
-                  <p className="mt-2 text-xs text-ink-3">Kapabilitas: {a.card.capabilities.join(', ') || '—'}</p>
+                  <p className="mt-2 font-body text-body-sm text-on-surface-variant">Kapabilitas: {a.card.capabilities.join(', ') || '—'}</p>
                 </div>
 
-                <dl className="mt-3 grid grid-cols-2 gap-2 text-[13px]">
-                  <div>
-                    <dt className="text-ink-3">Token hari ini</dt>
-                    <dd className="tnum font-medium">{fmtNumber(a.tokensToday)}</dd>
+                <dl className="mt-3 space-y-2 rounded-md border border-outline-variant bg-surface p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
+                    <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>
                   </div>
-                  <div>
-                    <dt className="text-ink-3">Kunci API</dt>
-                    <dd className="flex items-center gap-1 font-medium">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="font-label text-label-sm text-on-surface-variant">Kunci API</dt>
+                    <dd className="flex items-center gap-1 font-label text-label-sm text-on-surface">
                       <KeyRound size={13} aria-hidden /> {a.secretStored === true ? 'Tersimpan di vault' : a.secretStored === false ? 'Belum ada' : 'Di vault engine'}
                     </dd>
                   </div>
                 </dl>
 
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
                   <Button size="sm" variant="secondary" disabled={testing === a.id} onClick={() => void test(a.id)}>
-                    <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Tes koneksi'}
+                    <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji Koneksi'}
                   </Button>
-                  {results[a.id] && <span className="text-xs text-ink-2" role="status">{results[a.id]}</span>}
+                  {results[a.id] && <span className="font-body text-body-sm text-on-surface-variant" role="status">{results[a.id]}</span>}
                 </div>
               </article>
             ))}

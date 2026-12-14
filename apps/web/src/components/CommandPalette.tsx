@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Hash, Bot, ListChecks, Brain, Settings, Search, Moon, Sun } from 'lucide-react';
+import { Bot, Brain, Hash, ListChecks, Moon, Search, Settings, Sun } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, cx } from './ui';
 
@@ -39,7 +39,7 @@ export function CommandPalette() {
   const items = useMemo<Item[]>(() => {
     const list: Item[] = [];
     for (const r of s.rooms) {
-      list.push({ id: `room-${r.id}`, label: r.name, hint: `Room · ${r.topic}`, icon: <Hash size={15} aria-hidden />, run: () => s.setActiveRoomId(r.id) });
+      list.push({ id: `room-${r.id}`, label: r.name, hint: `Ruang · ${r.topic}`, icon: <Hash size={15} aria-hidden />, run: () => s.setActiveRoomId(r.id) });
     }
     for (const a of s.agents.filter((x) => x.kind !== 'human')) {
       list.push({ id: `agent-${a.id}`, label: a.displayName, hint: `Agent · ${a.handle}`, icon: <Avatar agent={a} size={18} />, run: () => s.setView('agents') });
@@ -65,10 +65,10 @@ export function CommandPalette() {
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-4 pt-[12dvh]" role="dialog" aria-modal="true" aria-label="Palet perintah" onClick={() => setOpen(false)}>
-      <div className="overlay-enter w-full max-w-xl rounded-[var(--radius-modal)] bg-overlay shadow-overlay" onClick={(e) => e.stopPropagation()}>
-        <div className="relative border-b border-line">
-          <Search size={16} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-3" aria-hidden />
-          <label className="sr-only" htmlFor="palette-q">Cari room, agent, tugas, atau aksi</label>
+      <div className="overlay-enter w-full max-w-xl rounded-lg border border-outline-variant bg-surface shadow-overlay" onClick={(e) => e.stopPropagation()}>
+        <div className="relative border-b border-outline-variant">
+          <Search size={16} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-on-surface-variant" aria-hidden />
+          <label className="sr-only" htmlFor="palette-q">Cari ruang, agent, tugas, atau aksi</label>
           <input
             id="palette-q"
             ref={inputRef}
@@ -79,8 +79,8 @@ export function CommandPalette() {
               if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((idx - 1 + items.length) % Math.max(items.length, 1)); }
               if (e.key === 'Enter' && items[idx]) choose(items[idx]);
             }}
-            placeholder="Cari room, agent, tugas, aksi…"
-            className="h-12 w-full bg-transparent pr-4 pl-11 text-base outline-none placeholder:text-ink-3"
+            placeholder="Cari ruang, agent, tugas, aksi…"
+            className="h-12 w-full bg-transparent pr-4 pl-11 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant"
           />
         </div>
         <ul className="scroll-area max-h-[46dvh] overflow-y-auto p-1.5" role="listbox" aria-label="Hasil pencarian perintah">
@@ -92,23 +92,26 @@ export function CommandPalette() {
                 aria-selected={i === idx}
                 onMouseEnter={() => setIdx(i)}
                 onClick={() => choose(item)}
-                className={cx('flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-[var(--radius-button)] px-3 text-left', i === idx ? 'bg-accent-tint' : '')}
+                className={cx(
+                  'flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-sm px-3 text-left',
+                  i === idx ? 'bg-primary-container text-on-primary-container' : 'text-on-surface hover:bg-surface-container',
+                )}
               >
-                <span className="text-ink-3">{item.icon}</span>
+                <span className={i === idx ? 'text-on-primary-container' : 'text-on-surface-variant'}>{item.icon}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{item.label}</span>
-                  <span className="block truncate text-xs text-ink-3">{item.hint}</span>
+                  <span className="block truncate font-label text-label-lg">{item.label}</span>
+                  <span className={cx('block truncate font-label text-label-sm', i === idx ? 'text-on-primary-container' : 'text-on-surface-variant')}>{item.hint}</span>
                 </span>
               </button>
             </li>
           ))}
           {items.length === 0 && (
-            <li className="px-3 py-6 text-center text-sm text-ink-2">
-              Tidak ada hasil untuk "{q}". Coba nama room atau agent.
+            <li className="px-3 py-6 text-center font-body text-body-sm text-on-surface-variant">
+              Tidak ada hasil untuk "{q}". Coba nama ruang atau agent.
             </li>
           )}
         </ul>
-        <p className="border-t border-line px-4 py-2 text-xs text-ink-3">↑↓ untuk memilih · Enter untuk membuka · Esc untuk menutup</p>
+        <p className="border-t border-outline-variant px-4 py-2 font-label text-label-sm text-on-surface-variant">↑↓ untuk memilih · Enter untuk membuka · Esc untuk menutup</p>
       </div>
     </div>
   );

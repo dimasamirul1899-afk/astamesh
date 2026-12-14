@@ -55,9 +55,9 @@ function VerifyBanner() {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-sunken px-4 py-2 text-[13px] text-ink-2" role="alert">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning bg-warning-container px-4 py-2 font-body text-body-sm text-on-warning-container" role="alert">
       <span className="inline-flex items-center gap-2">
-        <MailWarning size={14} className="shrink-0 text-danger" aria-hidden />
+        <MailWarning size={14} className="shrink-0" aria-hidden />
         Email belum terverifikasi — periksa kotak masukmu.
       </span>
       <span className="inline-flex items-center gap-2">
@@ -97,14 +97,14 @@ function Shell() {
   }
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-canvas text-ink">
+    <div className="flex h-dvh overflow-hidden bg-background text-on-background">
       <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col pb-14 md:pb-0">
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} />
         <VerifyBanner />
         {!s.online && (
-          <div className="flex items-center gap-2 bg-sunken px-4 py-2 text-[13px] text-ink-2" role="alert">
-            <WifiOff size={14} className="shrink-0 text-danger" aria-hidden />
+          <div className="flex items-center gap-2 border-b border-outline-variant bg-surface-container px-4 py-2 font-body text-body-sm text-on-surface-variant" role="alert">
+            <WifiOff size={14} className="shrink-0 text-error" aria-hidden />
             Anda offline — pesan yang dikirim masuk antrean dan terkirim otomatis saat tersambung.
             {s.queuedCount > 0 && <span className="tnum">({s.queuedCount} antre)</span>}
           </div>
@@ -133,14 +133,18 @@ function Shell() {
         {s.toasts.map((t) => (
           <div
             key={t.id}
-            className="pop-enter pointer-events-auto flex items-start gap-2 rounded-[var(--radius-popover)] bg-overlay px-3.5 py-2.5 text-sm shadow-overlay"
+            className={
+              t.tone === 'error'
+                ? 'pop-enter pointer-events-auto flex items-start gap-2 rounded-md border border-error bg-error-container px-3.5 py-2.5 font-body text-body-sm text-on-error-container shadow-overlay'
+                : 'pop-enter pointer-events-auto flex items-start gap-2 rounded-md bg-inverse-surface px-3.5 py-2.5 font-body text-body-sm text-inverse-on-surface shadow-overlay'
+            }
             role={t.tone === 'error' ? 'alert' : 'status'}
           >
             <span className="flex-1">
               {t.text}
-              {t.errorId && <span className="mono block text-xs text-ink-3">Error ID: {t.errorId}</span>}
+              {t.errorId && <span className="block font-mono text-mono-sm opacity-80">Error ID: {t.errorId}</span>}
             </span>
-            <button type="button" aria-label="Tutup pemberitahuan" className="cursor-pointer text-ink-3 hover:text-ink" onClick={() => s.dismissToast(t.id)}>
+            <button type="button" aria-label="Tutup pemberitahuan" className="cursor-pointer opacity-70 hover:opacity-100" onClick={() => s.dismissToast(t.id)}>
               <X size={15} aria-hidden />
             </button>
           </div>

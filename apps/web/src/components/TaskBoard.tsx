@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileText, Play, ShieldCheck, X } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Avatar, Button, Field, IconButton, inputCls } from './ui';
+import { Avatar, Button, Chip, Field, IconButton, inputCls } from './ui';
 import { TASK_STATUS_LABEL } from './RightPanel';
 import { fmtRelative } from '../lib/format';
 import type { Task, TaskStatus } from '../lib/types';
@@ -15,9 +15,17 @@ const COLUMNS: { status: TaskStatus; label: string }[] = [
 ];
 
 const DOT: Record<TaskStatus, string> = {
-  submitted: 'var(--text-tertiary)', working: 'var(--info)', input_required: 'var(--warning)',
-  completed: 'var(--success)', failed: 'var(--danger)', canceled: 'var(--text-tertiary)', rejected: 'var(--danger)',
+  submitted: 'var(--outline)', working: 'var(--primary)', input_required: 'var(--warning)',
+  completed: 'var(--success)', failed: 'var(--error)', canceled: 'var(--outline)', rejected: 'var(--error)',
 };
+
+function statusChip(status: TaskStatus) {
+  if (status === 'completed') return <Chip tone="success"><CheckCircle2 size={12} aria-hidden /> Selesai</Chip>;
+  if (status === 'failed' || status === 'rejected') return <Chip tone="error">Gagal</Chip>;
+  if (status === 'input_required') return <Chip tone="warning">Butuh masukan</Chip>;
+  if (status === 'working') return <Chip tone="primary">Dikerjakan</Chip>;
+  return <Chip tone="neutral">Diajukan</Chip>;
+}
 
 function TaskCard({ task }: { task: Task }) {
   const s = useStore();
@@ -27,23 +35,24 @@ function TaskCard({ task }: { task: Task }) {
     <button
       type="button"
       onClick={() => s.setSelectedTaskId(task.id)}
-      className="w-full cursor-pointer rounded-[var(--radius-card)] bg-raised p-3 text-left shadow-card transition-colors duration-[var(--motion-fast)] hover:bg-hover"
+      className="w-full cursor-pointer rounded-md border border-outline-variant bg-surface p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
       aria-label={`Tugas: ${task.title}, status ${TASK_STATUS_LABEL[task.status]}`}
     >
-      <span className="text-sm font-medium">{task.title}</span>
-      <span className="mt-2 flex items-center gap-1.5 text-xs text-ink-3">
+      <span className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</span>
+      <span className="mt-0.5 block font-label text-label-lg text-on-surface">{task.title}</span>
+      <span className="mt-2 flex items-center gap-1.5 font-body text-body-sm text-on-surface-variant">
         <Avatar agent={owner} size={16} /> {owner?.displayName}
         {verifier && <span>· verifier {verifier.displayName}</span>}
       </span>
       {task.progress && (
         <>
-          <span className="tnum mt-2 block text-xs text-ink-3">Langkah {task.progress.done} dari {task.progress.total}</span>
-          <span className="mt-1 block h-[3px] rounded-full bg-sunken">
-            <span className="block h-full rounded-full bg-accent" style={{ width: `${(task.progress.done / task.progress.total) * 100}%` }} />
+          <span className="mt-2 block font-mono text-mono-sm text-on-surface-variant tnum">Langkah {task.progress.done} dari {task.progress.total}</span>
+          <span className="mt-1 block h-2 overflow-hidden rounded-full bg-surface-container-high">
+            <span className="block h-full rounded-full bg-primary" style={{ width: `${(task.progress.done / task.progress.total) * 100}%` }} />
           </span>
         </>
       )}
-      <span className="tnum mt-2 block text-xs text-ink-3">Diperbarui {fmtRelative(task.updatedAt)}</span>
+      <span className="mt-2 block font-mono text-mono-sm text-on-surface-variant tnum">Diperbarui {fmtRelative(task.updatedAt)}</span>
     </button>
   );
 }
@@ -87,14 +96,14 @@ function TaskDetail({ task }: { task: Task }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true" aria-label={`Detail tugas ${task.title}`}>
-      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-[var(--radius-modal)] bg-overlay shadow-overlay sm:rounded-[var(--radius-modal)]">
-        <div className="sticky top-0 flex items-start gap-3 border-b border-line bg-overlay px-5 py-4">
+      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-lg border border-outline-variant bg-surface shadow-overlay sm:rounded-lg">
+        <div className="sticky top-0 flex items-start gap-3 border-b border-outline-variant bg-surface px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-semibold tracking-[-0.01em]">{task.title}</h2>
-            <p className="mt-0.5 flex items-center gap-2 text-[13px] text-ink-2">
-              <span className="inline-block h-2 w-2 rounded-full" style={{ background: DOT[task.status] }} aria-hidden />
-              {TASK_STATUS_LABEL[task.status]} · Owner {owner?.displayName}
-              {verifier && <> · Verifier {verifier.displayName}</>}
+            <p className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</p>
+            <h2 className="font-headline text-headline-md text-on-surface">{task.title}</h2>
+            <p className="mt-1 flex flex-wrap items-center gap-2 font-body text-body-sm text-on-surface-variant">
+              {statusChip(task.status)}
+              <span>Owner {owner?.displayName}{verifier && <> · Verifier {verifier.displayName}</>}</span>
             </p>
           </div>
           <IconButton label="Tutup detail tugas" onClick={() => s.setSelectedTaskId(null)}><X size={18} /></IconButton>
@@ -102,18 +111,18 @@ function TaskDetail({ task }: { task: Task }) {
 
         <div className="space-y-5 px-5 py-4">
           <section aria-label="Kontrak tugas">
-            <h3 className="text-sm font-semibold">Kontrak</h3>
-            <dl className="mt-2 space-y-3 text-sm">
+            <h3 className="font-label text-label-lg text-on-surface">Kontrak</h3>
+            <dl className="mt-2 space-y-3 font-body text-body-md text-on-surface">
               <div>
-                <dt className="text-ink-3">Masukan</dt>
+                <dt className="font-label text-label-sm text-on-surface-variant">Masukan</dt>
                 <dd className="mt-0.5">{task.contract.inputs.join(', ') || '—'}</dd>
               </div>
               <div>
-                <dt className="text-ink-3">Keluaran yang diharapkan</dt>
+                <dt className="font-label text-label-sm text-on-surface-variant">Keluaran yang diharapkan</dt>
                 <dd className="mt-0.5">{task.contract.expectedOutputs.join(', ') || '—'}</dd>
               </div>
               <div>
-                <dt className="text-ink-3">Kriteria penerimaan</dt>
+                <dt className="font-label text-label-sm text-on-surface-variant">Kriteria penerimaan</dt>
                 <dd>
                   <ul className="mt-0.5 list-disc space-y-1 pl-5">
                     {task.contract.acceptanceCriteria.map((c) => <li key={c}>{c}</li>)}
@@ -122,25 +131,25 @@ function TaskDetail({ task }: { task: Task }) {
               </div>
               {task.contract.requiredCommands && task.contract.requiredCommands.length > 0 && (
                 <div>
-                  <dt className="text-ink-3">Perintah wajib</dt>
-                  <dd className="mono mt-0.5 text-[13px]">{task.contract.requiredCommands.join(' · ')}</dd>
+                  <dt className="font-label text-label-sm text-on-surface-variant">Perintah wajib</dt>
+                  <dd className="mt-0.5 font-mono text-mono-md">{task.contract.requiredCommands.join(' · ')}</dd>
                 </div>
               )}
             </dl>
           </section>
 
           <section aria-label="Bukti pengerjaan">
-            <h3 className="text-sm font-semibold">Bukti ({task.evidence.length})</h3>
+            <h3 className="font-label text-label-lg text-on-surface">Bukti ({task.evidence.length})</h3>
             {task.evidence.length === 0 ? (
-              <p className="mt-2 text-sm text-ink-2">Belum ada bukti. Tugas tidak bisa diverifikasi sebelum owner mengirim bukti.</p>
+              <p className="mt-2 font-body text-body-sm text-on-surface-variant">Belum ada bukti. Tugas tidak bisa diverifikasi sebelum owner mengirim bukti.</p>
             ) : (
               <ul className="mt-2 space-y-2">
                 {task.evidence.map((ev) => (
-                  <li key={ev.id} className="rounded-[var(--radius-card)] bg-sunken p-3">
-                    <p className="flex items-center gap-2 text-xs text-ink-3">
+                  <li key={ev.id} className="rounded-md border border-outline-variant bg-surface-container-low p-3">
+                    <p className="flex items-center gap-2 font-label text-label-sm text-on-surface-variant">
                       <FileText size={13} aria-hidden /> {ev.kind} · {s.agentById(ev.agentId)?.displayName} · {fmtRelative(ev.createdAt)}
                     </p>
-                    <p className="mono mt-1.5 text-[13px] break-words whitespace-pre-wrap">{ev.payload}</p>
+                    <p className="mt-1.5 font-mono text-mono-md break-words whitespace-pre-wrap text-on-surface">{ev.payload}</p>
                   </li>
                 ))}
               </ul>
@@ -148,7 +157,7 @@ function TaskDetail({ task }: { task: Task }) {
           </section>
 
           <section aria-label="Kirim bukti baru" className="space-y-3">
-            <h3 className="text-sm font-semibold">Kirim bukti</h3>
+            <h3 className="font-label text-label-lg text-on-surface">Kirim bukti</h3>
             <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
               <Field label="Jenis bukti">
                 <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
@@ -168,9 +177,9 @@ function TaskDetail({ task }: { task: Task }) {
             </Button>
           </section>
 
-          <section aria-label="Verifikasi" className="rounded-[var(--radius-card)] bg-sunken p-3.5">
+          <section aria-label="Verifikasi" className="rounded-md border border-outline-variant bg-surface-container-low p-3.5">
             {task.status === 'completed' ? (
-              <p className="flex items-center gap-2 text-sm font-medium text-success">
+              <p className="flex items-center gap-2 font-label text-label-lg text-success">
                 <CheckCircle2 size={16} aria-hidden /> Terverifikasi oleh {s.agentById(task.verifiedBy ?? '')?.displayName ?? 'verifier'}
               </p>
             ) : (
@@ -178,7 +187,7 @@ function TaskDetail({ task }: { task: Task }) {
                 <Button variant="primary" disabled={busy || !canVerify} onClick={() => void verify()}>
                   <ShieldCheck size={15} aria-hidden /> Verifikasi selesai
                 </Button>
-                <p className="mt-2 text-xs text-ink-2">
+                <p className="mt-2 font-body text-body-sm text-on-surface-variant">
                   {iAmOwner
                     ? 'Anda adalah owner tugas ini. Verifikasi harus dilakukan agent atau manusia lain.'
                     : task.evidence.length === 0
@@ -200,31 +209,31 @@ export function TaskBoard() {
   const doneToday = s.tasks.filter((t) => t.status === 'completed').length;
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-canvas">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
       <div className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
         <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
           <div>
-            <p className="tnum text-[28px] leading-none font-semibold tracking-[-0.02em]">{doneToday}</p>
-            <p className="mt-1 text-[13px] text-ink-2">tugas selesai</p>
+            <p className="font-display text-display-sm text-on-surface tnum">{doneToday}</p>
+            <p className="mt-1 font-label text-label-sm text-on-surface-variant">tugas selesai</p>
           </div>
-          <p className="tnum text-sm text-ink-2">{s.tasks.filter((t) => t.status === 'working').length} berjalan</p>
-          <p className="tnum text-sm text-ink-2">{s.tasks.filter((t) => t.status === 'input_required').length} butuh masukan</p>
-          <p className="tnum text-sm text-ink-2">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'working').length} berjalan</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'input_required').length} butuh masukan</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
         </div>
 
         <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           {COLUMNS.map((col) => {
             const items = s.tasks.filter((t) => t.status === col.status);
             return (
-              <section key={col.status} aria-label={`Kolom ${col.label}`} className="rounded-[var(--radius-card)] bg-sunken p-2.5">
-                <h2 className="flex items-center gap-2 px-1 pb-2 text-sm font-semibold">
+              <section key={col.status} aria-label={`Kolom ${col.label}`} className="rounded-md border border-outline-variant bg-surface-container-low p-2.5">
+                <h2 className="flex items-center gap-2 px-1 pb-2 font-label text-label-lg text-on-surface">
                   <span className="inline-block h-2 w-2 rounded-full" style={{ background: DOT[col.status] }} aria-hidden />
                   {col.label}
-                  <span className="tnum ml-auto text-xs font-normal text-ink-3">{items.length}</span>
+                  <span className="ml-auto font-mono text-mono-sm font-normal text-on-surface-variant tnum">{items.length}</span>
                 </h2>
                 <div className="space-y-2">
                   {items.map((t) => <TaskCard key={t.id} task={t} />)}
-                  {items.length === 0 && <p className="px-1 py-3 text-[13px] text-ink-3">Tidak ada tugas.</p>}
+                  {items.length === 0 && <p className="px-1 py-3 font-body text-body-sm text-on-surface-variant">Tidak ada tugas.</p>}
                 </div>
               </section>
             );
