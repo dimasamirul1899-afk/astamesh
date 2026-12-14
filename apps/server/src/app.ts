@@ -1,13 +1,15 @@
 // App assembly: Fastify + Hub + WS. Used by main.ts and by tests.
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { ClientEvent } from '@astamesh/core';
-import { openDb, type Db } from './db.js';
+import { bootstrapOwnerId, openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
 import { createMailer, type Mailer } from './mailer.js';
 import { MuseSessionManager } from './muse-accounts.js';
 import { GeminiCliService } from './gemini-cli.js';
+import { GeminiAccountsManager } from './gemini-accounts.js';
 import { registerRoutes } from './routes.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
+import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
 import { ensureUserAgent } from './store.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
@@ -49,6 +51,7 @@ export interface AppOptions {
   /** Test seams; defaults read the process env. */
   mailer?: Mailer;
   turnstile?: Turnstile;
+  googleAuth?: GoogleAuthOptions;
   /** Muse-session overrides (fixture E2E); defaults read the process env. */
   muse?: {
     profileRoot?: string;
@@ -73,6 +76,7 @@ export interface BuiltApp {
   ws: WsHub;
   muse: MuseSessionManager;
   geminiCli: GeminiCliService;
+  geminiAccounts: GeminiAccountsManager;
   close: () => Promise<void>;
 }
 
@@ -133,10 +137,15 @@ export function buildApp(opts: AppOptions): BuiltApp {
     homeDir: geminiCliHome,
     env: opts.geminiCli?.env,
   });
-  const hub = new Hub(db, vault, emit, muse, geminiCli);
+  const geminiAccounts = new GeminiAccountsManager(db, geminiCli, {
+    baseDir: geminiCliHome,
+    legacyOwnerId: bootstrapOwnerId(db),
+  });
+  const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts);
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, muse, geminiCli });
+  const googleAuth: GoogleAuthService = createGoogleAuth(opts.googleAuth);
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts });
   ws = new WsHub(app.server, db, hub);
 
   return {
@@ -147,6 +156,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     ws,
     muse,
     geminiCli,
+    geminiAccounts,
     close: async () => {
       ws?.close();
       await muse.closeAll();

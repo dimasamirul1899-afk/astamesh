@@ -36,7 +36,24 @@ export const SHOW_ENGINE_FIELD: boolean = (() => {
   return h === 'localhost' || h === '127.0.0.1' || h === '';
 })();
 
+/** Token sesi dari fragment hasil login Google (#token=ams_…): ambil sekali, bersihkan URL. */
+function takeFragmentToken(): string | null {
+  if (typeof window === 'undefined' || !window.location.hash) return null;
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const token = params.get('token');
+  if (!token || !token.startsWith('ams_')) return null;
+  params.delete('token');
+  const rest = params.toString();
+  window.history.replaceState(
+    null,
+    '',
+    `${window.location.pathname}${window.location.search}${rest ? `#${rest}` : ''}`,
+  );
+  return token;
+}
+
 export function loadConnection(): ConnectionConfig {
+  const fragmentToken = takeFragmentToken();
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
@@ -47,10 +64,14 @@ export function loadConnection(): ConnectionConfig {
       if (!SHOW_ENGINE_FIELD && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(baseUrl)) {
         baseUrl = window.location.origin;
       }
-      return { baseUrl, token: parsed.token ?? '' };
+      const connection = { baseUrl, token: fragmentToken ?? parsed.token ?? '' };
+      if (fragmentToken) saveConnection(connection);
+      return connection;
     }
   } catch { /* abaikan */ }
-  return { baseUrl: DEFAULT_ENGINE_URL, token: '' };
+  const connection = { baseUrl: DEFAULT_ENGINE_URL, token: fragmentToken ?? '' };
+  if (fragmentToken) saveConnection(connection);
+  return connection;
 }
 
 export function saveConnection(c: ConnectionConfig) {
@@ -126,17 +147,25 @@ export async function registerWithEmail(baseUrl: string, name: string, email: st
   return { ...mapMe(body), token: body.token };
 }
 
+export interface AuthConfig {
+  turnstileSiteKey: string | null;
+  googleLogin: boolean;
+}
+
 /** Konfigurasi auth publik engine (site key Turnstile; null = nonaktif). */
-export async function fetchAuthConfig(baseUrl: string): Promise<{ turnstileSiteKey: string | null }> {
+export async function fetchAuthConfig(baseUrl: string): Promise<AuthConfig> {
   let res: Response;
   try {
     res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/auth/config`);
   } catch {
-    return { turnstileSiteKey: null };
+    return { turnstileSiteKey: null, googleLogin: false };
   }
-  if (!res.ok) return { turnstileSiteKey: null };
+  if (!res.ok) return { turnstileSiteKey: null, googleLogin: false };
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  return { turnstileSiteKey: typeof body.turnstileSiteKey === 'string' ? body.turnstileSiteKey : null };
+  return {
+    turnstileSiteKey: typeof body.turnstileSiteKey === 'string' ? body.turnstileSiteKey : null,
+    googleLogin: body.googleLogin === true,
+  };
 }
 
 export async function requestPasswordReset(baseUrl: string, email: string, turnstileToken?: string): Promise<void> {

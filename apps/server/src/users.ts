@@ -55,6 +55,39 @@ export function createUser(db: Db, input: { email: string; password: string; dis
   return user;
 }
 
+export function getUserByGoogleSub(db: Db, sub: string): User | null {
+  const row = db.prepare('SELECT * FROM users WHERE google_sub = ?').get(sub) as Record<string, unknown> | undefined;
+  return row ? rowToUser(row) : null;
+}
+
+/** Tautkan subjek Google ke user yang sudah ada (hanya bila belum tertaut). */
+export function linkGoogleSub(db: Db, userId: string, sub: string): void {
+  db.prepare('UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL').run(sub, userId);
+}
+
+/** User baru dari login Google: email terverifikasi, kata sandi acak tak terpakai. */
+export function createGoogleUser(db: Db, input: { email: string; displayName: string; googleSub: string }): User {
+  const user: User = {
+    id: uuidv7(),
+    email: input.email.trim().toLowerCase(),
+    displayName: input.displayName.trim() || input.email.split('@')[0] || 'Pengguna',
+    emailVerified: true,
+    createdAt: nowIso(),
+  };
+  db.prepare(
+    'INSERT INTO users (id, email, password_hash, display_name, email_verified_at, google_sub, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    user.id,
+    user.email,
+    hashPassword(randomBytes(32).toString('base64url')),
+    user.displayName,
+    user.createdAt,
+    input.googleSub,
+    user.createdAt,
+  );
+  return user;
+}
+
 export function setEmailVerified(db: Db, userId: string): void {
   db.prepare('UPDATE users SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL').run(
     nowIso(),

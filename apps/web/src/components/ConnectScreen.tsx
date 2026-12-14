@@ -17,16 +17,27 @@ import { TurnstileWidget, type TurnstileHandle } from './Turnstile';
 type Tab = 'masuk' | 'daftar';
 type Mode = 'auth' | 'forgot' | 'forgot-sent';
 
-function useTurnstileSiteKey(baseUrl: string): string | null {
-  const [siteKey, setSiteKey] = useState<string | null>(null);
+function useAuthConfig(baseUrl: string): { siteKey: string | null; googleLogin: boolean } {
+  const [cfg, setCfg] = useState<{ siteKey: string | null; googleLogin: boolean }>({ siteKey: null, googleLogin: false });
   useEffect(() => {
     let alive = true;
     fetchAuthConfig(baseUrl)
-      .then((cfg) => { if (alive) setSiteKey(cfg.turnstileSiteKey); })
-      .catch(() => { if (alive) setSiteKey(null); });
+      .then((c) => { if (alive) setCfg({ siteKey: c.turnstileSiteKey, googleLogin: c.googleLogin }); })
+      .catch(() => { if (alive) setCfg({ siteKey: null, googleLogin: false }); });
     return () => { alive = false; };
   }, [baseUrl]);
-  return siteKey;
+  return cfg;
+}
+
+function GoogleIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden focusable="false">
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z" />
+      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z" />
+    </svg>
+  );
 }
 
 function AuthHeader() {
@@ -57,7 +68,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
   const [msg, setMsg] = useState<string | null>(
     notice ?? (s.loadError && s.loadError.errorId !== 'ERR-AUTH' ? `${s.loadError.message} (${s.loadError.errorId})` : null),
   );
-  const siteKey = useTurnstileSiteKey(baseUrl);
+  const { siteKey, googleLogin } = useAuthConfig(baseUrl);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const turnstileRef = useRef<TurnstileHandle | null>(null);
   const needsTurnstile = siteKey !== null && !showPassphrase;
@@ -197,6 +208,24 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             )}
 
             {msg && <p className="rounded-sm border border-error bg-error-container px-3 py-2 font-body text-body-sm text-on-error-container" role="alert">{msg}</p>}
+
+            {googleLogin && mode === 'auth' && !showPassphrase && (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => { window.location.href = `${baseUrl.replace(/\/$/, '')}/api/auth/google/start`; }}
+                >
+                  <GoogleIcon /> Masuk dengan Google
+                </Button>
+                <div className="flex items-center gap-3" aria-hidden>
+                  <span className="h-px flex-1 bg-outline-variant" />
+                  <span className="font-label text-label-sm text-on-surface-variant">atau</span>
+                  <span className="h-px flex-1 bg-outline-variant" />
+                </div>
+              </>
+            )}
 
             <Button type="submit" variant="primary" className="w-full" disabled={submitDisabled}>
               {mode === 'forgot' ? (

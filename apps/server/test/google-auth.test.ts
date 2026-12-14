@@ -1,0 +1,151 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp, type BuiltApp } from '../src/app.js';
+
+// Mock fetch ke Google: token endpoint + userinfo.
+function mockGoogleFetch(profile: Record<string, unknown>): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/token')) {
+      const body = String(init?.body ?? '');
+      if (!body.includes('code_verifier=')) return new Response('{}', { status: 400 });
+      return Response.json({ access_token: 'ya29.mock', token_type: 'Bearer', expires_in: 3600 });
+    }
+    if (url.includes('/userinfo')) {
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization ?? '';
+      if (auth !== 'Bearer ya29.mock') return new Response('{}', { status: 401 });
+      return Response.json(profile);
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+}
+
+let built: BuiltApp;
+let base: string;
+let profile: Record<string, unknown> = {
+  sub: 'google-sub-1',
+  email: 'sari@gmail.com',
+  email_verified: true,
+  name: 'Sari Google',
+};
+
+beforeAll(async () => {
+  built = buildApp({
+    dbPath: ':memory:',
+    passphrase: 'uji-pass',
+    googleAuth: {
+      clientId: 'client-id-uji',
+      clientSecret: 'secret-uji',
+      publicUrl: 'https://mesh.example.test',
+      fetchFn: (input, init) => mockGoogleFetch(profile)(input, init),
+    },
+  });
+  await built.app.listen({ port: 0, host: '127.0.0.1' });
+  const addr = built.app.server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+});
+
+afterAll(async () => {
+  await built.close();
+});
+
+async function startAndGetState(): Promise<string> {
+  const res = await fetch(`${base}/api/auth/google/start`, { redirect: 'manual' });
+  expect(res.status).toBe(302);
+  const location = res.headers.get('location') ?? '';
+  const url = new URL(location);
+  expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+  expect(url.searchParams.get('client_id')).toBe('client-id-uji');
+  expect(url.searchParams.get('redirect_uri')).toBe('https://mesh.example.test/api/auth/google/callback');
+  expect(url.searchParams.get('scope')).toBe('openid email profile');
+  expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+  expect(url.searchParams.get('code_challenge')).toBeTruthy();
+  const state = url.searchParams.get('state');
+  expect(state).toBeTruthy();
+  return state!;
+}
+
+describe('login Google', () => {
+  it('config menyatakan googleLogin true saat env lengkap', async () => {
+    const res = await fetch(`${base}/api/auth/config`);
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json.googleLogin).toBe(true);
+  });
+
+  it('callback user baru membuat user + workspace + sesi, redirect fragment token', async () => {
+    const state = await startAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-1&state=${state}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    const location = res.headers.get('location') ?? '';
+    expect(location.startsWith('https://mesh.example.test/#token=ams_')).toBe(true);
+    const token = decodeURIComponent(location.split('#token=')[1]);
+    const me = await fetch(`${base}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } });
+    expect(me.status).toBe(200);
+    const payload = (await me.json()) as {
+      user: { email: string; displayName: string; emailVerified: boolean };
+      workspaces: { name: string }[];
+    };
+    expect(payload.user.email).toBe('sari@gmail.com');
+    expect(payload.user.displayName).toBe('Sari Google');
+    expect(payload.user.emailVerified).toBe(true);
+    expect(payload.workspaces[0]?.name).toBe('Workspace Sari Google');
+    const rooms = await fetch(`${base}/api/rooms`, { headers: { authorization: `Bearer ${token}` } });
+    const roomsJson = (await rooms.json()) as { rooms: { name: string }[] };
+    expect(roomsJson.rooms.some((r) => r.name === 'Ruang Kerja')).toBe(true);
+  });
+
+  it('callback email terdaftar menautkan google_sub dan login sebagai user itu', async () => {
+    const reg = await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Bimo', email: 'bimo@gmail.com', password: 'rahasia-bimo-1' }),
+    });
+    expect(reg.status).toBe(201);
+    const regJson = (await reg.json()) as { user: { id: string } };
+
+    profile = { sub: 'google-sub-2', email: 'bimo@gmail.com', email_verified: true, name: 'Bimo G' };
+    const state = await startAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-2&state=${state}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    const location = res.headers.get('location') ?? '';
+    const token = decodeURIComponent(location.split('#token=')[1]);
+    const me = await fetch(`${base}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } });
+    const payload = (await me.json()) as { user: { id: string; emailVerified: boolean } };
+    expect(payload.user.id).toBe(regJson.user.id);
+    expect(payload.user.emailVerified).toBe(true);
+
+    const row = built.db.prepare('SELECT google_sub FROM users WHERE id = ?').get(regJson.user.id) as { google_sub: string };
+    expect(row.google_sub).toBe('google-sub-2');
+  });
+
+  it('state salah ditolak dengan redirect auth_error', async () => {
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-x&state=state-ngawur`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://mesh.example.test/?auth_error=google');
+  });
+
+  it('email belum terverifikasi di Google ditolak', async () => {
+    profile = { sub: 'google-sub-3', email: 'belum@gmail.com', email_verified: false, name: 'Belum' };
+    const state = await startAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-3&state=${state}`, { redirect: 'manual' });
+    expect(res.headers.get('location')).toBe('https://mesh.example.test/?auth_error=google');
+  });
+});
+
+describe('login Google nonaktif tanpa env', () => {
+  it('config googleLogin false dan start 404', async () => {
+    const off = buildApp({
+      dbPath: ':memory:',
+      passphrase: 'uji-pass',
+      googleAuth: { clientId: '', clientSecret: '', publicUrl: '' },
+    });
+    await off.app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = off.app.server.address() as { port: number };
+    const offBase = `http://127.0.0.1:${addr.port}`;
+    const cfg = await fetch(`${offBase}/api/auth/config`);
+    const json = (await cfg.json()) as Record<string, unknown>;
+    expect(json.googleLogin).toBe(false);
+    const start = await fetch(`${offBase}/api/auth/google/start`, { redirect: 'manual' });
+    expect(start.status).toBe(404);
+    await off.close();
+  });
+});

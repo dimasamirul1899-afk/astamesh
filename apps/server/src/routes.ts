@@ -7,6 +7,7 @@ import {
   approvalDecideSchema,
   changePasswordSchema,
   createAgentSchema,
+  createGeminiCliAccountSchema,
   createMuseAccountSchema,
   importMuseCookiesSchema,
   createHandoffSchema,
@@ -49,6 +50,7 @@ import {
 import { consumeEmailToken, countRecentEmailTokens, createEmailToken } from './email-tokens.js';
 import type { Mailer } from './mailer.js';
 import type { Turnstile } from './turnstile.js';
+import type { GoogleAuthService } from './google-auth.js';
 import { latestQuota, recordQuota, usageSummary } from './budget.js';
 import { bootstrapOwnerId, type Db } from './db.js';
 import type { Hub } from './hub.js';
@@ -96,6 +98,7 @@ import {
 } from './store.js';
 import {
   addWorkspaceMember,
+  createGoogleUser,
   createSession,
   createUser,
   createWorkspace,
@@ -105,8 +108,10 @@ import {
   ensureHumanAgent,
   getMembership,
   getUserByEmail,
+  getUserByGoogleSub,
   getUserById,
   getWorkspace,
+  linkGoogleSub,
   listWorkspaceMembers,
   renameWorkspace,
   seedWorkspace,
@@ -119,6 +124,7 @@ import {
 import { createBrain } from './brains/index.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
+import type { GeminiAccountsManager } from './gemini-accounts.js';
 import type { Vault } from './vault.js';
 import { safeEqual } from './vault.js';
 
@@ -129,8 +135,10 @@ export interface RouteDeps {
   passphrase: string;
   mailer: Mailer;
   turnstile: Turnstile;
+  googleAuth: GoogleAuthService;
   muse: MuseSessionManager;
   geminiCli: GeminiCliService;
+  geminiAccounts: GeminiAccountsManager;
 }
 
 declare module 'fastify' {
@@ -148,7 +156,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile, muse, geminiCli } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -223,7 +231,52 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.4.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
-  app.get('/api/auth/config', async () => ({ turnstileSiteKey: turnstile.siteKey }));
+  app.get('/api/auth/config', async () => ({
+    turnstileSiteKey: turnstile.siteKey,
+    googleLogin: googleAuth.enabled,
+  }));
+
+  // ---- login Google (OAuth 2.0 + PKCE, env-gated) ----
+  app.get('/api/auth/google/start', async (_req, reply) => {
+    if (!googleAuth.enabled) return fail(reply, 404, 'login Google tidak aktif');
+    return reply.redirect(googleAuth.startAuthorization(), 302);
+  });
+
+  app.get('/api/auth/google/callback', async (req, reply) => {
+    const failRedirect = () => reply.redirect(`${googleAuth.publicUrl}/?auth_error=google`, 302);
+    if (!googleAuth.enabled) return fail(reply, 404, 'login Google tidak aktif');
+    const query = (req.query ?? {}) as { code?: string; state?: string; error?: string };
+    if (query.error || !query.code) return failRedirect();
+    const pending = googleAuth.consumeState(query.state);
+    if (!pending) return failRedirect();
+    const profile = await googleAuth.exchangeCode(query.code, pending.codeVerifier);
+    if (!profile) return failRedirect();
+
+    let user = getUserByGoogleSub(db, profile.sub);
+    if (!user) {
+      const byEmail = getUserByEmail(db, profile.email);
+      if (byEmail) {
+        linkGoogleSub(db, byEmail.id, profile.sub);
+        setEmailVerified(db, byEmail.id);
+        const { passwordHash: _pw, ...rest } = byEmail;
+        user = { ...rest, emailVerified: true };
+      } else {
+        user = createGoogleUser(db, {
+          email: profile.email,
+          displayName: profile.name,
+          googleSub: profile.sub,
+        });
+        const workspace = createWorkspace(db, { name: `Workspace ${user.displayName}`, ownerUserId: user.id });
+        const human = ensureHumanAgent(db, user, workspace.id, 'owner');
+        seedWorkspace(db, workspace.id, human.id);
+      }
+    }
+    const info = sessionInfo(db, user, null);
+    if (!info) return failRedirect();
+    const { token } = createSession(db, user.id, info.activeWorkspaceId);
+    // Token di fragment: tidak terkirim ke server/log, dibaca SPA lalu dibersihkan.
+    return reply.redirect(`${googleAuth.publicUrl}/#token=${encodeURIComponent(token)}`, 302);
+  });
 
   const TURNSTILE_FAIL = 'Verifikasi keamanan gagal. Coba lagi.';
   const checkTurnstile = async (
@@ -497,12 +550,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       }
     }
     if (parsed.data.brainType === 'gemini-cli') {
-      // The Gemini login session is the engine owner's Google account;
-      // other workspace owners must not spend that quota.
-      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Gemini CLI hanya untuk owner engine');
+      // Every user may use brain Gemini CLI with their OWN Gemini CLI
+      // account; the account must belong to the creating user.
+      const accountId = String(parsed.data.brainConfig.accountId ?? '');
+      if (!accountId || !(await geminiAccounts.getAccount(accountId, req.auth!.userId))) {
+        return fail(reply, 400, 'brain Gemini CLI butuh brainConfig.accountId akun Gemini CLI milikmu sendiri');
+      }
     }
     try {
-      const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
+      const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId, userId: req.auth!.userId });
       return reply.code(201).send({ agent });
     } catch (err) {
       return fail(reply, 409, `gagal membuat agent: ${String(err)}`);
@@ -535,8 +591,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         }
       }
     }
-    if (nextBrain === 'gemini-cli' && !req.auth!.isEngineOwner) {
-      return fail(reply, 403, 'brain Gemini CLI hanya untuk owner engine');
+    if (nextBrain === 'gemini-cli') {
+      // Same rule as muse-session: enforce account ownership when the
+      // patch sets the brain or the account; rename-only patches pass.
+      const touchesBrain =
+        parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
+      if (touchesBrain) {
+        const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
+        if (!accountId || !(await geminiAccounts.getAccount(accountId, req.auth!.userId))) {
+          return fail(reply, 400, 'brain Gemini CLI butuh brainConfig.accountId akun Gemini CLI milikmu sendiri');
+        }
+      }
     }
     const card: AgentCard = {
       ...current.card,
@@ -544,6 +609,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       name: parsed.data.displayName ?? current.card.name,
       brainType: parsed.data.brainType ?? current.brainType,
     } as AgentCard;
+    const brainTouched =
+      parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
     const agent = updateAgent(db, id, {
       displayName: parsed.data.displayName,
       avatarHue: parsed.data.avatarHue,
@@ -552,6 +619,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       card,
       status: parsed.data.status,
       permissionLevel: parsed.data.permissionLevel,
+      // Login-brain agents run on the patching user's own account, so
+      // agent ownership follows the account owner when the brain is set.
+      ...(brainTouched && (nextBrain === 'gemini-cli' || nextBrain === 'muse-session')
+        ? { userId: req.auth!.userId }
+        : {}),
     });
     return { agent };
   });

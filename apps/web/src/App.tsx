@@ -84,7 +84,14 @@ function Shell() {
     });
   };
   const [authLink, setAuthLink] = useState<AuthLink | null>(() => takeAuthLink());
-  const [authNotice, setAuthNotice] = useState<string | undefined>(undefined);
+  const [authNotice, setAuthNotice] = useState<string | undefined>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('auth_error') !== 'google') return undefined;
+    params.delete('auth_error');
+    const qs = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
+    return 'Login dengan Google gagal. Silakan coba lagi atau masuk dengan email.';
+  });
 
   if (authLink) {
     return (

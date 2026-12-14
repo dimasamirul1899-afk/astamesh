@@ -369,6 +369,19 @@ CREATE TABLE IF NOT EXISTS muse_accounts (
   last_error TEXT,
   created_at TEXT NOT NULL
 );
+
+-- Gemini CLI login accounts: per-user property, several accounts per
+-- user allowed. Each account owns a session HOME at
+-- <dbDir>/gemini-cli-home/<accountId>/ holding the CLI's own OAuth
+-- credential files; this table only carries label + HOME metadata.
+CREATE TABLE IF NOT EXISTS gemini_cli_accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  home_dir TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gemini_cli_accounts_user ON gemini_cli_accounts(user_id);
 `;
 
 const WORKSPACE_TABLES = [
@@ -564,6 +577,9 @@ function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
   rebuildLegacyAgents(db);
   migrateEmailVerification(db);
+  // Login Google: subjek OpenID (sub) per user, unik bila terisi.
+  ensureColumn(db, 'users', 'google_sub', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
   ensureColumn(db, 'agents', 'workspace_id', 'TEXT');
   ensureColumn(db, 'agents', 'user_id', 'TEXT');
   for (const t of WORKSPACE_TABLES) {
