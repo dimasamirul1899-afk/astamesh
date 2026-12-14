@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
-  Settings, ShieldCheck, Sun, X,
+  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search,
+  Settings, ShieldCheck, Sparkles, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, Logo, NumericBadge, SkeletonRows, StatusDot, cx, inputCls } from './ui';
@@ -320,6 +320,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
             {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined)}
             {navItem('memori', 'memory', 'Memori', Brain)}
             {navItem('agent', 'agents', 'Agent', Bot)}
+            {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
             {navItem('persetujuan', 'chat', 'Persetujuan', ShieldCheck, pendingApprovals > 0 ? <NumericBadge value={pendingApprovals} label={`${pendingApprovals} persetujuan menunggu`} /> : undefined, false)}
             {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
           </ul>

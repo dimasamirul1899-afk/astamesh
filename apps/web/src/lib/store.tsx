@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
-import type { Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
+import type { Agent, Approval, ContextItem, Device, DeviceExec, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
-export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'settings';
+export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'devices' | 'settings';
 export type ThemePref = 'light' | 'dark' | 'system';
 
 interface Toast { id: string; text: string; tone: 'info' | 'error' | 'success'; errorId?: string }
@@ -24,6 +24,11 @@ interface Store {
   knowledge: KnowledgeItem[];
   approvals: Approval[];
   usage: UsageSummary | null;
+  devices: Device[];
+  deviceExecs: DeviceExec[];
+  refreshDevices: () => Promise<void>;
+  refreshDeviceExecs: (deviceId: string) => Promise<void>;
+  upsertDeviceExec: (exec: DeviceExec) => void;
   activeRoomId: string | null;
   setActiveRoomId: (id: string) => void;
   view: View;
@@ -98,6 +103,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [deviceExecs, setDeviceExecs] = useState<DeviceExec[]>([]);
   const [activeRoomId, setActiveRoomIdState] = useState<string | null>(null);
   const [view, setView] = useState<View>('chat');
   const [rightTab, setRightTab] = useState<'agent' | 'tugas' | 'memori'>('agent');
@@ -228,6 +235,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ? { ...a, aiState: e.typing ? 'composing' : 'idle' }
           : a)));
         break;
+      case 'device.presence':
+        setDevices((ds) => ds.map((d) => (d.id === e.deviceId ? { ...d, online: e.online, lastSeenAt: e.lastSeenAt ?? d.lastSeenAt } : d)));
+        break;
+      case 'device.exec.updated':
+        setDeviceExecs((xs) => {
+          const idx = xs.findIndex((x) => x.id === e.exec.id);
+          if (idx < 0) return [e.exec, ...xs];
+          const copy = [...xs];
+          copy[idx] = { ...e.exec, output: e.exec.output || copy[idx].output };
+          return copy;
+        });
+        if (e.exec.status === 'pending_approval') {
+          toast(`Perintah menunggu persetujuan di perangkat: ${e.exec.command.slice(0, 60)}`, 'info');
+        }
+        break;
+      case 'device.exec.output':
+        setDeviceExecs((xs) => xs.map((x) => (x.id === e.requestId
+          ? { ...x, output: x.output + e.data, outputBytes: x.outputBytes + e.data.length }
+          : x)));
+        break;
       case 'error':
         toast(e.message, 'error', e.errorId);
         break;
@@ -246,10 +273,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     try {
       const meInfo = await c.me();
       setMeState(meInfo);
-      const [ag, rm, tk, mem, kn, ap, us] = await Promise.all([
+      const [ag, rm, tk, mem, kn, ap, us, dev] = await Promise.all([
         c.listAgents(), c.listRooms(), c.listTasks(), c.searchMemory(''), c.listKnowledge(), c.listApprovals(), c.usage(),
+        c.listDevices().catch(() => [] as Device[]),
       ]);
-      setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem); setKnowledge(kn); setApprovals(ap); setUsage(us);
+      setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem); setKnowledge(kn); setApprovals(ap); setUsage(us); setDevices(dev);
       c.subscribeRooms(rm.map((r) => r.id));
       const first = rm[1]?.id ?? rm[0]?.id ?? null;
       setActiveRoomIdState(first);
@@ -385,6 +413,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch { /* detail tetap memakai data yang ada */ }
   }, [client]);
 
+  const refreshDevices = useCallback(async () => {
+    try { setDevices(await client.listDevices()); } catch { /* daftar tetap memakai data terakhir */ }
+  }, [client]);
+
+  const refreshDeviceExecs = useCallback(async (deviceId: string) => {
+    try {
+      const execs = await client.listDeviceExecs(deviceId);
+      setDeviceExecs((xs) => {
+        const others = xs.filter((x) => x.deviceId !== deviceId);
+        return [...execs, ...others].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+      });
+    } catch { /* riwayat tetap memakai data terakhir */ }
+  }, [client]);
+
+  const upsertDeviceExec = useCallback((exec: DeviceExec) => {
+    setDeviceExecs((xs) => {
+      const idx = xs.findIndex((x) => x.id === exec.id);
+      if (idx < 0) return [exec, ...xs];
+      const copy = [...xs];
+      copy[idx] = exec;
+      return copy;
+    });
+  }, []);
+
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
   const meId = useMemo(
     () => me?.agentId || agents.find((a) => a.kind === 'human')?.id || 'user',
@@ -400,12 +452,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     client, connection, setConnection, connected, online, loading, loadError,
     retryLoad: () => void loadAll(client),
     agents, rooms, messages, tasks, memory, knowledge, approvals, usage,
+    devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
     activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,7 +1,7 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
 import type {
-  Agent, Approval, ContextItem, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
 } from './types';
 
 export interface ConnectionConfig {
@@ -245,6 +245,15 @@ export interface AstaClient {
   geminiAccountStatus(id: string): Promise<GeminiCliStatus>;
   testGeminiAccount(id: string): Promise<{ result: GeminiCliTestResult; status: GeminiCliStatus }>;
   deleteGeminiAccount(id: string): Promise<void>;
+  listDevices(): Promise<Device[]>;
+  createDevicePairing(): Promise<{ code: string; expiresAt: string }>;
+  updateDevice(id: string, patch: { name?: string; autoApprove?: boolean }): Promise<Device>;
+  deleteDevice(id: string): Promise<void>;
+  deviceExec(deviceId: string, command: string, cwd?: string): Promise<DeviceExec>;
+  listDeviceExecs(deviceId: string): Promise<DeviceExec[]>;
+  approveDeviceExec(deviceId: string, execId: string): Promise<DeviceExec>;
+  rejectDeviceExec(deviceId: string, execId: string): Promise<DeviceExec>;
+  cancelDeviceExec(deviceId: string, execId: string): Promise<DeviceExec>;
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
@@ -426,6 +435,37 @@ function mapApproval(raw: Raw): Approval {
   };
 }
 
+function mapDevice(raw: Raw): Device {
+  return {
+    id: str(raw.id),
+    name: str(raw.name),
+    platform: str(raw.platform, 'other') as Device['platform'],
+    capabilities: arr(raw.capabilities).map((c) => str(c)),
+    autoApprove: raw.autoApprove !== false,
+    online: raw.online === true,
+    lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null,
+    createdAt: str(raw.createdAt),
+  };
+}
+
+function mapDeviceExec(raw: Raw): DeviceExec {
+  return {
+    id: str(raw.id),
+    deviceId: str(raw.deviceId),
+    command: str(raw.command),
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
+    status: str(raw.status, 'running') as DeviceExec['status'],
+    approvalReason: typeof raw.approvalReason === 'string' ? raw.approvalReason : null,
+    exitCode: typeof raw.exitCode === 'number' ? raw.exitCode : null,
+    error: typeof raw.error === 'string' ? raw.error : null,
+    output: str(raw.output),
+    outputBytes: num(raw.outputBytes),
+    truncated: raw.truncated === true,
+    startedAt: str(raw.startedAt),
+    finishedAt: typeof raw.finishedAt === 'string' ? raw.finishedAt : null,
+  };
+}
+
 /* ---------------- Engine nyata (REST + WS) ---------------- */
 
 class EngineClient implements AstaClient {
@@ -517,6 +557,26 @@ class EngineClient implements AstaClient {
         break;
       case 'room.typing':
         emit({ type: 'room.typing', roomId: str(raw.roomId), agentId: str(raw.agentId), typing: raw.typing === true });
+        break;
+      case 'device.presence':
+        emit({
+          type: 'device.presence',
+          deviceId: str(raw.deviceId),
+          online: raw.online === true,
+          lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null,
+        });
+        break;
+      case 'device.exec.updated':
+        emit({ type: 'device.exec.updated', exec: mapDeviceExec((raw.exec ?? {}) as Raw) });
+        break;
+      case 'device.exec.output':
+        emit({
+          type: 'device.exec.output',
+          deviceId: str(raw.deviceId),
+          requestId: str(raw.requestId),
+          stream: raw.stream === 'stderr' ? 'stderr' : 'stdout',
+          data: str(raw.data),
+        });
         break;
       case 'error':
         emit({ type: 'error', message: str(raw.message, 'Engine melaporkan kesalahan.') });
@@ -857,6 +917,53 @@ class EngineClient implements AstaClient {
 
   async deleteGeminiAccount(id: string): Promise<void> {
     await this.req(`/api/gemini-cli/accounts/${id}`, { method: 'DELETE' });
+  }
+
+  async listDevices(): Promise<Device[]> {
+    const r = await this.req<{ devices: Raw[] }>('/api/devices');
+    return r.devices.map(mapDevice);
+  }
+
+  async createDevicePairing(): Promise<{ code: string; expiresAt: string }> {
+    const r = await this.req<{ code: string; expiresAt: string }>('/api/devices/pairing', { method: 'POST', body: '{}' });
+    return { code: r.code, expiresAt: r.expiresAt };
+  }
+
+  async updateDevice(id: string, patch: { name?: string; autoApprove?: boolean }): Promise<Device> {
+    const r = await this.req<{ device: Raw }>(`/api/devices/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+    return mapDevice(r.device);
+  }
+
+  async deleteDevice(id: string): Promise<void> {
+    await this.req(`/api/devices/${id}`, { method: 'DELETE' });
+  }
+
+  async deviceExec(deviceId: string, command: string, cwd?: string): Promise<DeviceExec> {
+    const r = await this.req<{ exec: Raw }>(`/api/devices/${deviceId}/exec`, {
+      method: 'POST',
+      body: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }),
+    });
+    return mapDeviceExec(r.exec);
+  }
+
+  async listDeviceExecs(deviceId: string): Promise<DeviceExec[]> {
+    const r = await this.req<{ execs: Raw[] }>(`/api/devices/${deviceId}/exec`);
+    return r.execs.map(mapDeviceExec);
+  }
+
+  async approveDeviceExec(deviceId: string, execId: string): Promise<DeviceExec> {
+    const r = await this.req<{ exec: Raw }>(`/api/devices/${deviceId}/exec/${execId}/approve`, { method: 'POST', body: '{}' });
+    return mapDeviceExec(r.exec);
+  }
+
+  async rejectDeviceExec(deviceId: string, execId: string): Promise<DeviceExec> {
+    const r = await this.req<{ exec: Raw }>(`/api/devices/${deviceId}/exec/${execId}/reject`, { method: 'POST', body: '{}' });
+    return mapDeviceExec(r.exec);
+  }
+
+  async cancelDeviceExec(deviceId: string, execId: string): Promise<DeviceExec> {
+    const r = await this.req<{ exec: Raw }>(`/api/devices/${deviceId}/exec/${execId}/cancel`, { method: 'POST', body: '{}' });
+    return mapDeviceExec(r.exec);
   }
 }
 

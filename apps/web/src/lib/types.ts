@@ -182,7 +182,48 @@ export type StreamEvent =
   | { type: 'presence'; online: boolean }
   | { type: 'room.typing'; roomId: string; agentId: string; typing: boolean }
   | { type: 'error'; message: string; errorId?: string }
+  | { type: 'device.presence'; deviceId: string; online: boolean; lastSeenAt: string | null }
+  | { type: 'device.exec.updated'; exec: DeviceExec }
+  | { type: 'device.exec.output'; deviceId: string; requestId: string; stream: 'stdout' | 'stderr'; data: string }
   | { type: 'tool.trace'; messageId: string; roomId: string; trace: ToolTrace };
+
+export type DevicePlatform = 'windows' | 'linux' | 'macos' | 'android' | 'other';
+
+export interface Device {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  capabilities: string[];
+  autoApprove: boolean;
+  online: boolean;
+  lastSeenAt: string | null;
+  createdAt: string;
+}
+
+export type DeviceExecStatus =
+  | 'pending_approval'
+  | 'running'
+  | 'done'
+  | 'rejected'
+  | 'cancelled'
+  | 'timeout'
+  | 'error';
+
+export interface DeviceExec {
+  id: string;
+  deviceId: string;
+  command: string;
+  cwd: string | null;
+  status: DeviceExecStatus;
+  approvalReason: string | null;
+  exitCode: number | null;
+  error: string | null;
+  output: string;
+  outputBytes: number;
+  truncated: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+}
 
 export type MuseAccountStatus = 'disconnected' | 'connecting' | 'connected' | 'expired' | 'quota_exhausted' | 'error';
 

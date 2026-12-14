@@ -9,6 +9,7 @@ import { RightPanel } from './components/RightPanel';
 import { TaskBoard } from './components/TaskBoard';
 import { MemoryBrowser } from './components/MemoryBrowser';
 import { AgentsView } from './components/AgentsView';
+import { DevicesView } from './components/DevicesView';
 import { SettingsView } from './components/SettingsView';
 import { CommandPalette } from './components/CommandPalette';
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
@@ -134,6 +135,8 @@ function Shell() {
             <MemoryBrowser />
           ) : s.view === 'agents' ? (
             <AgentsView />
+          ) : s.view === 'devices' ? (
+            <DevicesView />
           ) : (
             <SettingsView />
           )}
