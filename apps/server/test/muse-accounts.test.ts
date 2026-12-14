@@ -1,7 +1,7 @@
 // Per-user Muse accounts: every user manages their own Muse account;
 // foreign accounts are invisible and unusable; agent API tokens cannot
 // manage Muse accounts; Gemini CLI stays engine-owner-only.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +40,7 @@ async function api<T = Record<string, unknown>>(
 let ani: AuthPayload;
 let budi: AuthPayload;
 let aniAccountId: string;
+let aniLegacyAccountId: string;
 let budiAccountId: string;
 let budiAgentId: string;
 let aniAgentToken: string;
@@ -111,13 +112,53 @@ describe('akun Muse per-user', () => {
     expect(aniList.json.accounts.map((a) => a.id)).toContain(aniAccountId);
   });
 
-  it('user biasa bisa membuat agent muse-session dengan akunnya sendiri', async () => {
+  it('endpoint login dibatasi pada engine lokal opt-in, dan jalur cookie/test ditutup', async () => {
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, ani.token, {})).status).toBe(403);
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/cookies`, ani.token, {})).status).toBe(410);
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/test`, ani.token, {})).status).toBe(410);
+  });
+
+  it('engine owner opt-in membuka hanya dari origin lokal langsung (tanpa Launcher asli)', async () => {
+    const owner = await api<AuthPayload>('POST', '/api/auth/login', undefined, { passphrase: 'uji-pass' });
+    expect(owner.status).toBe(200);
+    const slot = await api<{ account: { id: string } }>('POST', '/api/muse-accounts', owner.json.token, { label: 'Fixture opt-in' });
+    const id = slot.json.account.id;
+    const enabled = vi.spyOn(built.muse, 'manualLoginEnabled').mockReturnValue(true);
+    const open = vi.spyOn(built.muse, 'openManualProfile').mockImplementation(async (accountId, userId) =>
+      built.muse.getAccount(accountId, userId)!);
+    const request = (accountId: string, token: string | undefined, headers: Record<string, string>) =>
+      fetch(`${base}/api/muse-accounts/${accountId}/connect`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers },
+        body: '{}',
+      });
+    try {
+      expect((await request(id, owner.json.token, { origin: 'https://remote.example.test' })).status).toBe(403);
+      expect((await request(id, owner.json.token, { origin: base, 'x-forwarded-for': '192.0.2.1' })).status).toBe(403);
+      expect((await request(aniAccountId, ani.token, { origin: base })).status).toBe(403);
+      expect(open).not.toHaveBeenCalled();
+      expect((await request(id, owner.json.token, { origin: base })).status).toBe(200);
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      enabled.mockRestore();
+    }
+  });
+
+  it('slot manual tidak dapat menjadi brain; fixture legacy milik sendiri tetap bisa dipilih', async () => {
+    const blocked = await api('POST', '/api/agents', ani.token, {
+      handle: 'muse-ani', displayName: 'Muse Ani', kind: 'muse-session', brainType: 'muse-session',
+      brainConfig: { accountId: aniAccountId },
+    });
+    expect(blocked.status).toBe(400);
+    await expect(built.muse.quickCheck(aniAccountId)).rejects.toThrow('Slot login manual');
+    aniLegacyAccountId = built.muse.createAccount('Fixture legacy Ani', ani.user.id).id;
     const agent = await api<{ agent: { id: string; brainType: string } }>('POST', '/api/agents', ani.token, {
       handle: 'muse-ani',
       displayName: 'Muse Ani',
       kind: 'muse-session',
       brainType: 'muse-session',
-      brainConfig: { accountId: aniAccountId },
+      brainConfig: { accountId: aniLegacyAccountId },
     });
     expect(agent.status).toBe(201);
     expect(agent.json.agent.brainType).toBe('muse-session');

@@ -1,5 +1,6 @@
 // Muse-session brain: unit tests + E2E against a local fixture page that
 // mimics the muse.ai chat UI. No real Muse account is ever touched.
+import { bootstrapOwnerId } from '../src/db.js';
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -339,27 +340,19 @@ describe('E2E fixture muse-session', () => {
   }, 30_000);
 
   it('impor cookie menghubungkan akun; rahasia tidak tampil di respons', async () => {
-    const created = await api<{ account: { id: string; status: string } }>('POST', '/api/muse-accounts', ownerToken, {
-      label: 'Fixture Utama',
-    });
-    expect(created.status).toBe(201);
-    accountId = created.json.account.id;
+    const ownerId = bootstrapOwnerId(built.db);
+    expect(ownerId).toBeTruthy();
+    accountId = built.muse.createAccount('Fixture Utama', ownerId!).id;
     profileDir = join(tmp, 'profiles', accountId);
 
     const cookies = JSON.stringify([
       { name: 'hatch_sess', value: 'fixture-valid', domain: '127.0.0.1', path: '/' },
       { name: 'asing', value: 'buang-saya', domain: '.example.com', path: '/' },
     ]);
-    const imported = await api<{ account: { status: string } }>(
-      'POST',
-      `/api/muse-accounts/${accountId}/cookies`,
-      ownerToken,
-      { cookies },
-    );
-    expect(imported.status).toBe(200);
-    expect(imported.json.account.status).toBe('connected');
-    expect(JSON.stringify(imported.json)).not.toContain('fixture-valid');
-    expect(JSON.stringify(imported.json)).not.toContain('buang-saya');
+    const imported = await built.muse.importCookies(accountId, cookies);
+    expect(imported.status).toBe('connected');
+    expect(JSON.stringify(imported)).not.toContain('fixture-valid');
+    expect(JSON.stringify(imported)).not.toContain('buang-saya');
     expect(existsSync(profileDir)).toBe(true);
 
     const list = await api<{ accounts: Array<{ id: string; status: string }> }>('GET', '/api/muse-accounts', ownerToken);
@@ -411,18 +404,12 @@ describe('E2E fixture muse-session', () => {
   }, 90_000);
 
   it('sesi kedaluwarsa fixture → status expired', async () => {
-    const created = await api<{ account: { id: string } }>('POST', '/api/muse-accounts', ownerToken, {
-      label: 'Fixture Kedaluwarsa',
-    });
-    const id = created.json.account.id;
-    const imported = await api<{ account: { status: string; lastError: string | null } }>(
-      'POST',
-      `/api/muse-accounts/${id}/cookies`,
-      ownerToken,
-      { cookies: JSON.stringify([{ name: 'hatch_sess', value: 'expired', domain: '127.0.0.1', path: '/' }]) },
-    );
-    expect(imported.json.account.status).toBe('expired');
-    expect(imported.json.account.lastError).toContain('kedaluwarsa');
+    const id = built.muse.createAccount('Fixture Kedaluwarsa', bootstrapOwnerId(built.db)!).id;
+    const imported = await built.muse.importCookies(id, JSON.stringify([
+      { name: 'hatch_sess', value: 'expired', domain: '127.0.0.1', path: '/' },
+    ]));
+    expect(imported.status).toBe('expired');
+    expect(imported.lastError).toContain('kedaluwarsa');
     await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
   }, 90_000);
 

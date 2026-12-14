@@ -1,3 +1,4 @@
+import { ScreenSharePanel } from './ScreenSharePanel';
 import { useEffect, useRef, useState } from 'react';
 import {
   Ban, Check, Copy, Laptop, MonitorSmartphone, Play, RefreshCw, ShieldAlert, Smartphone, Square, Trash2,
@@ -347,13 +348,15 @@ export function DevicesView() {
             <h1 className="font-display text-title-lg text-on-surface">Perangkat & Remote</h1>
             <p className="font-body text-body-sm text-on-surface-variant">
               Akun Anda tersinkron antar perangkat: hubungkan PC sekali, lalu remote PC itu dari HP atau web
-              selama PC menyala. Remote perintah, bukan streaming layar.
+              selama PC menyala. Streaming layar dimulai terpisah dengan izin host.
             </p>
           </div>
           <Button type="button" onClick={() => setPairingOpen((v) => !v)}>
             {pairingOpen ? 'Tutup' : 'Hubungkan perangkat'}
           </Button>
         </header>
+
+        <ScreenSharePanel baseUrl={s.connection.baseUrl} token={s.connection.token} />
 
         {pairingOpen && <PairingPanel onDone={() => setPairingOpen(false)} />}
 

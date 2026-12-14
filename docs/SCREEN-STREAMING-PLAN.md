@@ -1,6 +1,20 @@
 # Rencana Fitur Streaming Layar (Remote Desktop)
 
-Status: **riset + rencana** (belum implementasi). Dokumen ini hasil mempelajari
+Status: **MVP lihat-saja terimplementasi + terverifikasi** (2026-12-14).
+Implementasi: `apps/server/src/screen-share.ts` + `ScreenSharePanel` di web —
+WebRTC browser-ke-browser, signaling HTTP terautentikasi (bukan WS device),
+satu penonton, host menyetujui + memilih layar sendiri, tanpa audio/input,
+fitur mati default (`ASTAMESH_SCREEN_SHARE=1` untuk menyalakan), TURN
+ephemeral HMAC. Bukti uji di VPS (engine uji :8795, dua konteks Chromium,
+fake capture): mode ICE biasa terhubung (host/srflx) dan mode paksa relay
+terhubung lewat coturn turn.astastore.id (pasangan relay/relay, frame
+ter-decode + bytes naik, Stop memutus capture). Detail operasional:
+`docs/SCREEN-SHARING-MVP.md`. Keputusan §8 yang terjawab oleh MVP: host =
+browser desktop (getDisplayMedia), consent = selalu prompt host, coturn di
+VPS yang sama dengan cap relay 2 Mbps, penonton lintas perangkat via web,
+berbagi lintas user TIDAK termasuk (akun + workspace sama), input
+mouse/keyboard + capture native Tauri (DXGI/PipeWire) tetap pekerjaan
+lanjutan. Dokumen ini hasil mempelajari
 repo open-source streaming layar/remote desktop, lalu memetakannya ke arsitektur
 AstaMesh yang sudah ada (engine Node + SQLite di VPS, web React, desktop
 Electron, Android Capacitor, dan fitur Perangkat & Remote: device agent membuka

@@ -1,3 +1,5 @@
+import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
+import { registerScreenShareRoutes } from './screen-share.js';
 // REST API (DESIGN §7 + SaaS tenancy). Bearer auth on everything except
 // health/login/register/card. Every tenant query is scoped to the
 // session's active workspace; cross-workspace access returns 404.
@@ -12,7 +14,6 @@ import {
   deviceExecSchema,
   pairDeviceSchema,
   updateDeviceSchema,
-  importMuseCookiesSchema,
   createHandoffSchema,
   createRoomSchema,
   createTaskSchema,
@@ -201,6 +202,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (reply.sent) return;
     if (!req.auth?.isEngineOwner) return fail(reply, 403, 'hanya owner engine');
   };
+
+  registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId }));
 
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
   const roomInWs = (req: FastifyRequest, id: string): Room | null =>
@@ -553,6 +556,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       if (!accountId || !muse.getAccount(accountId, req.auth!.userId)) {
         return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
       }
+      if (muse.isManualOnlyAccount(accountId, req.auth!.userId)) {
+        return fail(reply, 400, 'Slot login manual tidak bisa digunakan sebagai brain otomatis. Gunakan API model resmi.');
+      }
     }
     if (parsed.data.brainType === 'gemini-cli') {
       // Every user may use brain Gemini CLI with their OWN Gemini CLI
@@ -593,6 +599,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
         if (!accountId || !muse.getAccount(accountId, req.auth!.userId)) {
           return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
+        }
+        if (muse.isManualOnlyAccount(accountId, req.auth!.userId)) {
+          return fail(reply, 400, 'Slot login manual tidak bisa digunakan sebagai brain otomatis. Gunakan API model resmi.');
         }
       }
     }
@@ -707,42 +716,45 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const parsed = createMuseAccountSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const userId = req.auth!.userId;
-    const account = muse.createAccount(parsed.data.label, userId);
-    await muse.startConnect(account.id, userId).catch(() => undefined);
-    return reply.code(201).send({ account: muse.getAccount(account.id, userId) });
+    const account = muse.createAccount(parsed.data.label, userId, true);
+    return reply.code(201).send({ account });
   });
 
   app.post('/api/muse-accounts/:id/connect', { preHandler: sessionOnly }, async (req, reply) => {
     try {
-      const account = await muse.startConnect((req.params as { id: string }).id, req.auth!.userId);
+      const id = (req.params as { id: string }).id;
+      const user = req.auth!;
+      if (!muse.getAccount(id, user.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      const address = app.server.address();
+      const forwarded = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip'].some((header) => req.headers[header] !== undefined);
+      if (!user.isEngineOwner || !muse.manualLoginEnabled() || !address || typeof address === 'string' ||
+        !isMuseLoopback(address.address) || !isMuseLoopback(req.raw.socket.remoteAddress) ||
+        !isMuseLoopback(req.hostname) || !isMuseLocalOrigin(req.headers.origin) || forwarded) {
+        return fail(reply, 403, 'Login Muse hanya tersedia pada engine desktop lokal yang diaktifkan pemilik.');
+      }
+      const account = await muse.openManualProfile(id, user.userId);
       return { account };
     } catch (err) {
       return museFail(reply, err);
     }
   });
 
-  app.post('/api/muse-accounts/:id/cookies', { preHandler: sessionOnly }, async (req, reply) => {
-    const parsed = importMuseCookiesSchema.safeParse(req.body);
-    if (!parsed.success) return zodFail(reply, parsed.error.issues);
-    try {
-      const account = await muse.importCookies((req.params as { id: string }).id, parsed.data.cookies, req.auth!.userId);
-      return { account };
-    } catch (err) {
-      return museFail(reply, err);
-    }
-  });
-
-  app.post('/api/muse-accounts/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
-    const id = (req.params as { id: string }).id;
-    if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-    const account = await muse.verify(id, req.auth!.userId);
-    return { account };
-  });
+  for (const action of ['cookies', 'test']) {
+    app.post(`/api/muse-accounts/:id/${action}`, { preHandler: sessionOnly }, async (req, reply) => {
+      const id = (req.params as { id: string }).id;
+      if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      return fail(reply, 410, 'Impor cookie dan tes otomatis tidak tersedia. Gunakan login manual di browser lokal.');
+    });
+  }
 
   app.delete('/api/muse-accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
-    const deleted = await muse.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
-    if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
-    return { ok: true };
+    try {
+      const deleted = await muse.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
+      if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      return { ok: true };
+    } catch (err) {
+      return museFail(reply, err);
+    }
   });
 
   // ---- Gemini CLI accounts (per-user, several accounts allowed) ----

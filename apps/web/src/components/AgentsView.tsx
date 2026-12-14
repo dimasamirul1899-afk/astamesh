@@ -29,9 +29,9 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     s.client.listMuseAccounts()
       .then((list) => {
         if (!alive) return;
-        setMuseAccounts(list);
-        const preferred = list.find((a) => a.status === 'connected') ?? list[0];
-        if (preferred) setMuseAccountId(preferred.id);
+        const eligible = list.filter((a) => a.status === 'connected');
+        setMuseAccounts(eligible);
+        setMuseAccountId(eligible[0]?.id ?? '');
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
     s.client.listGeminiAccounts()
@@ -119,7 +119,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             <Field
               label="Akun Muse"
               hint={museAccounts.length === 0
-                ? 'Belum ada akun Muse milikmu. Hubungkan dulu di panel Akun Muse di atas, lalu kembali ke form ini.'
+                ? 'Tidak ada sesi brain Muse legacy yang terhubung. Slot login manual tidak menjalankan agent; gunakan adapter API resmi.'
                 : 'Satu akun Muse melayani satu agent pada satu waktu (antrean per akun). Agent baru menjawab setelah akun berstatus Terhubung.'}
             >
               <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls} disabled={museAccounts.length === 0}>

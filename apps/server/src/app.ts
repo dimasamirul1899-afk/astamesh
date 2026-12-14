@@ -94,7 +94,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     const origin = req.headers.origin;
     if (origin) {
       reply.header('access-control-allow-origin', origin);
-      reply.header('access-control-allow-headers', 'authorization, content-type');
+      reply.header('access-control-allow-headers', 'authorization, content-type, x-screen-capability');
       reply.header('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       reply.header('vary', 'Origin');
     }

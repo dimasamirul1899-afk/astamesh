@@ -8,13 +8,14 @@
 // creation, no account selling, no referral abuse. Cookies live in the
 // Chromium profile plus an encrypted vault backup; they never appear in
 // API responses, UI, or logs.
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus } from '@astamesh/core';
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
+import { MuseManualBrowser } from './muse-manual-browser.js';
 
 // ---------------------------------------------------------------- errors
 
@@ -378,6 +379,7 @@ interface AccountRow {
 }
 
 const COOKIE_SECRET_PREFIX = 'muse_cookies_';
+const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
 const CONNECT_POLL_TIMEOUT_MS = 10 * 60_000;
 
 export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -412,6 +414,7 @@ export class MuseSessionManager {
   private connectAbort = new Map<string, AbortController>();
   private closed = false;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly manualBrowser: MuseManualBrowser;
   private readonly log: (msg: string) => void;
 
   constructor(
@@ -420,6 +423,7 @@ export class MuseSessionManager {
     private opts: MuseManagerOptions,
   ) {
     this.env = opts.env ?? process.env;
+    this.manualBrowser = new MuseManualBrowser(this.env);
     this.log = opts.log ?? (() => {});
   }
 
@@ -438,13 +442,29 @@ export class MuseSessionManager {
 
   // ---- CRUD (scoped to the owning user) ----
 
-  createAccount(label: string, userId: string): MuseAccountInfo {
+  isManualOnlyAccount(id: string, userId: string): boolean {
+    const row = this.row(id, userId);
+    return Boolean(row && existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER)));
+  }
+
+  manualLoginEnabled(): boolean {
+    return this.manualBrowser.enabled();
+  }
+
+  async openManualProfile(id: string, userId: string): Promise<MuseAccountInfo> {
+    const row = this.ownedRow(id, userId);
+    await this.manualBrowser.open(id, row.profile_dir);
+    return this.getAccount(id, userId)!;
+  }
+
+  createAccount(label: string, userId: string, manualOnly = false): MuseAccountInfo {
     const id = uuidv7();
     const profileDir = join(this.opts.profileRoot, id);
-    mkdirSync(profileDir, { recursive: true });
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    if (manualOnly) writeFileSync(join(profileDir, MANUAL_PROFILE_MARKER), '', { mode: 0o600 });
     this.db
       .prepare(
-        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at) VALUES (?, ?, ?, 'connecting', ?, NULL, NULL, ?)",
+        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at) VALUES (?, ?, ?, 'disconnected', ?, NULL, NULL, ?)",
       )
       .run(id, userId, label, profileDir, nowIso());
     return this.getAccount(id, userId)!;
@@ -526,6 +546,9 @@ export class MuseSessionManager {
     if (this.closed) throw new MuseBrainError('aborted', museErrorMessage('aborted'));
     const row = this.row(id);
     if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+    if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+      throw new MuseBrainError('unknown', 'Slot login manual tidak dapat digunakan sebagai brain otomatis. Gunakan API model resmi.');
+    }
     mkdirSync(row.profile_dir, { recursive: true });
 
     let chromium: typeof import('playwright-core').chromium;
@@ -918,6 +941,7 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = this.row(id, userId);
     if (!row) return false;
+    if (this.manualBrowser.isOpen(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
     const session = this.live.get(id);
