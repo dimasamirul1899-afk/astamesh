@@ -181,6 +181,39 @@ describe('GeminiCliService + fixture', () => {
     expect(result.sessionId).toBe('fixture-session');
   });
 
+  it('delivers multiline prompts verbatim on stdin, outside the command arguments', async () => {
+    const prompt = 'Baris pertama\n"quoted" & echo nope | more > marker %PATH% !literal!\n' + 'long context '.repeat(1000);
+    const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'input' });
+    const result = JSON.parse((await svc.runOnce(prompt)).text) as { stdin: string; args: string[] };
+    expect(result.stdin).toBe(prompt);
+    expect(result.args).not.toContain(prompt);
+  });
+
+  it.runIf(process.platform === 'win32')('launches a Windows cmd shim from a path with spaces', async () => {
+    const dir = join(tmp, 'npm bin with spaces');
+    mkdirSync(dir, { recursive: true });
+    const shim = join(dir, 'gemini.cmd');
+    writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${FIXTURE_SRC}" %*\r\n`);
+    const svc = makeService(shim, home, { GEMINI_FIXTURE_MODE: 'input' });
+    expect((await svc.status()).installed).toBe(true);
+    const prompt = 'line 1\r\nline 2 "quotes" & | > %PATH% !literal!';
+    const result = JSON.parse((await svc.runOnce(prompt)).text) as { stdin: string; args: string[] };
+    expect(result.stdin).toBe(prompt);
+    expect(result.args).toContain('--approval-mode');
+    expect(result.args).not.toContain(prompt);
+  });
+
+  it.runIf(process.platform === 'win32')('timeout stops the CLI descendant of a cmd shim', async () => {
+    const shim = join(tmp, 'slow-gemini.cmd');
+    const logPath = join(tmp, 'cmd-timeout.jsonl');
+    writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${FIXTURE_SRC}" %*\r\n`);
+    const svc = makeService(shim, home, { GEMINI_FIXTURE_MODE: 'slow', GEMINI_FIXTURE_LOG: logPath });
+    const started = Date.now();
+    await expect(svc.runOnce('timeout', { timeoutMs: 1000 })).rejects.toMatchObject({ code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(existsSync(logPath)).toBe(false);
+  });
+
   it('runOnce json + text: parser menangani kedua format', async () => {
     const svcJson = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'json' });
     const rj = await svcJson.runOnce('halo');

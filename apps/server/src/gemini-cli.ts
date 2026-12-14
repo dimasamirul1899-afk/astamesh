@@ -14,6 +14,7 @@
 // are stripped from the child environment so the login session — not an
 // API key — is what authenticates.
 import { spawn, type ChildProcess } from 'node:child_process';
+import crossSpawn from 'cross-spawn';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GeminiCliStatusInfo, TokenUsage } from '@astamesh/core';
@@ -323,7 +324,7 @@ export class GeminiCliService {
   constructor(private opts: GeminiCliOptions) {
     this.command = opts.command?.trim() || resolveGeminiCommand(opts.env ?? process.env);
     this.env = opts.env ?? process.env;
-    this.spawnFn = opts.spawnFn ?? spawn;
+    this.spawnFn = opts.spawnFn ?? crossSpawn.spawn;
   }
 
   /** Base dir holding every per-account session HOME. */
@@ -377,16 +378,33 @@ export class GeminiCliService {
 
   private versionCache: string | null = null;
 
+  private stopProcess(child: ChildProcess): void {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === 'win32' && child.pid) {
+      // npm .cmd shims spawn a Node descendant; killing only cmd leaves it running.
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore', windowsHide: true,
+      });
+      killer.on('error', () => child.kill());
+      return;
+    }
+    child.kill('SIGTERM');
+    const force = setTimeout(() => child.kill('SIGKILL'), 3000);
+    force.unref();
+    child.once('close', () => clearTimeout(force));
+  }
+
   private readVersion(): Promise<string> {
     if (this.versionCache) return Promise.resolve(this.versionCache);
     return new Promise((resolve, reject) => {
       const child = this.spawnFn(this.command, ['--version'], {
         env: this.childEnv(this.opts.homeDir),
         stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
       });
       let out = '';
       const timer = setTimeout(() => {
-        child.kill('SIGKILL');
+        this.stopProcess(child);
         reject(new Error('version timeout'));
       }, 60_000);
       child.stdout?.setEncoding('utf8');
@@ -439,7 +457,7 @@ export class GeminiCliService {
 
     const args = [
       '-p',
-      prompt,
+      'Follow the instructions provided on standard input.',
       '--output-format',
       'stream-json',
       '--approval-mode',
@@ -456,6 +474,7 @@ export class GeminiCliService {
           cwd: workDir,
           env: this.childEnv(homeDir),
           stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
         });
       } catch (err) {
         reject(new GeminiCliError('cli_error', geminiCliErrorMessage('cli_error', redactCliText(String(err)))));
@@ -471,8 +490,7 @@ export class GeminiCliService {
       let timedOut = false;
 
       const killTree = () => {
-        child.kill('SIGTERM');
-        setTimeout(() => child.kill('SIGKILL'), 3000).unref();
+        this.stopProcess(child);
       };
       const timer = setTimeout(() => {
         timedOut = true;
@@ -535,8 +553,11 @@ export class GeminiCliService {
         );
       });
 
-      // Prompt travels as an argument; close stdin so the CLI never waits.
-      child.stdin?.end();
+      // Keep multiline/large user content out of cmd.exe parsing and argv limits.
+      // Early CLI exits can close stdin before the write completes; the child
+      // error/close handlers above report the actual failure.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(prompt);
     });
   }
 }

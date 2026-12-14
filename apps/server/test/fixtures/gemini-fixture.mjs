@@ -37,7 +37,8 @@ if (process.env.GEMINI_FIXTURE_MODE_FILE) {
 }
 
 const pIdx = args.findIndex((a) => a === '-p' || a === '--prompt');
-const prompt = pIdx >= 0 ? String(args[pIdx + 1] ?? '') : '';
+const stdin = readFileSync(0, 'utf8');
+const prompt = stdin || (pIdx >= 0 ? String(args[pIdx + 1] ?? '') : '');
 const ts = () => new Date().toISOString();
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 
@@ -56,6 +57,10 @@ function okStream(reply) {
 }
 
 async function main() {
+  if (mode === 'input') {
+    okStream(JSON.stringify({ stdin, args }));
+    return;
+  }
   if (mode === 'notlogged') {
     process.stderr.write(
       JSON.stringify(

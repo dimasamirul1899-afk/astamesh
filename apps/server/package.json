@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@astamesh/core": "*",
+    "cross-spawn": "7.1.2",
     "fastify": "^5.2.0",
     "nodemailer": "^10.6.7",
     "playwright-core": "^1.66.0",
@@ -8,6 +9,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^22.10.0",
     "@types/nodemailer": "^8.0.2",
     "@types/ws": "^8.5.13",
