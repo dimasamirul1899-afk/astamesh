@@ -54,7 +54,7 @@ export interface BuiltApp {
 }
 
 export function buildApp(opts: AppOptions): BuiltApp {
-  const db = openDb(opts.dbPath);
+  const db = openDb(opts.dbPath, { ownerPassphrase: opts.passphrase });
   const vault = Vault.open(db, opts.passphrase);
   ensureUserAgent(db);
 

@@ -1,34 +1,72 @@
-// SQLite storage (node:sqlite). Schema follows DESIGN §4.
-// One file, WAL mode, idempotent migrations at boot.
+// SQLite storage (node:sqlite). Schema follows DESIGN §4 + SaaS tenancy.
+// One file, WAL mode, idempotent migrations at boot. Legacy single-user
+// databases are migrated in place: a bootstrap owner + "ASTA" workspace
+// adopt all pre-existing rows.
 import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
+import { hashPassword } from './passwords.js';
 
 // Loaded via createRequire: Vite (vitest) cannot resolve the node:sqlite
 // builtin, while Node itself loads it natively.
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
   DatabaseSync: typeof DatabaseSyncType;
 };
-import type {
-  Agent,
-  Approval,
-  ContextItem,
-  Handoff,
-  KnowledgeEntry,
-  Message,
-  Room,
-  RoomMember,
-  Task,
-  TaskEvidence,
+import {
+  nowIso,
+  uuidv7,
+  type Agent,
+  type Approval,
+  type ContextItem,
+  type Handoff,
+  type KnowledgeEntry,
+  type Message,
+  type Room,
+  type RoomMember,
+  type Task,
+  type TaskEvidence,
+  type User,
+  type Workspace,
+  type WorkspaceMemberInfo,
 } from '@astamesh/core';
 
 export type Db = DatabaseSyncType;
 
-export function openDb(path: string): Db {
+export interface OpenDbOptions {
+  /** Bootstrap owner (created only when the users table is empty). */
+  ownerEmail?: string;
+  ownerPassphrase?: string;
+}
+
+export function openDb(path: string, opts: OpenDbOptions = {}): Db {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  migrate(db);
+  migrate(db, opts);
   return db;
+}
+
+export function getMeta(db: Db, key: string): string | null {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+  return row ? String(row.value) : null;
+}
+
+export function setMeta(db: Db, key: string, value: string): void {
+  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+    key,
+    value,
+  );
+}
+
+/** Bootstrap workspace id (fallback tenant for internal callers/tests). */
+export function defaultWorkspaceId(db: Db): string {
+  const fromMeta = getMeta(db, 'bootstrap_workspace_id');
+  if (fromMeta) return fromMeta;
+  const row = db.prepare('SELECT id FROM workspaces ORDER BY created_at LIMIT 1').get() as { id: string } | undefined;
+  return row ? String(row.id) : '';
+}
+
+export function bootstrapOwnerId(db: Db): string | null {
+  return getMeta(db, 'bootstrap_owner_id');
 }
 
 export function tx<T>(db: Db, fn: () => T): T {
@@ -49,9 +87,45 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_members (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL DEFAULT 'member',
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ws_members_user ON workspace_members(user_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  active_workspace_id TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
-  handle TEXT NOT NULL UNIQUE,
+  workspace_id TEXT,
+  user_id TEXT,
+  handle TEXT NOT NULL,
   display_name TEXT NOT NULL,
   avatar_hue INTEGER NOT NULL DEFAULT 200,
   kind TEXT NOT NULL,
@@ -60,11 +134,13 @@ CREATE TABLE IF NOT EXISTS agents (
   card TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'online',
   permission_level INTEGER NOT NULL DEFAULT 3,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  UNIQUE (workspace_id, handle)
 );
 
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   name TEXT NOT NULL,
   topic TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT 'open',
@@ -122,6 +198,7 @@ CREATE TABLE IF NOT EXISTS admissions (
 
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   room_id TEXT NOT NULL REFERENCES rooms(id),
   title TEXT NOT NULL,
   contract TEXT NOT NULL DEFAULT '{}',
@@ -135,6 +212,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE TABLE IF NOT EXISTS handoffs (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   from_agent TEXT NOT NULL,
   to_agent TEXT NOT NULL,
   intent TEXT NOT NULL,
@@ -159,6 +237,7 @@ CREATE TABLE IF NOT EXISTS task_evidence (
 
 CREATE TABLE IF NOT EXISTS context_items (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   scope TEXT NOT NULL,
   kind TEXT NOT NULL,
   subject TEXT,
@@ -181,6 +260,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS context_fts USING fts5(id UNINDEXED, text, ke
 
 CREATE TABLE IF NOT EXISTS knowledge (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'proposed',
@@ -192,6 +272,7 @@ CREATE TABLE IF NOT EXISTS knowledge (
 
 CREATE TABLE IF NOT EXISTS usage_ledger (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   agent_id TEXT NOT NULL,
   room_id TEXT,
   task_id TEXT,
@@ -206,6 +287,7 @@ CREATE INDEX IF NOT EXISTS idx_usage_agent ON usage_ledger(agent_id, created_at)
 
 CREATE TABLE IF NOT EXISTS quota_snapshots (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   agent_id TEXT NOT NULL,
   remaining REAL,
   reset_at TEXT,
@@ -216,6 +298,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_agent ON quota_snapshots(agent_id, taken_at
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   room_id TEXT,
   requested_by TEXT NOT NULL,
   action_hash TEXT NOT NULL,
@@ -230,6 +313,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_hash ON approvals(action_hash, status);
 
 CREATE TABLE IF NOT EXISTS api_tokens (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   agent_id TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   scopes TEXT NOT NULL DEFAULT '[]',
@@ -247,8 +331,193 @@ CREATE TABLE IF NOT EXISTS secrets (
 );
 `;
 
-function migrate(db: Db): void {
+const WORKSPACE_TABLES = [
+  'agents',
+  'rooms',
+  'tasks',
+  'handoffs',
+  'context_items',
+  'knowledge',
+  'approvals',
+  'usage_ledger',
+  'quota_snapshots',
+  'api_tokens',
+] as const;
+
+function tableColumns(db: Db, table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return new Set(rows.map((r) => String(r.name)));
+}
+
+function ensureColumn(db: Db, table: string, column: string, ddl: string): void {
+  if (!tableColumns(db, table).has(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  }
+}
+
+/**
+ * Legacy agents table carried a global UNIQUE(handle). Rebuild it with
+ * per-workspace uniqueness (UNIQUE(workspace_id, handle)) + tenancy columns.
+ */
+function rebuildLegacyAgents(db: Db): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as
+    | { sql: string }
+    | undefined;
+  if (!row || !/handle\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(row.sql)) return;
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('PRAGMA legacy_alter_table = ON');
+  try {
+    tx(db, () => {
+      db.exec(`
+        CREATE TABLE agents_new (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT,
+          user_id TEXT,
+          handle TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          avatar_hue INTEGER NOT NULL DEFAULT 200,
+          kind TEXT NOT NULL,
+          brain_type TEXT NOT NULL,
+          brain_config TEXT NOT NULL DEFAULT '{}',
+          card TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'online',
+          permission_level INTEGER NOT NULL DEFAULT 3,
+          created_at TEXT NOT NULL,
+          UNIQUE (workspace_id, handle)
+        );
+        INSERT INTO agents_new (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+          SELECT id, NULL, NULL, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at FROM agents;
+        DROP TABLE agents;
+        ALTER TABLE agents_new RENAME TO agents;
+      `);
+    });
+  } finally {
+    db.exec('PRAGMA legacy_alter_table = OFF');
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+function sanitizeHandleBase(localPart: string): string {
+  const cleaned = localPart
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, '-')
+    .replace(/^[-_.]+|[-_.]+$/g, '')
+    .slice(0, 30);
+  return cleaned || 'user';
+}
+
+function uniqueHandleInWorkspace(db: Db, workspaceId: string, base: string): string {
+  let candidate = base;
+  let n = 2;
+  for (;;) {
+    const row = db.prepare('SELECT id FROM agents WHERE workspace_id = ? AND handle = ?').get(workspaceId, candidate) as
+      | { id: string }
+      | undefined;
+    if (!row) return candidate;
+    candidate = `${base}-${n++}`;
+  }
+}
+
+/**
+ * Bootstrap: on a database with no users yet (fresh install or legacy
+ * single-user DB), create the owner account + "ASTA" workspace and adopt
+ * every pre-existing row into it. The owner's password hash derives from
+ * the engine passphrase, so the legacy passphrase keeps working as the
+ * owner's password. Idempotent: runs only while users is empty.
+ */
+function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
+  const count = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
+  if (Number(count.c) > 0) {
+    // Safety net: never leave tenant rows unassigned.
+    const ws = defaultWorkspaceId(db);
+    if (ws) {
+      for (const t of WORKSPACE_TABLES) {
+        db.prepare(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`).run(ws);
+      }
+    }
+    return;
+  }
+
+  const email = (opts.ownerEmail ?? process.env.ASTAMESH_OWNER_EMAIL ?? 'dimasamirul1899@gmail.com')
+    .trim()
+    .toLowerCase();
+  const passphrase = opts.ownerPassphrase ?? process.env.ASTAMESH_PASSPHRASE ?? 'astamesh';
+  const now = nowIso();
+
+  tx(db, () => {
+    const legacyHuman = db.prepare("SELECT id, display_name FROM agents WHERE id = 'user'").get() as
+      | { id: string; display_name: string }
+      | undefined;
+    const userId = uuidv7();
+    const workspaceId = uuidv7();
+    const displayName = legacyHuman?.display_name ?? 'Owner';
+    db.prepare('INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      userId,
+      email,
+      hashPassword(passphrase),
+      displayName,
+      now,
+    );
+    db.prepare('INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)').run(
+      workspaceId,
+      'ASTA',
+      userId,
+      now,
+    );
+    db.prepare(
+      "INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)",
+    ).run(workspaceId, userId, now);
+    setMeta(db, 'bootstrap_owner_id', userId);
+    setMeta(db, 'bootstrap_workspace_id', workspaceId);
+
+    if (legacyHuman) {
+      db.prepare('UPDATE agents SET user_id = ?, workspace_id = ? WHERE id = ?').run(userId, workspaceId, 'user');
+    } else {
+      const handle = uniqueHandleInWorkspace(db, workspaceId, sanitizeHandleBase(email.split('@')[0] ?? 'owner'));
+      const card = {
+        name: displayName,
+        handle,
+        version: '1.0.0',
+        brainType: 'mock',
+        skills: [],
+        tags: [],
+        capabilities: { streaming: true, tools: true, handoff: true, memory: true },
+        security: { schemes: ['bearer'] },
+      };
+      db.prepare(
+        `INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+         VALUES ('user', ?, ?, ?, ?, 210, 'human', 'mock', '{}', ?, 'online', 5, ?)`,
+      ).run(workspaceId, userId, handle, displayName, JSON.stringify(card), now);
+    }
+
+    for (const t of WORKSPACE_TABLES) {
+      db.prepare(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`).run(workspaceId);
+    }
+  });
+}
+
+function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
+  rebuildLegacyAgents(db);
+  ensureColumn(db, 'agents', 'workspace_id', 'TEXT');
+  ensureColumn(db, 'agents', 'user_id', 'TEXT');
+  for (const t of WORKSPACE_TABLES) {
+    if (t !== 'agents') ensureColumn(db, t, 'workspace_id', 'TEXT');
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_agents_ws ON agents(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id);
+    CREATE INDEX IF NOT EXISTS idx_rooms_ws ON rooms(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_ws ON tasks(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_handoffs_ws ON handoffs(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_context_ws ON context_items(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_knowledge_ws ON knowledge(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_approvals_ws ON approvals(workspace_id, status);
+    CREATE INDEX IF NOT EXISTS idx_usage_ws ON usage_ledger(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_quota_ws ON quota_snapshots(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_api_tokens_ws ON api_tokens(workspace_id);
+  `);
+  bootstrapTenancy(db, opts);
 }
 
 // ---------- row mappers ----------
@@ -268,6 +537,8 @@ const j = <T>(v: unknown, fallback: T): T => {
 export function rowToAgent(r: Row): Agent {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
+    userId: sn(r.user_id),
     handle: s(r.handle),
     displayName: s(r.display_name),
     avatarHue: n(r.avatar_hue),
@@ -284,6 +555,7 @@ export function rowToAgent(r: Row): Agent {
 export function rowToRoom(r: Row): Room {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     name: s(r.name),
     topic: s(r.topic),
     mode: s(r.mode) as Room['mode'],
@@ -326,6 +598,7 @@ export function rowToMessage(r: Row): Message {
 export function rowToTask(r: Row): Task {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     roomId: s(r.room_id),
     title: s(r.title),
     contract: j(r.contract, {
@@ -358,6 +631,7 @@ export function rowToEvidence(r: Row): TaskEvidence {
 export function rowToHandoff(r: Row): Handoff {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     fromAgent: s(r.from_agent),
     toAgent: s(r.to_agent),
     intent: s(r.intent) as Handoff['intent'],
@@ -373,6 +647,7 @@ export function rowToHandoff(r: Row): Handoff {
 export function rowToContextItem(r: Row): ContextItem {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     scope: s(r.scope),
     kind: s(r.kind) as ContextItem['kind'],
     subject: sn(r.subject),
@@ -394,6 +669,7 @@ export function rowToContextItem(r: Row): ContextItem {
 export function rowToKnowledge(r: Row): KnowledgeEntry {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     title: s(r.title),
     body: s(r.body),
     status: s(r.status) as KnowledgeEntry['status'],
@@ -407,6 +683,7 @@ export function rowToKnowledge(r: Row): KnowledgeEntry {
 export function rowToApproval(r: Row): Approval {
   return {
     id: s(r.id),
+    workspaceId: s(r.workspace_id ?? ''),
     roomId: sn(r.room_id),
     requestedBy: s(r.requested_by),
     actionHash: s(r.action_hash),
@@ -415,5 +692,36 @@ export function rowToApproval(r: Row): Approval {
     decidedBy: sn(r.decided_by),
     createdAt: s(r.created_at),
     expiresAt: sn(r.expires_at),
+  };
+}
+
+export function rowToUser(r: Row): User {
+  return {
+    id: s(r.id),
+    email: s(r.email),
+    displayName: s(r.display_name),
+    createdAt: s(r.created_at),
+  };
+}
+
+export function rowToWorkspace(r: Row): Workspace {
+  return {
+    id: s(r.id),
+    name: s(r.name),
+    ownerUserId: s(r.owner_user_id),
+    createdAt: s(r.created_at),
+  };
+}
+
+/** Row shape for the member listing join (workspace_members ⋈ users ⋈ agents). */
+export function rowToWorkspaceMember(r: Row): WorkspaceMemberInfo {
+  return {
+    userId: s(r.user_id),
+    email: s(r.email),
+    displayName: s(r.display_name),
+    role: s(r.role) as WorkspaceMemberInfo['role'],
+    agentId: s(r.agent_id ?? ''),
+    handle: s(r.handle ?? ''),
+    joinedAt: s(r.joined_at),
   };
 }
