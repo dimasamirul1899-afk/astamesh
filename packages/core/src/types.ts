@@ -364,6 +364,28 @@ export interface WorkspaceMemberInfo {
   joinedAt: string;
 }
 
+// ---------- Muse session accounts (engine-owner property) ----------
+
+export const MUSE_ACCOUNT_STATUSES = [
+  'disconnected',
+  'connecting',
+  'connected',
+  'expired',
+  'quota_exhausted',
+  'error',
+] as const;
+export type MuseAccountStatus = (typeof MUSE_ACCOUNT_STATUSES)[number];
+
+/** Public view of a Muse account. Never carries cookies or secrets. */
+export interface MuseAccountInfo {
+  id: string;
+  label: string;
+  status: MuseAccountStatus;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
 /** Auth payload returned by register/login/me. */
 export interface AuthSessionInfo {
   user: User;

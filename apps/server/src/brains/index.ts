@@ -6,11 +6,14 @@ import { AnthropicBrain, type AnthropicConfig } from './anthropic.js';
 import { CliBrain, type CliConfig } from './cli.js';
 import { GeminiBrain, type GeminiConfig } from './gemini.js';
 import { MockBrain, type MockConfig } from './mock.js';
+import { MuseSessionBrain, type MuseSessionConfig } from './muse-session.js';
 import { OpenAiCompatBrain, type OpenAiCompatConfig } from './openai-compat.js';
+import type { MuseSessionManager } from '../muse-accounts.js';
 
 export interface BrainDeps {
   db: Db;
   vault: Vault;
+  muse?: MuseSessionManager | null;
 }
 
 function secretName(cfg: Record<string, unknown>): string {
@@ -80,9 +83,18 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
         cwd: typeof cfg.cwd === 'string' ? cfg.cwd : undefined,
       } satisfies CliConfig);
     case 'muse-session':
-      return new UnavailableBrain(
-        'muse-session',
-        'adapter muse-session tersedia di aplikasi desktop (fase 2)',
+      return new MuseSessionBrain(
+        {
+          accountId: String(cfg.accountId ?? ''),
+          threadMode: cfg.threadMode === 'main' ? 'main' : 'side',
+          selectors:
+            cfg.selectors && typeof cfg.selectors === 'object'
+              ? (cfg.selectors as MuseSessionConfig['selectors'])
+              : undefined,
+          timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        } satisfies MuseSessionConfig,
+        deps.muse ?? null,
+        deps.db,
       );
     case 'external-a2a':
       return new UnavailableBrain('external-a2a', 'adapter A2A eksternal tersedia di fase 2');

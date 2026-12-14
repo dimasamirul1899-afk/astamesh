@@ -354,6 +354,19 @@ CREATE TABLE IF NOT EXISTS secrets (
   created_at TEXT NOT NULL,
   UNIQUE (agent_id, name)
 );
+
+-- Muse session accounts: engine-owner property (like the vault), NOT
+-- workspace-scoped. Cookies live in the Chromium profile + encrypted
+-- vault backup; this table only carries status metadata.
+CREATE TABLE IF NOT EXISTS muse_accounts (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'disconnected',
+  profile_dir TEXT NOT NULL,
+  last_checked_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+);
 `;
 
 const WORKSPACE_TABLES = [

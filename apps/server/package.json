@@ -3,6 +3,7 @@
     "@astamesh/core": "*",
     "fastify": "^5.2.0",
     "nodemailer": "^10.6.7",
+    "playwright-core": "^1.66.0",
     "ws": "^8.18.0",
     "zod": "^3.23.8"
   },

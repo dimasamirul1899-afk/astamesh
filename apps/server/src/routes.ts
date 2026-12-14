@@ -7,6 +7,8 @@ import {
   approvalDecideSchema,
   changePasswordSchema,
   createAgentSchema,
+  createMuseAccountSchema,
+  importMuseCookiesSchema,
   createHandoffSchema,
   createRoomSchema,
   createTaskSchema,
@@ -115,6 +117,7 @@ import {
   updateUserDisplayName,
 } from './users.js';
 import { createBrain } from './brains/index.js';
+import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
 import type { Vault } from './vault.js';
 import { safeEqual } from './vault.js';
 
@@ -125,6 +128,7 @@ export interface RouteDeps {
   passphrase: string;
   mailer: Mailer;
   turnstile: Turnstile;
+  muse: MuseSessionManager;
 }
 
 declare module 'fastify' {
@@ -142,7 +146,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile } = deps;
+  const { db, vault, hub, mailer, turnstile, muse } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -170,6 +174,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     await authGuard(req, reply);
     if (reply.sent) return;
     if (!req.auth?.sessionId) return fail(reply, 403, 'endpoint ini butuh sesi pengguna');
+  };
+  /**
+   * Engine owner only: Muse accounts belong to the engine owner (like the
+   * vault), not to a workspace. The legacy passphrase login is a session
+   * for the bootstrap owner, so it passes this guard too.
+   */
+  const engineOwnerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
+    await sessionOnly(req, reply);
+    if (reply.sent) return;
+    if (!req.auth?.isEngineOwner) return fail(reply, 403, 'hanya owner engine');
   };
 
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
@@ -471,6 +485,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (parsed.data.kind === 'human') {
       return fail(reply, 400, 'agent manusia dibuat otomatis dari akun pengguna');
     }
+    if (parsed.data.brainType === 'muse-session') {
+      // Muse accounts are the engine owner's; other workspace owners must
+      // not spend that quota.
+      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Sesi Muse hanya untuk owner engine');
+      const accountId = String(parsed.data.brainConfig.accountId ?? '');
+      if (!accountId || !muse.getAccount(accountId)) {
+        return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
+      }
+    }
     try {
       const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
       return reply.code(201).send({ agent });
@@ -491,6 +514,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const id = (req.params as { id: string }).id;
     const current = agentInWs(req, id);
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
+    const nextBrain = parsed.data.brainType ?? current.brainType;
+    if (nextBrain === 'muse-session') {
+      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Sesi Muse hanya untuk owner engine');
+      const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
+      if (!accountId || !muse.getAccount(accountId)) {
+        return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
+      }
+    }
     const card: AgentCard = {
       ...current.card,
       ...(parsed.data.card ?? {}),
@@ -527,7 +558,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
     const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
-    const brain = createBrain(agent, { db, vault });
+    const brain = createBrain(agent, { db, vault, muse });
     const caps = brain.capabilities();
     const quota = await brain.quota();
     if (agent.brainType === 'cli' && !String(agent.brainConfig.command ?? '')) {
@@ -562,6 +593,61 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     vault.setSecret(db, agentId, parsed.data.name, parsed.data.value);
     return reply.code(201).send({ ok: true });
+  });
+
+  // ---- Muse session accounts (engine owner only) ----
+  // Responses never carry cookies or secrets; sessions stay in the
+  // Chromium profile + encrypted vault backup.
+  const museFail = (reply: FastifyReply, err: unknown) => {
+    if (err instanceof MuseBrainError && err.code === 'account_missing') {
+      return fail(reply, 404, 'akun Muse tidak ditemukan');
+    }
+    return fail(reply, 400, err instanceof Error ? err.message : String(err));
+  };
+
+  app.get('/api/muse-accounts', { preHandler: engineOwnerOnly }, async () => ({
+    accounts: muse.listAccounts(),
+  }));
+
+  app.post('/api/muse-accounts', { preHandler: engineOwnerOnly }, async (req, reply) => {
+    const parsed = createMuseAccountSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const account = muse.createAccount(parsed.data.label);
+    await muse.startConnect(account.id).catch(() => undefined);
+    return reply.code(201).send({ account: muse.getAccount(account.id) });
+  });
+
+  app.post('/api/muse-accounts/:id/connect', { preHandler: engineOwnerOnly }, async (req, reply) => {
+    try {
+      const account = await muse.startConnect((req.params as { id: string }).id);
+      return { account };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/cookies', { preHandler: engineOwnerOnly }, async (req, reply) => {
+    const parsed = importMuseCookiesSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    try {
+      const account = await muse.importCookies((req.params as { id: string }).id, parsed.data.cookies);
+      return { account };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/test', { preHandler: engineOwnerOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!muse.getAccount(id)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    const account = await muse.verify(id);
+    return { account };
+  });
+
+  app.delete('/api/muse-accounts/:id', { preHandler: engineOwnerOnly }, async (req, reply) => {
+    const deleted = await muse.deleteAccount((req.params as { id: string }).id);
+    if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    return { ok: true };
   });
 
   // ---- rooms ----

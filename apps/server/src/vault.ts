@@ -69,6 +69,10 @@ export class Vault {
     ).run(`${agentId ?? 'global'}:${name}`, agentId, name, this.encrypt(value), new Date().toISOString());
   }
 
+  deleteSecret(db: Db, agentId: string | null, name: string): void {
+    db.prepare('DELETE FROM secrets WHERE agent_id IS ? AND name = ?').run(agentId, name);
+  }
+
   getSecret(db: Db, agentId: string | null, name: string): string | null {
     const row = db
       .prepare('SELECT ciphertext FROM secrets WHERE agent_id IS ? AND name = ?')

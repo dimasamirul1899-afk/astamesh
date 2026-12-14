@@ -13,6 +13,8 @@ import type {
 export interface TokenUsage {
   tokensIn: number;
   tokensOut: number;
+  /** True when counts are estimated (e.g. DOM brains: chars/4), not measured. */
+  estimated?: boolean;
 }
 
 export type StreamEvent =

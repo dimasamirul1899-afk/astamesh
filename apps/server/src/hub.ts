@@ -17,6 +17,7 @@ import {
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
 import { createBrain } from './brains/index.js';
+import type { MuseSessionManager } from './muse-accounts.js';
 import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
 import { searchMemory, writeContextItem } from './memory.js';
 import {
@@ -83,6 +84,7 @@ export class Hub implements ToolHost {
     private db: Db,
     private vault: Vault,
     private emit: (ev: ClientEvent) => void,
+    private muse: MuseSessionManager | null = null,
   ) {
     this.tools = new ToolGateway(db, emit, this);
   }
@@ -382,7 +384,7 @@ export class Hub implements ToolHost {
     this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' });
 
     const provisionalId = uuidv7();
-    const brain = createBrain(agent, { db: this.db, vault: this.vault });
+    const brain = createBrain(agent, { db: this.db, vault: this.vault, muse: this.muse });
     const controller = new AbortController();
     const rtRoom = this.rt(room.id);
     rtRoom.activeController = controller;

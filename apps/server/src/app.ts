@@ -4,6 +4,7 @@ import type { ClientEvent } from '@astamesh/core';
 import { openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
 import { createMailer, type Mailer } from './mailer.js';
+import { MuseSessionManager } from './muse-accounts.js';
 import { registerRoutes } from './routes.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { ensureUserAgent } from './store.js';
@@ -47,6 +48,14 @@ export interface AppOptions {
   /** Test seams; defaults read the process env. */
   mailer?: Mailer;
   turnstile?: Turnstile;
+  /** Muse-session overrides (fixture E2E); defaults read the process env. */
+  muse?: {
+    profileRoot?: string;
+    baseUrl?: string;
+    headless?: boolean;
+    chromiumPath?: string;
+    pollMs?: number;
+  };
 }
 
 export interface BuiltApp {
@@ -55,6 +64,7 @@ export interface BuiltApp {
   vault: Vault;
   hub: Hub;
   ws: WsHub;
+  muse: MuseSessionManager;
   close: () => Promise<void>;
 }
 
@@ -90,10 +100,24 @@ export function buildApp(opts: AppOptions): BuiltApp {
   });
   let ws: WsHub | null = null;
   const emit = (ev: ClientEvent) => ws?.broadcast(ev);
-  const hub = new Hub(db, vault, emit);
+  const profileRoot =
+    opts.muse?.profileRoot ??
+    process.env.ASTAMESH_MUSE_PROFILE_ROOT ??
+    (opts.dbPath === ':memory:'
+      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-muse-profiles')
+      : join(dirname(opts.dbPath), 'muse-profiles'));
+  const muse = new MuseSessionManager(db, vault, {
+    profileRoot,
+    baseUrl: opts.muse?.baseUrl,
+    headless: opts.muse?.headless,
+    chromiumPath: opts.muse?.chromiumPath,
+    pollMs: opts.muse?.pollMs,
+    log: (msg) => app.log.info(msg),
+  });
+  const hub = new Hub(db, vault, emit, muse);
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile });
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, muse });
   ws = new WsHub(app.server, db, hub);
 
   return {
@@ -102,8 +126,10 @@ export function buildApp(opts: AppOptions): BuiltApp {
     vault,
     hub,
     ws,
+    muse,
     close: async () => {
       ws?.close();
+      await muse.closeAll();
       await app.close();
       db.close();
     },
