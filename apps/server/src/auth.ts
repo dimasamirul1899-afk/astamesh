@@ -3,6 +3,21 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { nowIso, uuidv7, type WorkspaceRole } from '@astamesh/core';
 import { bootstrapOwnerId, type Db } from './db.js';
+
+/**
+ * Engine owner = bootstrap owner ATAU email di env
+ * ASTAMESH_ENGINE_OWNER_EMAILS (dipisah koma). Env dipakai saat pemilik
+ * engine mendaftar akun kedua (mis. akun uji) dan tetap butuh akses
+ * brain Sesi Muse / Gemini CLI yang khusus owner engine.
+ */
+export function isEngineOwnerUser(db: Db, user: { id: string; email: string }): boolean {
+  if (user.id === bootstrapOwnerId(db)) return true;
+  const allow = (process.env.ASTAMESH_ENGINE_OWNER_EMAILS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return allow.includes(user.email.toLowerCase());
+}
 import { getAgent } from './store.js';
 import { ensureHumanAgent, getMembership, getSessionByToken, getUserById, sessionInfo } from './users.js';
 
@@ -55,7 +70,7 @@ export function authenticate(db: Db, token: string | undefined): AuthContext | n
       agentId: info.agentId,
       scopes: ['*'],
       isOwner: info.role === 'owner',
-      isEngineOwner: user.id === bootstrapOwnerId(db),
+      isEngineOwner: isEngineOwnerUser(db, user),
       viaApiToken: false,
     };
   }
@@ -86,7 +101,7 @@ export function authenticate(db: Db, token: string | undefined): AuthContext | n
     agentId: agent.id,
     scopes,
     isOwner: agent.kind === 'human' && role === 'owner',
-    isEngineOwner: user !== null && user.id === bootstrapOwnerId(db),
+    isEngineOwner: user !== null && isEngineOwnerUser(db, user),
     viaApiToken: true,
   };
 }
