@@ -1,128 +1,271 @@
 @import "tailwindcss";
 
 /* ============================================================
-   AstaMesh design tokens — tiga lapis: primitive → semantic → component
-   Sumber: research/bedah-design-skills.md §3 (Graphite + hue cyan ASTA)
+   AstaMesh design tokens — sistem Stitch (Material-style roles)
+   Sumber: stitch-redesign/code.html (Google Stitch, 2026-12-14)
+   Primary ASTA #00435C, dark lift #5FB3CC. Palet agent 8 hue.
    ============================================================ */
 
-/* ---------- Layer 1: primitive ---------- */
+/* ---------- Palet agent + motion + radius + font ---------- */
 :root {
-  --gray-50: oklch(98% 0.006 215);
-  --gray-100: oklch(95% 0.008 215);
-  --gray-200: oklch(90% 0.010 215);
-  --gray-300: oklch(82% 0.012 215);
-  --gray-400: oklch(70% 0.014 215);
-  --gray-500: oklch(58% 0.015 215);
-  --gray-600: oklch(46% 0.014 215);
-  --gray-700: oklch(36% 0.013 215);
-  --gray-800: oklch(26% 0.011 215);
-  --gray-900: oklch(18% 0.009 215);
-  --gray-950: oklch(12% 0.007 215);
-  --accent-300: oklch(72% 0.08 210);
-  --accent-500: oklch(46% 0.09 210);
-  --accent-600: oklch(33% 0.07 210);
-  --accent-700: oklch(27% 0.06 210);
+  --agent-cyan: #0e7490;
+  --agent-emerald: #047857;
+  --agent-amber: #b45309;
+  --agent-indigo: #4338ca;
+  --agent-rose: #be123c;
+  --agent-teal: #0f766e;
+  --agent-orange: #c2410c;
+  --agent-slate: #475569;
 
-  --motion-fast: 120ms;
-  --motion-base: 200ms;
+  --motion-state: 120ms;
+  --motion-enter: 200ms;
+  --motion-exit: 150ms;
+  --ease-state: ease-out;
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  /* Alias lama agar kelas transisi yang sudah ada tetap jalan */
+  --motion-fast: var(--motion-state);
+  --motion-base: var(--motion-enter);
   --motion-medium: 280ms;
-  --motion-slow: 400ms;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: var(--ease-enter);
 
-  --radius-input: 6px;
-  --radius-button: 8px;
-  --radius-card: 10px;
-  --radius-popover: 12px;
-  --radius-modal: 14px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-input: var(--radius-sm);
+  --radius-button: var(--radius-sm);
+  --radius-card: var(--radius-md);
+  --radius-popover: var(--radius-md);
+  --radius-modal: var(--radius-lg);
 
   --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
-/* ---------- Layer 2: semantic (light) ---------- */
+/* ---------- Peran warna: terang ---------- */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  --surface-canvas: var(--gray-50);
-  --surface-raised: #ffffff;
-  --surface-overlay: #ffffff;
-  --surface-sunken: var(--gray-100);
-  --surface-sidebar: var(--gray-100);
-  --surface-hover: color-mix(in oklch, var(--gray-900) 4%, transparent);
-  --surface-pressed: color-mix(in oklch, var(--gray-900) 8%, transparent);
-  --text-primary: var(--gray-900);
-  --text-secondary: var(--gray-600);
-  --text-tertiary: oklch(50% 0.015 215); /* ≥4.5:1 di atas canvas terang */
-  --border-hairline: color-mix(in oklch, var(--gray-900) 9%, transparent);
-  --border-strong: var(--gray-300);
-  --accent: var(--accent-600);
-  --accent-hover: var(--accent-700);
-  --accent-tint: color-mix(in oklch, var(--accent-600) 8%, transparent);
-  --on-accent: #ffffff;
-  --focus-ring: var(--accent-500);
-  --success: oklch(46% 0.13 155);
-  --warning: oklch(50% 0.13 70);
-  --danger: oklch(48% 0.18 25);
-  --info: oklch(46% 0.13 250);
-  --shadow-card: 0 0 0 1px rgb(0 0 0 / 0.04), 0 1px 2px rgb(0 0 0 / 0.05);
-  --shadow-overlay: 0 0 0 1px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.12);
-  --skeleton: color-mix(in oklch, var(--gray-900) 7%, transparent);
+  --primary: #00435c;
+  --on-primary: #ffffff;
+  --primary-container: #d6eef7;
+  --on-primary-container: #002c3e;
+  --secondary: #3e6371;
+  --on-secondary: #ffffff;
+  --secondary-container: #bfe6f6;
+  --on-secondary-container: #1e3a45;
+  --tertiary: #005870;
+  --on-tertiary: #ffffff;
+  --tertiary-container: #def4ff;
+  --on-tertiary-container: #003544;
+  --error: #ba1a1a;
+  --on-error: #ffffff;
+  --error-container: #ffdad6;
+  --on-error-container: #93000a;
+  --background: #f5fafc;
+  --on-background: #101d22;
+  --surface: #ffffff;
+  --surface-dim: #dce8ee;
+  --surface-bright: #ffffff;
+  --surface-container-lowest: #ffffff;
+  --surface-container-low: #eff6f9;
+  --surface-container: #e6f0f4;
+  --surface-container-high: #dce8ee;
+  --surface-container-highest: #d1e0e7;
+  --on-surface: #101d22;
+  --surface-variant: #dde5e9;
+  --on-surface-variant: #414c52;
+  --outline: #6e7b82;
+  --outline-variant: #c9d5dc;
+  --inverse-surface: #1c2930;
+  --inverse-on-surface: #e4f3fa;
+  --inverse-primary: #5fb3cc;
+  --success: #15803d;
+  --on-success: #ffffff;
+  --success-container: #dcfce7;
+  --on-success-container: #14532d;
+  --warning: #b45309;
+  --on-warning: #ffffff;
+  --warning-container: #fef3c7;
+  --on-warning-container: #78350f;
+
+  --shadow-card: 0 1px 2px rgb(16 29 34 / 0.05);
+  --shadow-overlay: 0 8px 24px rgb(16 29 34 / 0.14);
+  --skeleton: color-mix(in srgb, var(--on-surface) 7%, transparent);
 }
 
-/* ---------- Layer 2: semantic (dark) ---------- */
+/* ---------- Peran warna: gelap ---------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-canvas: oklch(14% 0.012 215);
-  --surface-raised: oklch(18% 0.012 215);
-  --surface-overlay: oklch(22% 0.012 215);
-  --surface-sunken: oklch(11% 0.010 215);
-  --surface-sidebar: oklch(16% 0.012 215);
-  --surface-hover: color-mix(in oklch, white 5%, transparent);
-  --surface-pressed: color-mix(in oklch, white 9%, transparent);
-  --text-primary: oklch(93% 0.005 215);
-  --text-secondary: oklch(72% 0.010 215);
-  --text-tertiary: oklch(58% 0.012 215);
-  --border-hairline: color-mix(in oklch, white 9%, transparent);
-  --border-strong: oklch(34% 0.012 215);
-  --accent: var(--accent-300);
-  --accent-hover: oklch(78% 0.08 210);
-  --accent-tint: color-mix(in oklch, var(--accent-300) 13%, transparent);
-  --on-accent: oklch(12% 0.01 215);
-  --focus-ring: var(--accent-300);
-  --success: oklch(72% 0.13 155);
-  --warning: oklch(78% 0.13 85);
-  --danger: oklch(68% 0.16 25);
-  --info: oklch(72% 0.12 250);
-  --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.05);
-  --shadow-overlay: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px rgb(0 0 0 / 0.45);
-  --skeleton: color-mix(in oklch, white 7%, transparent);
+  --primary: #5fb3cc;
+  --on-primary: #001e2c;
+  --primary-container: #00435c;
+  --on-primary-container: #d6eef7;
+  --secondary: #9bc2d1;
+  --on-secondary: #0a2a35;
+  --secondary-container: #21414d;
+  --on-secondary-container: #cbe8f4;
+  --tertiary: #81d1f0;
+  --on-tertiary: #00303e;
+  --tertiary-container: #004456;
+  --on-tertiary-container: #b9eaff;
+  --error: #ffb4ab;
+  --on-error: #690005;
+  --error-container: #93000a;
+  --on-error-container: #ffdad6;
+  --background: #091318;
+  --on-background: #e1edf2;
+  --surface: #0d191f;
+  --surface-dim: #071014;
+  --surface-bright: #25343b;
+  --surface-container-lowest: #071014;
+  --surface-container-low: #112027;
+  --surface-container: #16262e;
+  --surface-container-high: #1e3039;
+  --surface-container-highest: #263b45;
+  --on-surface: #e1edf2;
+  --surface-variant: #334249;
+  --on-surface-variant: #b4c3ca;
+  --outline: #7d8d95;
+  --outline-variant: #283942;
+  --inverse-surface: #e1edf2;
+  --inverse-on-surface: #101d22;
+  --inverse-primary: #00435c;
+  --success: #4ade80;
+  --on-success: #052e16;
+  --success-container: #14532d;
+  --on-success-container: #dcfce7;
+  --warning: #fbbf24;
+  --on-warning: #451a03;
+  --warning-container: #78350f;
+  --on-warning-container: #fef3c7;
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.5);
+  --skeleton: color-mix(in srgb, var(--on-surface) 7%, transparent);
 }
 
-/* ---------- Layer 3: component mapping ke Tailwind ---------- */
+/* ---------- Pemetaan ke Tailwind ---------- */
 @theme inline {
-  --color-canvas: var(--surface-canvas);
-  --color-raised: var(--surface-raised);
-  --color-overlay: var(--surface-overlay);
-  --color-sunken: var(--surface-sunken);
-  --color-sidebar: var(--surface-sidebar);
-  --color-hover: var(--surface-hover);
-  --color-pressed: var(--surface-pressed);
-  --color-ink: var(--text-primary);
-  --color-ink-2: var(--text-secondary);
-  --color-ink-3: var(--text-tertiary);
-  --color-line: var(--border-hairline);
-  --color-line-strong: var(--border-strong);
-  --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-tint: var(--accent-tint);
-  --color-on-accent: var(--on-accent);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-primary-container: var(--primary-container);
+  --color-on-primary-container: var(--on-primary-container);
+  --color-secondary: var(--secondary);
+  --color-on-secondary: var(--on-secondary);
+  --color-secondary-container: var(--secondary-container);
+  --color-on-secondary-container: var(--on-secondary-container);
+  --color-tertiary: var(--tertiary);
+  --color-on-tertiary: var(--on-tertiary);
+  --color-tertiary-container: var(--tertiary-container);
+  --color-on-tertiary-container: var(--on-tertiary-container);
+  --color-error: var(--error);
+  --color-on-error: var(--on-error);
+  --color-error-container: var(--error-container);
+  --color-on-error-container: var(--on-error-container);
+  --color-background: var(--background);
+  --color-on-background: var(--on-background);
+  --color-surface: var(--surface);
+  --color-surface-dim: var(--surface-dim);
+  --color-surface-bright: var(--surface-bright);
+  --color-surface-container-lowest: var(--surface-container-lowest);
+  --color-surface-container-low: var(--surface-container-low);
+  --color-surface-container: var(--surface-container);
+  --color-surface-container-high: var(--surface-container-high);
+  --color-surface-container-highest: var(--surface-container-highest);
+  --color-on-surface: var(--on-surface);
+  --color-surface-variant: var(--surface-variant);
+  --color-on-surface-variant: var(--on-surface-variant);
+  --color-outline: var(--outline);
+  --color-outline-variant: var(--outline-variant);
+  --color-inverse-surface: var(--inverse-surface);
+  --color-inverse-on-surface: var(--inverse-on-surface);
+  --color-inverse-primary: var(--inverse-primary);
   --color-success: var(--success);
+  --color-on-success: var(--on-success);
+  --color-success-container: var(--success-container);
+  --color-on-success-container: var(--on-success-container);
   --color-warning: var(--warning);
-  --color-danger: var(--danger);
-  --color-info: var(--info);
+  --color-on-warning: var(--on-warning);
+  --color-warning-container: var(--warning-container);
+  --color-on-warning-container: var(--on-warning-container);
+  --color-agent-cyan: var(--agent-cyan);
+  --color-agent-emerald: var(--agent-emerald);
+  --color-agent-amber: var(--agent-amber);
+  --color-agent-indigo: var(--agent-indigo);
+  --color-agent-rose: var(--agent-rose);
+  --color-agent-teal: var(--agent-teal);
+  --color-agent-orange: var(--agent-orange);
+  --color-agent-slate: var(--agent-slate);
+
+  /* Alias semantik lama → peran Stitch (komponen lama tetap konsisten) */
+  --color-canvas: var(--background);
+  --color-raised: var(--surface);
+  --color-overlay: var(--surface);
+  --color-sunken: var(--surface-container);
+  --color-sidebar: var(--surface-container-low);
+  --color-hover: var(--surface-container);
+  --color-pressed: var(--surface-container-high);
+  --color-ink: var(--on-surface);
+  --color-ink-2: var(--on-surface-variant);
+  --color-ink-3: color-mix(in srgb, var(--on-surface-variant) 82%, var(--background));
+  --color-line: var(--outline-variant);
+  --color-line-strong: var(--outline);
+  --color-accent: var(--primary);
+  --color-accent-hover: color-mix(in srgb, var(--primary) 86%, var(--on-surface));
+  --color-accent-tint: var(--primary-container);
+  --color-on-accent: var(--on-primary);
+  --color-danger: var(--error);
+  --color-info: var(--tertiary);
   --color-skeleton: var(--skeleton);
+
   --font-sans: var(--font-ui);
+  --font-display: var(--font-ui);
+  --font-headline: var(--font-ui);
+  --font-title: var(--font-ui);
+  --font-body: var(--font-ui);
+  --font-label: var(--font-ui);
   --font-mono: var(--font-mono);
+
+  --text-display-sm: 28px;
+  --text-display-sm--line-height: 34px;
+  --text-display-sm--letter-spacing: -0.5px;
+  --text-display-sm--font-weight: 700;
+  --text-headline-md: 20px;
+  --text-headline-md--line-height: 26px;
+  --text-headline-md--letter-spacing: -0.3px;
+  --text-headline-md--font-weight: 600;
+  --text-title-md: 16px;
+  --text-title-md--line-height: 22px;
+  --text-title-md--letter-spacing: -0.15px;
+  --text-title-md--font-weight: 600;
+  --text-body-md: 14px;
+  --text-body-md--line-height: 21px;
+  --text-body-md--font-weight: 400;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 19px;
+  --text-body-sm--font-weight: 400;
+  --text-label-lg: 13px;
+  --text-label-lg--line-height: 18px;
+  --text-label-lg--font-weight: 600;
+  --text-label-sm: 12px;
+  --text-label-sm--line-height: 16px;
+  --text-label-sm--letter-spacing: 0.1px;
+  --text-label-sm--font-weight: 500;
+  --text-mono-md: 13px;
+  --text-mono-md--line-height: 18px;
+  --text-mono-md--font-weight: 500;
+  --text-mono-sm: 12px;
+  --text-mono-sm--line-height: 16px;
+  --text-mono-sm--font-weight: 400;
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
   --radius-input: var(--radius-input);
   --radius-btn: var(--radius-button);
   --radius-card: var(--radius-card);
@@ -137,43 +280,47 @@ html, body, #root { height: 100%; }
 body {
   font-family: var(--font-ui);
   font-synthesis: none;
-  background: var(--surface-canvas);
-  color: var(--text-primary);
+  background: var(--background);
+  color: var(--on-background);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 21px;
   -webkit-font-smoothing: antialiased;
 }
 .tnum { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
 
 :focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
-::selection { background: color-mix(in oklch, var(--accent) 25%, transparent); }
+::selection { background: var(--primary-container); color: var(--on-primary-container); }
 
 .scroll-area { scrollbar-gutter: stable; }
 .scroll-area::-webkit-scrollbar { width: 10px; height: 10px; }
 .scroll-area::-webkit-scrollbar-thumb {
-  background: color-mix(in oklch, var(--text-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--on-surface) 18%, transparent);
   border-radius: 6px;
   border: 3px solid transparent;
   background-clip: content-box;
 }
 .scroll-area::-webkit-scrollbar-track { background: transparent; }
 
-/* Streaming caret — blok berkedip steps, bukan glow */
+/* Streaming caret Stitch: bilah 2px berkedip steps(1) */
 .stream-caret {
   display: inline-block;
-  width: 8px; height: 1em;
+  width: 2px;
+  height: 1em;
   margin-left: 2px;
   vertical-align: text-bottom;
-  background: var(--accent);
-  animation: caret-blink 1s steps(2, start) infinite;
+  background: var(--primary);
+  animation: caret-blink 1s steps(1, end) infinite;
 }
-@keyframes caret-blink { to { visibility: hidden; } }
+@keyframes caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
 
 /* Dot agent bekerja — denyut halus */
 .pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
@@ -187,13 +334,13 @@ body {
 }
 @keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 
-/* Overlay masuk: hanya transform/opacity, exit 75% */
-.overlay-enter { animation: overlay-in var(--motion-medium) var(--ease-out); }
+/* Overlay masuk: surface-enter 200ms; pop 200ms */
+.overlay-enter { animation: overlay-in var(--motion-enter) var(--ease-enter); }
 @keyframes overlay-in {
   from { opacity: 0; transform: translateY(6px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
-.pop-enter { animation: pop-in var(--motion-base) var(--ease-out); }
+.pop-enter { animation: pop-in var(--motion-enter) var(--ease-enter); }
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
