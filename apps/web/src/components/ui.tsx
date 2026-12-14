@@ -37,18 +37,15 @@ export function agentColor(agent?: Agent): string {
   return agentColorByHandle(agent.handle);
 }
 
-/** Logo motif jaringan 3-node (Stitch) dalam kotak primary. */
+/** Logo mesh AstaMesh (aset Bung) di atas tile putih membulat agar terbaca di tema terang & gelap. */
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <span
-      className="logo-grad inline-flex shrink-0 items-center justify-center rounded-md shadow-sm"
-      style={{ width: size, height: size }}
+      className="inline-flex shrink-0 items-center justify-center rounded-md shadow-sm"
+      style={{ width: size, height: size, background: '#ffffff', border: '1px solid var(--glass-border)' }}
       aria-hidden
     >
-      <svg width={size * 0.58} height={size * 0.58} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="12" cy="18" r="2.5" />
-        <path d="M8.2 7.2 10.8 15.8" /><path d="M15.8 7.2 13.2 15.8" /><path d="M8.5 6h7" />
-      </svg>
+      <img src="/logo-mark.png" alt="" width={size * 0.76} height={size * 0.76} draggable={false} />
     </span>
   );
 }

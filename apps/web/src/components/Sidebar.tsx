@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsLeft, ChevronsRight, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
+  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
   Settings, ShieldCheck, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
@@ -289,9 +289,9 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
                 <WorkspaceSwitcher />
               )}
             </div>
-            <span className="mt-1 hidden lg:inline-flex">
-              <IconButton label={rail ? 'Perluas sidebar' : 'Ciutkan sidebar'} onClick={onToggleCollapsed}>
-                {rail ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
+            <span className={rail ? 'hidden' : 'mt-1 hidden lg:inline-flex'}>
+              <IconButton label="Ciutkan sidebar" onClick={onToggleCollapsed}>
+                <ChevronsLeft size={16} />
               </IconButton>
             </span>
             <span className="mt-1 lg:hidden">

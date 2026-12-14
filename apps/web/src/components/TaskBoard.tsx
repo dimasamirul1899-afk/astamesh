@@ -221,7 +221,7 @@ export function TaskBoard() {
           <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
         </div>
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 min-[1440px]:grid-cols-5">
+        <div className="task-grid mt-5">
           {COLUMNS.map((col) => {
             const items = s.tasks.filter((t) => t.status === col.status);
             return (

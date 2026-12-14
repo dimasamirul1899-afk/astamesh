@@ -210,7 +210,7 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
     kind: str(raw.kind, 'api') as Agent['kind'],
     status,
     aiState: status === 'busy' ? 'thinking' : 'idle',
-    model: str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(raw.brainType) === 'gemini-cli' ? str(brainConfig.model) || 'Gemini CLI' : str(brainConfig.model) || str(raw.brainType),
+    model: str(raw.kind) === 'human' ? undefined : str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(raw.brainType) === 'gemini-cli' ? str(brainConfig.model) || 'Gemini CLI' : str(brainConfig.model) || str(raw.brainType),
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
       tags: arr(card.tags).map((t) => str(t)),

@@ -362,6 +362,16 @@ body {
   grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
 }
 
+/* Papan tugas: 1 → 2 → 3 → 5 kolom mengikuti lebar viewport. */
+.task-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr;
+}
+@media (min-width: 640px) { .task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1024px) { .task-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1440px) { .task-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
 /* ---------- Utilitas kaca ---------- */
 /* Panel besar: sidebar, topbar, panel kanan, modal, kartu auth */
 .glass-panel {
