@@ -119,6 +119,42 @@ fn engine_healthy(url: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Path browser Chromium untuk slot login Muse manual: hormati
+/// ASTAMESH_MUSE_BROWSER_PATH bila disetel, selain itu deteksi instalasi
+/// Chrome/Edge/Brave yang umum. Tanpa ini pengguna harus menyetel env var
+/// sendiri, dan setx tidak terbaca aplikasi yang diluncurkan dari
+/// Explorer/tray sampai logoff — login manual gagal di percobaan pertama.
+fn detect_browser_path() -> Option<String> {
+    if let Ok(path) = std::env::var("ASTAMESH_MUSE_BROWSER_PATH") {
+        let trimmed = path.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+        ]
+    } else {
+        &[
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/brave-browser",
+            "/usr/bin/microsoft-edge",
+        ]
+    };
+    candidates
+        .iter()
+        .find(|path| PathBuf::from(path).exists())
+        .map(|path| path.to_string())
+}
+
 /// Mulai sidecar engine lokal; kembalikan URL lokal bila sehat dalam 30 dtk.
 fn start_local_engine(app: &AppHandle) -> Result<(String, CommandChild), String> {
     let resource_dir = strip_verbatim(app.path().resource_dir().map_err(|e| e.to_string())?);
@@ -131,18 +167,28 @@ fn start_local_engine(app: &AppHandle) -> Result<(String, CommandChild), String>
     let port = free_port().map_err(|e| e.to_string())?;
     let url = format!("http://127.0.0.1:{port}");
 
+    let mut envs = vec![
+        ("PORT".to_string(), port.to_string()),
+        ("ASTAMESH_DB".to_string(), data_dir.join("astamesh.db").to_string_lossy().to_string()),
+        ("ASTAMESH_PASSPHRASE".to_string(), load_or_create_passphrase(app)),
+        ("ASTAMESH_WEB_DIST".to_string(), resource_dir.join("web-dist").to_string_lossy().to_string()),
+        ("NODE_PATH".to_string(), resource_dir.join("server").join("node_modules").to_string_lossy().to_string()),
+    ];
+    // Slot login Muse manual aktif secara bawaan di engine lokal (listener
+    // loopback + gerbang pemilik di server tetap berlaku). Pengguna dapat
+    // mematikannya dengan ASTAMESH_MUSE_MANUAL_LOCAL=0.
+    let manual_local = std::env::var("ASTAMESH_MUSE_MANUAL_LOCAL").unwrap_or_else(|_| "1".to_string());
+    envs.push(("ASTAMESH_MUSE_MANUAL_LOCAL".to_string(), manual_local));
+    if let Some(browser) = detect_browser_path() {
+        envs.push(("ASTAMESH_MUSE_BROWSER_PATH".to_string(), browser));
+    }
+
     let (mut rx, child) = app
         .shell()
         .sidecar("astamesh-node")
         .map_err(|e| e.to_string())?
         .args([server_entry.to_string_lossy().to_string()])
-        .envs([
-            ("PORT".to_string(), port.to_string()),
-            ("ASTAMESH_DB".to_string(), data_dir.join("astamesh.db").to_string_lossy().to_string()),
-            ("ASTAMESH_PASSPHRASE".to_string(), load_or_create_passphrase(app)),
-            ("ASTAMESH_WEB_DIST".to_string(), resource_dir.join("web-dist").to_string_lossy().to_string()),
-            ("NODE_PATH".to_string(), resource_dir.join("server").join("node_modules").to_string_lossy().to_string()),
-        ])
+        .envs(envs)
         .spawn()
         .map_err(|e| e.to_string())?;
 
