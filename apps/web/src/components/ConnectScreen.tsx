@@ -13,6 +13,7 @@ import {
   verifyEmailToken,
 } from '../lib/api';
 import { TurnstileWidget, type TurnstileHandle } from './Turnstile';
+import { ConnectDownloads } from './DownloadButtons';
 
 type Tab = 'masuk' | 'daftar';
 type Mode = 'auth' | 'forgot' | 'forgot-sent';
@@ -252,6 +253,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             </div>
           </form>
         )}
+        <ConnectDownloads baseUrl={baseUrl} />
         <p className="mt-3 text-center font-label text-label-sm text-on-surface-variant">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
         </div>
       </div>

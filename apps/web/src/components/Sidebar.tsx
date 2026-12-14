@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, Logo, NumericBadge, SkeletonRows, StatusDot, cx, inputCls } from './ui';
+import { SidebarDownloads } from './DownloadButtons';
 import { fmtNumber } from '../lib/format';
 
 function CreateRoomDialog() {
@@ -475,6 +476,8 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
             )}
           </div>
         </div>
+
+        <SidebarDownloads baseUrl={s.connection.baseUrl} rail={rail} />
 
         <div className="border-t border-outline-variant p-3">
           <div className={cx('flex items-center justify-between gap-2', rail && 'lg:flex-col lg:justify-center')}>

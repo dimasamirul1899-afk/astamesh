@@ -67,6 +67,8 @@ export interface AppOptions {
     homeDir?: string;
     env?: NodeJS.ProcessEnv;
   };
+  /** Direktori artefak unduhan aplikasi; default <dbDir>/downloads. */
+  downloadsDir?: string;
 }
 
 export interface BuiltApp {
@@ -148,7 +150,13 @@ export function buildApp(opts: AppOptions): BuiltApp {
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
   const googleAuth: GoogleAuthService = createGoogleAuth(opts.googleAuth);
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices });
+  const downloadsDir =
+    opts.downloadsDir ??
+    process.env.ASTAMESH_DOWNLOADS_DIR ??
+    (opts.dbPath === ':memory:'
+      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads')
+      : join(dirname(opts.dbPath), 'downloads'));
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices, downloadsDir });
   ws = new WsHub(app.server, db, hub, devices);
 
   return {

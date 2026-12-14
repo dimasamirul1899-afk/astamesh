@@ -214,3 +214,37 @@ Shell desktop ditulis ulang dari Electron ke **Tauri 2 (Rust)** di `apps/desktop
 - **Shell:** jendela utama 1440×900 (min 900×600), single-instance (klik kedua memfokuskan jendela), tray icon (Buka AstaMesh / Engine lokal / Keluar; tutup jendela = sembunyi ke tray), tautan eksternal dibuka di browser sistem, navigasi OAuth Google diizinkan di jendela dan token callback (`#token=ams_…` di origin mesh) diambil alih shell lalu disuntikkan ke UI bundel. Perintah Tauri `get_engine_info`/`set_engine_mode_command` diekspos untuk UI masa depan.
 - **Build:** Windows NSIS di pc-build (Rust stable MSVC + WebView2 `downloadBootstrapper` agar installer kecil); Linux AppImage + deb (butuh `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` saat build; deb mendeklarasikan dependensi runtime-nya).
 - **Streaming layar (catatan jujur):** Electron punya `desktopCapturer`; **Tauri/WebView2 tidak punya padanannya** (`getDisplayMedia` di WebView2 terbatas/tidak andal untuk capture desktop penuh). Fitur streaming layar (§ rencana `docs/SCREEN-STREAMING-PLAN.md`) di shell Tauri akan membutuhkan plugin/native Rust untuk capture (DXGI di Windows, PipeWire/X11 di Linux) — ini pekerjaan lanjutan yang direncanakan, bukan penghalang rilis shell ini. Jalur WebRTC + signaling lewat engine tidak berubah.
+
+## 15. Unduhan aplikasi dari dashboard (2026-12-14)
+
+Engine menyajikan installer aplikasi (Windows/Linux/Android) langsung dari dashboard web, tanpa bergantung halaman rilis eksternal.
+
+- **Sumber data:** direktori `<dbDir>/downloads/` (di VPS: `/srv/astamesh/data/downloads/`, bisa ditimpa env `ASTAMESH_DOWNLOADS_DIR`) berisi file artefak + `manifest.json`:
+
+  ```json
+  {
+    "version": "0.7.0",
+    "files": [
+      { "platform": "windows", "label": "Windows", "file": "AstaMesh-0.7.0-tauri-setup.exe" },
+      { "platform": "linux-appimage", "label": "Linux", "file": "AstaMesh-0.7.0-tauri-x86_64.AppImage" },
+      { "platform": "linux-deb", "label": "Linux (.deb)", "file": "AstaMesh-0.7.0-tauri-amd64.deb" },
+      { "platform": "android", "label": "Android", "file": "AstaMesh-0.7.0-debug.apk" }
+    ]
+  }
+  ```
+
+  Platform yang dikenal: `windows`, `linux-appimage`, `linux-deb`, `android`. Kolom `size` opsional — engine selalu melaporkan ukuran nyata dari filesystem dan melewati entri yang file-nya tidak ada.
+- **Endpoint:** `GET /api/downloads` (publik, tanpa auth; manifest hilang/rusak → `{ "version": null, "files": [] }`) dan `GET /downloads/:file` yang **hanya** menyajikan nama file persis dari manifest (whitelist; selain itu 404, traversal ditolak), dengan `Content-Disposition: attachment` dan dukungan Range (206) untuk unduhan yang bisa dilanjutkan. Manifest dibaca ulang per permintaan — rilis baru tampil tanpa restart engine.
+- **UI:** bagian "Unduh Aplikasi" di sidebar web (di atas footer pengguna; mode rail ikon menjadi ikon saja) dan tautan ringkas di bawah form layar masuk. Keduanya hilang bila manifest kosong. Linux menonjolkan AppImage, .deb sebagai tautan sekunder.
+- **Cara mengunggah artefak (parent/operator):** salin file rilis + `manifest.json` ke direktori unduhan VPS, contoh:
+
+  ```bash
+  ssh vps-produksi 'mkdir -p /srv/astamesh/data/downloads'
+  tar --no-same-owner -czf /tmp/astamesh-downloads.tar.gz -C release-artifacts \
+    AstaMesh-0.7.0-tauri-setup.exe AstaMesh-0.7.0-tauri-x86_64.AppImage \
+    AstaMesh-0.7.0-tauri-amd64.deb AstaMesh-0.7.0-debug.apk manifest.json
+  ssh vps-produksi 'cat > /tmp/astamesh-downloads.tar.gz' < /tmp/astamesh-downloads.tar.gz
+  ssh vps-produksi 'tar -xzf /tmp/astamesh-downloads.tar.gz -C /srv/astamesh/data/downloads && curl -s http://127.0.0.1:8787/api/downloads'
+  ```
+
+  Tidak perlu restart pm2. Hapus file rilis lama dari direktori yang sama agar tidak menumpuk.

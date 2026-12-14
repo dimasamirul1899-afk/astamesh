@@ -1,5 +1,6 @@
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
+import { registerDownloadRoutes } from './downloads.js';
 // REST API (DESIGN §7 + SaaS tenancy). Bearer auth on everything except
 // health/login/register/card. Every tenant query is scoped to the
 // session's active workspace; cross-workspace access returns 404.
@@ -146,6 +147,7 @@ export interface RouteDeps {
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
+  downloadsDir: string;
 }
 
 declare module 'fastify' {
@@ -205,6 +207,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   };
 
   registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId }));
+  registerDownloadRoutes(app, deps.downloadsDir);
 
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
   const roomInWs = (req: FastifyRequest, id: string): Room | null =>

@@ -176,6 +176,44 @@ export async function fetchAuthConfig(baseUrl: string): Promise<AuthConfig> {
   };
 }
 
+export type DownloadPlatform = 'windows' | 'linux-appimage' | 'linux-deb' | 'android';
+
+export interface DownloadFileInfo {
+  platform: DownloadPlatform;
+  label: string;
+  file: string;
+  size: number;
+  url: string;
+}
+
+export interface DownloadsInfo {
+  version: string | null;
+  files: DownloadFileInfo[];
+}
+
+/** Daftar installer aplikasi dari engine (publik; kosong bila belum ada rilis). */
+export async function fetchDownloads(baseUrl: string): Promise<DownloadsInfo> {
+  const empty: DownloadsInfo = { version: null, files: [] };
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/downloads`);
+  } catch {
+    return empty;
+  }
+  if (!res.ok) return empty;
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const files = Array.isArray(body.files)
+    ? body.files.filter(
+        (f): f is DownloadFileInfo =>
+          typeof f === 'object' && f !== null &&
+          typeof (f as DownloadFileInfo).file === 'string' &&
+          typeof (f as DownloadFileInfo).url === 'string' &&
+          typeof (f as DownloadFileInfo).size === 'number',
+      )
+    : [];
+  return { version: typeof body.version === 'string' ? body.version : null, files };
+}
+
 export async function requestPasswordReset(baseUrl: string, email: string, turnstileToken?: string): Promise<void> {
   await authRequest(baseUrl, '/api/auth/forgot', { email, turnstileToken });
 }

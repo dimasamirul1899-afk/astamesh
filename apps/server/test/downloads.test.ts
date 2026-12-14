@@ -1,0 +1,130 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp, type BuiltApp } from '../src/app.js';
+import { readDownloads } from '../src/downloads.js';
+
+const EXE_BODY = Buffer.from('MZ-fake-installer-content-0123456789');
+const APK_BODY = Buffer.from('PK-fake-apk-content');
+
+let built: BuiltApp;
+let base: string;
+let dir: string;
+
+function writeManifest(manifest: unknown): void {
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'astamesh-downloads-'));
+  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass', downloadsDir: dir });
+  await built.app.listen({ port: 0, host: '127.0.0.1' });
+  const addr = built.app.server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+});
+
+afterAll(async () => {
+  await built.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('unduhan aplikasi', () => {
+  it('manifest tidak ada → versi null dan daftar kosong', async () => {
+    const res = await fetch(`${base}/api/downloads`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ version: null, files: [] });
+  });
+
+  it('manifest rusak → kosong, bukan error', async () => {
+    writeFileSync(join(dir, 'manifest.json'), '{bukan json');
+    const res = await fetch(`${base}/api/downloads`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ version: null, files: [] });
+  });
+
+  it('manifest valid → url + ukuran nyata dari filesystem', async () => {
+    writeFileSync(join(dir, 'AstaMesh-0.7.0-tauri-setup.exe'), EXE_BODY);
+    writeFileSync(join(dir, 'AstaMesh-0.7.0-debug.apk'), APK_BODY);
+    writeManifest({
+      version: '0.7.0',
+      files: [
+        // size sengaja salah — harus diganti ukuran nyata di disk.
+        { platform: 'windows', label: 'Windows', file: 'AstaMesh-0.7.0-tauri-setup.exe', size: 1 },
+        { platform: 'android', label: 'Android', file: 'AstaMesh-0.7.0-debug.apk' },
+        // file tidak ada di disk → entri dilewati.
+        { platform: 'linux-deb', label: 'Linux .deb', file: 'AstaMesh-0.7.0-amd64.deb' },
+      ],
+    });
+    const res = await fetch(`${base}/api/downloads`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { version: string; files: { platform: string; size: number; url: string }[] };
+    expect(body.version).toBe('0.7.0');
+    expect(body.files).toHaveLength(2);
+    expect(body.files[0]).toMatchObject({
+      platform: 'windows',
+      size: EXE_BODY.length,
+      url: '/downloads/AstaMesh-0.7.0-tauri-setup.exe',
+    });
+    expect(body.files[1]).toMatchObject({ platform: 'android', size: APK_BODY.length });
+  });
+
+  it('unduh file terdaftar → attachment + content-type + isi utuh', async () => {
+    const res = await fetch(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="AstaMesh-0.7.0-tauri-setup.exe"');
+    expect(res.headers.get('content-type')).toBe('application/octet-stream');
+    expect(res.headers.get('content-length')).toBe(String(EXE_BODY.length));
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(EXE_BODY);
+  });
+
+  it('Range → 206 dengan potongan yang benar', async () => {
+    const res = await fetch(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`, {
+      headers: { range: 'bytes=2-5' },
+    });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe(`bytes 2-5/${EXE_BODY.length}`);
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(EXE_BODY.subarray(2, 6));
+  });
+
+  it('Range di luar ukuran → 416', async () => {
+    const res = await fetch(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`, {
+      headers: { range: `bytes=${EXE_BODY.length + 10}-` },
+    });
+    expect(res.status).toBe(416);
+  });
+
+  it('file tak terdaftar di manifest → 404 walau ada di disk', async () => {
+    writeFileSync(join(dir, 'rahasia.txt'), 'jangan bocor');
+    const res = await fetch(`${base}/downloads/rahasia.txt`);
+    expect(res.status).toBe(404);
+  });
+
+  it('path traversal → 404', async () => {
+    for (const path of [
+      '/downloads/..%2Fmanifest.json',
+      '/downloads/%2e%2e%2fmanifest.json',
+      '/downloads/..%5Cmanifest.json',
+      '/downloads/sub%2Ffile.exe',
+    ]) {
+      const res = await fetch(`${base}${path}`);
+      expect(res.status, path).toBe(404);
+    }
+  });
+
+  it('entri manifest dengan nama file traversal ditolak skema', () => {
+    writeManifest({
+      version: '9.9.9',
+      files: [{ platform: 'windows', label: 'Jahat', file: '../public.db' }],
+    });
+    expect(readDownloads(dir)).toEqual({ version: null, files: [] });
+  });
+
+  it('platform tak dikenal di manifest → manifest dianggap rusak', () => {
+    writeManifest({
+      version: '9.9.9',
+      files: [{ platform: 'ios', label: 'iOS', file: 'AstaMesh.ipa' }],
+    });
+    expect(readDownloads(dir)).toEqual({ version: null, files: [] });
+  });
+});
