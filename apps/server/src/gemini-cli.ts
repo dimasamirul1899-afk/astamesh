@@ -290,6 +290,23 @@ export interface GeminiCliRunOptions {
 }
 
 const CREDENTIAL_FILE = 'oauth_creds.json';
+
+/** Cari biner gemini: env ASTAMESH_GEMINI_BIN, PATH, lalu lokasi umum
+ *  (~/.local/bin hasil `npm i -g --prefix ~/.local`, /usr/local/bin). */
+export function resolveGeminiCommand(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = env.ASTAMESH_GEMINI_BIN?.trim();
+  if (fromEnv) return fromEnv;
+  const exe = process.platform === 'win32' ? 'gemini.cmd' : 'gemini';
+  const dirs = (env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
+  const home = env.HOME ?? env.USERPROFILE ?? '';
+  if (home) dirs.push(join(home, '.local', 'bin'));
+  dirs.push('/usr/local/bin', '/usr/bin');
+  for (const dir of dirs) {
+    const candidate = join(dir, exe);
+    if (existsSync(candidate)) return candidate;
+  }
+  return 'gemini';
+}
 const STRIPPED_ENV = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI'];
 
 export class GeminiCliService {
@@ -299,7 +316,7 @@ export class GeminiCliService {
   private readonly spawnFn: typeof spawn;
 
   constructor(private opts: GeminiCliOptions) {
-    this.command = opts.command?.trim() || 'gemini';
+    this.command = opts.command?.trim() || resolveGeminiCommand(opts.env ?? process.env);
     this.env = opts.env ?? process.env;
     this.spawnFn = opts.spawnFn ?? spawn;
   }
@@ -319,8 +336,8 @@ export class GeminiCliService {
 
   loginCommand(homeDir: string = this.opts.homeDir): string {
     return process.platform === 'win32'
-      ? `$env:HOME="${homeDir}"; gemini`
-      : `HOME="${homeDir}" gemini`;
+      ? `$env:HOME="${homeDir}"; ${this.command}`
+      : `HOME="${homeDir}" ${this.command}`;
   }
 
   private childEnv(homeDir: string): NodeJS.ProcessEnv {
