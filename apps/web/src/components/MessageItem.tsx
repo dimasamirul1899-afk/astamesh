@@ -48,7 +48,7 @@ function TraceRow({ trace, color }: { trace: ToolTrace; color: string }) {
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left"
+        className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left max-md:min-h-11"
       >
         <span className="flex min-w-0 items-center gap-2">
           {trace.status === 'running'
@@ -155,7 +155,7 @@ export const MessageItem = memo(function MessageItem({
           <button
             type="button"
             onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} ulangi jawaban terakhir`)}
-            className="cursor-pointer rounded-xs border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface hover:bg-surface-container"
+            className="cursor-pointer rounded-xs border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface hover:bg-surface-container max-md:min-h-10 max-md:px-3"
           >
             Coba Lagi
           </button>
@@ -257,19 +257,19 @@ export const MessageItem = memo(function MessageItem({
 
           {!message.streaming && message.text && (
             <div className="mt-1 flex flex-wrap items-center gap-1 pt-1 opacity-0 transition-opacity duration-[var(--motion-state)] focus-within:opacity-100 hover:opacity-100 max-md:opacity-100">
-              <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+              <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
               </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <RotateCcw size={14} aria-hidden /> Coba Ulang
               </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <Shuffle size={14} aria-hidden /> Buat Variasi
               </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <Play size={14} aria-hidden /> Lanjutkan
               </button>
-              <button type="button" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+              <button type="button" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <ArrowRightLeft size={14} aria-hidden /> Handoff
               </button>
             </div>

@@ -96,7 +96,7 @@ function TaskDetail({ task }: { task: Task }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true" aria-label={`Detail tugas ${task.title}`}>
-      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto glass-panel rounded-t-xl sm:rounded-xl">
+      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto glass-panel rounded-t-xl pb-[env(safe-area-inset-bottom)] sm:rounded-xl">
         <div className="sticky top-0 flex items-start gap-3 glass-panel px-5 py-4">
           <div className="min-w-0 flex-1">
             <p className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</p>
@@ -221,7 +221,8 @@ export function TaskBoard() {
           <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
         </div>
 
-        <div className="task-grid mt-5">
+        <p className="mt-4 font-label text-label-sm text-on-surface-variant md:hidden">Geser untuk melihat kolom status lain →</p>
+        <div className="task-grid mt-3 md:mt-5">
           {COLUMNS.map((col) => {
             const items = s.tasks.filter((t) => t.status === col.status);
             return (

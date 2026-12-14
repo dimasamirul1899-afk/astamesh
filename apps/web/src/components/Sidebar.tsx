@@ -248,7 +248,7 @@ function WorkspaceSwitcher() {
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-2 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-2 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-11"
       >
         <span className="flex min-w-0 items-center gap-2">
           <Logo size={28} />
@@ -307,17 +307,17 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
   const workingInRoom = (memberIds: string[]) =>
     s.agents.filter((a) => memberIds.includes(a.id) && (a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking')).length;
 
-  const navItem = (key: string, view: View, label: string, Icon: typeof MessageSquare, badge?: ReactNode, markActive = true) => {
+  const navItem = (key: string, view: View, label: string, Icon: typeof MessageSquare, badge?: ReactNode, markActive = true, mobileHidden = false) => {
     const active = markActive && s.view === view;
     return (
-      <li key={key}>
+      <li key={key} className={mobileHidden ? 'max-md:hidden' : undefined}>
         <button
           type="button"
           aria-current={active ? 'page' : undefined}
           title={rail ? label : undefined}
           onClick={() => { s.setView(view); onClose(); }}
           className={cx(
-            'flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-2 transition-colors duration-[var(--motion-state)]',
+            'flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-2 transition-colors duration-[var(--motion-state)] max-md:min-h-11',
             rail && 'lg:justify-center lg:px-0',
             active
               ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
@@ -340,7 +340,9 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
       <nav
         aria-label="Navigasi workspace"
         className={cx(
-          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-[transform,width] duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
+          // pb mobile: ruang untuk bottom nav + safe-area agar footer
+          // pengguna tidak tertutup navigasi bawah.
+          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-[transform,width] duration-[var(--motion-enter)] ease-[var(--ease-enter)] max-md:pb-[calc(4rem+env(safe-area-inset-bottom))]',
           'lg:static lg:translate-x-0',
           rail && 'lg:w-16',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
@@ -375,7 +377,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
             title={rail ? 'Cari cepat (Ctrl+K)' : undefined}
             onClick={() => document.dispatchEvent(new CustomEvent('astamesh:palette'))}
             className={cx(
-              'flex w-full cursor-pointer items-center justify-between gap-2 glass-input rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+              'flex w-full cursor-pointer items-center justify-between gap-2 glass-input rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-11',
               rail && 'lg:justify-center lg:px-0',
             )}
           >
@@ -383,13 +385,15 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
               <Search size={16} className="shrink-0" aria-hidden />
               <span className={cx('font-body text-body-sm', hideRail)}>Cari cepat...</span>
             </span>
-            <kbd className={cx('rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant', hideRail)}>Ctrl+K</kbd>
+            <kbd className={cx('rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant max-md:hidden [@media(pointer:coarse)]:hidden', hideRail)}>Ctrl+K</kbd>
           </button>
 
           <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
-            {navItem('ruang', 'chat', 'Ruang', MessageSquare)}
-            {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined)}
-            {navItem('memori', 'memory', 'Memori', Brain)}
+            {/* Ruang/Tugas/Memori sudah ada di bottom nav mobile — drawer
+                mobile fokus ke Agent/Perangkat/Persetujuan/Pengaturan. */}
+            {navItem('ruang', 'chat', 'Ruang', MessageSquare, undefined, true, true)}
+            {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined, true, true)}
+            {navItem('memori', 'memory', 'Memori', Brain, undefined, true, true)}
             {navItem('agent', 'agents', 'Agent', Bot)}
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
             {navItem('persetujuan', 'chat', 'Persetujuan', ShieldCheck, pendingApprovals > 0 ? <NumericBadge value={pendingApprovals} label={`${pendingApprovals} persetujuan menunggu`} /> : undefined, false)}
@@ -397,7 +401,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
           </ul>
         </div>
 
-        <div className="scroll-area flex-1 overflow-y-auto px-3 pb-3">
+        <div className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
           <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
             <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
               <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>Ruang Aktif</span>
@@ -416,7 +420,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
                         title={rail ? room.name : undefined}
                         onClick={() => { s.setActiveRoomId(room.id); onClose(); }}
                         className={cx(
-                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)]',
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)] max-md:min-h-11',
                           rail && 'lg:justify-center lg:px-0',
                           active
                             ? 'glass-soft text-on-surface shadow-sm'
@@ -459,7 +463,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
                       type="button"
                       title={rail ? `${a.displayName} (${a.handle})` : undefined}
                       onClick={() => { s.setView('agents'); onClose(); }}
-                      className={cx('flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container', rail && 'lg:justify-center lg:px-0')}
+                      className={cx('flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container max-md:min-h-11', rail && 'lg:justify-center lg:px-0')}
                       aria-label={`Agent ${a.displayName}, ${a.status === 'busy' ? 'bekerja' : a.status}`}
                     >
                       <span className="flex min-w-0 items-center gap-2">

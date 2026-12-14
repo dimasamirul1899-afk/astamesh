@@ -35,51 +35,65 @@ function platformName(platform: DownloadFileInfo['platform']): string {
 
 const primaryOrder: DownloadFileInfo['platform'][] = ['windows', 'linux-appimage', 'android'];
 
+/** Platform yang paling relevan untuk perangkat ini (dari userAgent). */
+function detectPlatform(): DownloadFileInfo['platform'] | null {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return 'android';
+  if (/Windows/i.test(ua)) return 'windows';
+  if (/Linux|X11/i.test(ua)) return 'linux-appimage';
+  return null;
+}
+
+function DownloadRow({ baseUrl, f, hideRail, rail }: { baseUrl: string; f: DownloadFileInfo; hideRail: string; rail: boolean }) {
+  const Icon = platformIcon(f.platform);
+  return (
+    <a
+      href={hrefFor(baseUrl, f)}
+      download={f.file}
+      title={`${platformName(f.platform)} · ${fmtBytes(f.size)}`}
+      aria-label={`Unduh AstaMesh untuk ${platformName(f.platform)} (${fmtBytes(f.size)})`}
+      className={cx(
+        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 font-body text-body-sm text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-11',
+        rail && 'lg:justify-center lg:px-0',
+      )}
+    >
+      <span className="flex items-center gap-2">
+        <Icon size={16} className="shrink-0" aria-hidden />
+        <span className={hideRail}>{platformName(f.platform)}</span>
+      </span>
+      <span className={cx('font-mono text-mono-sm tnum', hideRail)}>{fmtBytes(f.size)}</span>
+    </a>
+  );
+}
+
 /**
  * Bagian "Unduh Aplikasi" di sidebar, di atas footer pengguna.
- * Mode rail: tombol jadi ikon saja dengan title. Kosong → tidak dirender.
+ * Desktop: daftar penuh (mode rail jadi ikon saja). Mobile (<md): satu
+ * tombol platform perangkat ini + tautan "platform lain" yang membuka
+ * daftar lengkap. Kosong → tidak dirender.
  */
 export function SidebarDownloads({ baseUrl, rail }: { baseUrl: string; rail: boolean }) {
   const info = useDownloads(baseUrl);
+  const [expanded, setExpanded] = useState(false);
   if (info.files.length === 0) return null;
   const hideRail = rail ? 'lg:hidden' : '';
   const primary = primaryOrder
     .map((p) => info.files.find((f) => f.platform === p))
     .filter((f): f is DownloadFileInfo => !!f);
   const deb = info.files.find((f) => f.platform === 'linux-deb');
+  const detected = detectPlatform();
+  const preferred =
+    primary.find((f) => f.platform === detected) ??
+    (detected === 'linux-appimage' ? deb : undefined) ??
+    primary[0];
+  const PreferredIcon = preferred ? platformIcon(preferred.platform) : Download;
 
-  return (
-    <div className="border-t border-outline-variant px-3 pt-2 pb-1">
-      <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
-        <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>
-          Unduh Aplikasi{info.version ? ` · v${info.version}` : ''}
-        </span>
-        {rail && <Download size={15} className="hidden text-on-surface-variant lg:block" aria-hidden />}
-      </div>
+  const fullList = (
+    <>
       <ul className="space-y-0.5">
-        {primary.map((f) => {
-          const Icon = platformIcon(f.platform);
-          return (
-            <li key={f.platform}>
-              <a
-                href={hrefFor(baseUrl, f)}
-                download={f.file}
-                title={`${platformName(f.platform)} · ${fmtBytes(f.size)}`}
-                aria-label={`Unduh AstaMesh untuk ${platformName(f.platform)} (${fmtBytes(f.size)})`}
-                className={cx(
-                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 font-body text-body-sm text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                  rail && 'lg:justify-center lg:px-0',
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <Icon size={16} className="shrink-0" aria-hidden />
-                  <span className={hideRail}>{platformName(f.platform)}</span>
-                </span>
-                <span className={cx('font-mono text-mono-sm tnum', hideRail)}>{fmtBytes(f.size)}</span>
-              </a>
-            </li>
-          );
-        })}
+        {primary.map((f) => (
+          <li key={f.platform}><DownloadRow baseUrl={baseUrl} f={f} hideRail={hideRail} rail={rail} /></li>
+        ))}
       </ul>
       {deb && (
         <p className={cx('px-2 pt-0.5 pb-1 font-label text-label-sm text-on-surface-variant', hideRail)}>
@@ -93,6 +107,47 @@ export function SidebarDownloads({ baseUrl, rail }: { baseUrl: string; rail: boo
           </a>
         </p>
       )}
+    </>
+  );
+
+  return (
+    <div className="border-t border-outline-variant px-3 pt-2 pb-1">
+      <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
+        <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>
+          Unduh Aplikasi{info.version ? ` · v${info.version}` : ''}
+        </span>
+        {rail && <Download size={15} className="hidden text-on-surface-variant lg:block" aria-hidden />}
+      </div>
+
+      {/* Mobile: ringkas — tombol platform perangkat ini saja. */}
+      <div className="md:hidden">
+        {preferred && (
+          <a
+            href={hrefFor(baseUrl, preferred)}
+            download={preferred.file}
+            aria-label={`Unduh AstaMesh untuk ${platformName(preferred.platform)} (${fmtBytes(preferred.size)})`}
+            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md bg-primary-container px-3 font-label text-label-lg text-on-primary-container transition-colors duration-[var(--motion-state)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <span className="flex items-center gap-2">
+              <PreferredIcon size={16} className="shrink-0" aria-hidden />
+              {platformName(preferred.platform)}
+            </span>
+            <span className="font-mono text-mono-sm tnum">{fmtBytes(preferred.size)}</span>
+          </a>
+        )}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-h-10 w-full cursor-pointer items-center px-2 font-label text-label-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          {expanded ? 'Sembunyikan platform lain' : 'Platform lain'}
+        </button>
+        {expanded && fullList}
+      </div>
+
+      {/* Desktop/tablet: daftar penuh seperti semula. */}
+      <div className="hidden md:block">{fullList}</div>
     </div>
   );
 }

@@ -114,7 +114,7 @@ function Shell() {
   return (
     <div className="flex h-dvh overflow-hidden text-on-background">
       <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebarCollapsed} />
-      <div className="flex min-w-0 flex-1 flex-col pb-14 md:pb-0">
+      <div className="flex min-w-0 flex-1 flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebarCollapsed} />
         <VerifyBanner />
         {!s.online && (

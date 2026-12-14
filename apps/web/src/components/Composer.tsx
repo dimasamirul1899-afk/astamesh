@@ -113,7 +113,7 @@ export function Composer() {
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden font-mono text-mono-sm text-on-surface-variant sm:inline">Ctrl+Enter</span>
+              <span className="hidden font-mono text-mono-sm text-on-surface-variant md:inline [@media(pointer:coarse)]:hidden">Ctrl+Enter</span>
               {streaming ? (
                 <Button variant="danger" size="sm" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
                   <Square size={13} fill="currentColor" aria-hidden /> Hentikan
