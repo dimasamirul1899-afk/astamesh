@@ -13,7 +13,7 @@ import type {
   ToolSpec,
 } from '@astamesh/core';
 import type { Db } from './db.js';
-import { writeContextItem, searchMemory } from './memory.js';
+import { writeContextItem, searchMemory, isPrivateRoom, memoryScopesFor } from './memory.js';
 import { requestApproval } from './approvals.js';
 import { createTask, DomainError } from './tasks.js';
 import { getAgentByHandle, getAgentInWorkspace, getMember, insertMessage } from './store.js';
@@ -30,7 +30,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'memory.write',
-    description: 'Tulis catatan memori. Scope default room ini; scope /global butuh approval owner.',
+    description: 'Tulis catatan memori. Scope default room ini; scope /global butuh approval owner. Di ruang pribadi tulisan selalu tersimpan di scope ruang itu.',
     parameters: {
       type: 'object',
       properties: {
@@ -186,7 +186,8 @@ export class ToolGateway {
   private memorySearch(agent: Agent, room: Room, args: Record<string, unknown>) {
     const q = String(args.q ?? '');
     const requested = typeof args.scope === 'string' ? args.scope : null;
-    const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
+    // Private rooms are sealed to their own room scope.
+    const allowed = memoryScopesFor(this.db, agent.id, room.id);
     const scopes = requested ? (allowed.includes(requested) ? [requested] : []) : allowed;
     if (scopes.length === 0) throw new DomainError('scope di luar izin agent');
     return searchMemory(this.db, { workspaceId: room.workspaceId, q, scopes, limit: 5 }).map((s) => ({
@@ -201,8 +202,16 @@ export class ToolGateway {
   private memoryWrite(agent: Agent, room: Room, args: Record<string, unknown>): ToolCallResult {
     const text = String(args.text ?? '');
     if (!text) return { ok: false, error: 'text kosong' };
-    const scope = typeof args.scope === 'string' ? args.scope : `/room/${room.id}`;
-    const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
+    // Writes from a private room are forced into that room's scope so
+    // private content can never leak into shared-room context through
+    // the agent or global scopes.
+    const privateRoom = isPrivateRoom(this.db, room.id);
+    const scope = privateRoom
+      ? `/room/${room.id}`
+      : typeof args.scope === 'string'
+        ? args.scope
+        : `/room/${room.id}`;
+    const allowed = memoryScopesFor(this.db, agent.id, room.id);
     if (!allowed.includes(scope)) return { ok: false, error: 'scope di luar izin agent' };
     const input = {
       workspaceId: room.workspaceId,

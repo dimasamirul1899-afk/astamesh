@@ -143,6 +143,80 @@ export function searchMemory(
   return top;
 }
 
+// ---------- private-room isolation ----------
+//
+// A private room is a room whose non-human membership is exactly one
+// agent (the "Ruang @handle" 1:1 rooms). Memory written inside a
+// private room must never surface in another room's agent context, and
+// shared-room context (agent/global scopes) must not enter a private
+// room. Approved Knowledge is workspace-wide by design and is the one
+// exception: it appears in both.
+
+/** True when the room's only non-human member is a single agent. */
+export function isPrivateRoom(db: Db, roomId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM room_members m
+       JOIN agents a ON a.id = m.agent_id
+       WHERE m.room_id = ? AND a.kind <> 'human'`,
+    )
+    .get(roomId) as { n: number } | undefined;
+  return Number(row?.n ?? 0) === 1;
+}
+
+/**
+ * Memory scopes an agent may read while running in a room. Private
+ * rooms are sealed to their own room scope; shared rooms also see the
+ * agent's own notes and workspace-global notes.
+ */
+export function memoryScopesFor(db: Db, agentId: string, roomId: string): string[] {
+  if (isPrivateRoom(db, roomId)) return [`/room/${roomId}`];
+  return [`/room/${roomId}`, `/agent/${agentId}`, '/global'];
+}
+
+/** Approved Knowledge rendered as context items (workspace-wide). */
+export function knowledgeContextItems(db: Db, workspaceId: string, limit = 5): ContextItem[] {
+  return listKnowledge(db, workspaceId, 'approved')
+    .slice(0, limit)
+    .map((k) => ({
+      id: k.id,
+      workspaceId: k.workspaceId,
+      scope: '/knowledge',
+      kind: 'fact' as const,
+      subject: null,
+      predicate: null,
+      object: null,
+      text: `${k.title}: ${k.body}`.slice(0, 600),
+      evidenceRank: 'human' as const,
+      importance: 8,
+      keywords: [],
+      sourceMessageId: null,
+      supersedesId: null,
+      supersededById: null,
+      feedback: null,
+      createdAt: k.createdAt,
+      lastAccessedAt: null,
+    }));
+}
+
+/**
+ * The memory an agent sees for one run: scope-isolated context items
+ * plus approved Knowledge (which is shared with every room, private
+ * ones included).
+ */
+export function buildBrainMemory(
+  db: Db,
+  opts: { workspaceId: string; agentId: string; roomId: string; q?: string; limit?: number },
+): ContextItem[] {
+  const items = searchMemory(db, {
+    workspaceId: opts.workspaceId,
+    q: opts.q ?? '',
+    scopes: memoryScopesFor(db, opts.agentId, opts.roomId),
+    limit: opts.limit ?? 5,
+  }).map((s) => s.item);
+  return [...items, ...knowledgeContextItems(db, opts.workspaceId)];
+}
+
 export function listContextItems(db: Db, workspaceId: string, scope?: string, limit = 50): ContextItem[] {
   const rows = scope
     ? (db

@@ -21,7 +21,7 @@ import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
-import { searchMemory, writeContextItem } from './memory.js';
+import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
 import {
   hasStandingApproval,
   markExecuted,
@@ -374,12 +374,15 @@ export class Hub implements ToolHost {
     }
 
     const history = roomHistory(this.db, room.id, 30);
-    const memory = searchMemory(this.db, {
+    // Scope-isolated memory: private rooms see only their own room
+    // scope; approved Knowledge is shared with every room.
+    const memory = buildBrainMemory(this.db, {
       workspaceId: room.workspaceId,
+      agentId: agent.id,
+      roomId: room.id,
       q: messageText(trigger),
-      scopes: [`/room/${room.id}`, `/agent/${agent.id}`, '/global'],
       limit: 5,
-    }).map((s) => s.item);
+    });
 
     const estIn = estimateTokens(history.map((m) => messageText(m)).join('\n'));
     const reserveId = reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024);
@@ -594,9 +597,15 @@ export class Hub implements ToolHost {
     const { type, params } = approval.action;
     this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
     if (type === 'memory.write') {
+      // Defense in depth: an approved write originating in a private
+      // room stays in that room's scope, never global.
+      const scope =
+        approval.roomId && isPrivateRoom(this.db, approval.roomId)
+          ? `/room/${approval.roomId}`
+          : String(params.scope ?? '/global');
       const item = writeContextItem(this.db, {
         workspaceId: approval.workspaceId,
-        scope: String(params.scope ?? '/global'),
+        scope,
         kind: (params.kind as never) ?? 'observation',
         text: String(params.text ?? ''),
         importance: typeof params.importance === 'number' ? params.importance : 5,
