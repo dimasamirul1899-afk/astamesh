@@ -5,6 +5,7 @@ import type {
   AgentStatus,
   Approval,
   ContextItem,
+  DeviceExecInfo,
   Message,
   RoutingCandidate,
   Task,
@@ -40,6 +41,16 @@ export type StreamEvent =
       chosen: string[];
     }
   | { type: 'presence'; agents: { agentId: string; status: AgentStatus }[] }
+  // --- perangkat & remote (hanya ke sesi pemilik perangkat) ---
+  | { type: 'device.presence'; deviceId: string; online: boolean; lastSeenAt: string | null }
+  | { type: 'device.exec.updated'; exec: DeviceExecInfo }
+  | {
+      type: 'device.exec.output';
+      deviceId: string;
+      requestId: string;
+      stream: 'stdout' | 'stderr';
+      data: string;
+    }
   | { type: 'room.typing'; roomId: string; agentId: string; typing: boolean }
   | { type: 'error'; roomId: string | null; message: string }
   // --- brain-facing events (brain → hub) ---

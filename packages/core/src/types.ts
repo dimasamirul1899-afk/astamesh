@@ -417,6 +417,58 @@ export interface GeminiCliAccountInfo {
   status: GeminiCliStatusInfo;
 }
 
+// ---------- Perangkat & Remote (device relay) ----------
+
+export const DEVICE_PLATFORMS = ['windows', 'linux', 'macos', 'android', 'other'] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+/**
+ * A paired device owned by a user. The device agent dials OUT to the
+ * engine (relay), so no inbound port is needed on the device — the
+ * owner can run commands on it from any signed-in client while the
+ * device is online. Tokens are hash-only at rest.
+ */
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  capabilities: string[];
+  /** When true, ordinary commands run immediately; destructive ones still need approval. */
+  autoApprove: boolean;
+  online: boolean;
+  lastSeenAt: string | null;
+  createdAt: string;
+}
+
+export const DEVICE_EXEC_STATUSES = [
+  'pending_approval',
+  'running',
+  'done',
+  'rejected',
+  'cancelled',
+  'timeout',
+  'error',
+] as const;
+export type DeviceExecStatus = (typeof DEVICE_EXEC_STATUSES)[number];
+
+/** One remote command execution (audit row + live output). */
+export interface DeviceExecInfo {
+  id: string;
+  deviceId: string;
+  command: string;
+  cwd: string | null;
+  status: DeviceExecStatus;
+  /** Why approval is required (destructive pattern / autoApprove off); null when not required. */
+  approvalReason: string | null;
+  exitCode: number | null;
+  error: string | null;
+  output: string;
+  outputBytes: number;
+  truncated: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
 /** Auth payload returned by register/login/me. */
 export interface AuthSessionInfo {
   user: User;

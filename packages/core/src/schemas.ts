@@ -4,6 +4,7 @@ import {
   AGENT_KINDS,
   BRAIN_TYPES,
   CONTEXT_KINDS,
+  DEVICE_PLATFORMS,
   EVIDENCE_KINDS,
   EVIDENCE_RANKS,
   GROUP_MODES,
@@ -262,4 +263,24 @@ export const createGeminiCliAccountSchema = z.object({
 
 export const importMuseCookiesSchema = z.object({
   cookies: z.string().trim().min(1, 'cookie wajib diisi').max(200_000),
+});
+
+// ---------- Perangkat & Remote ----------
+
+/** Pairing claim from the device agent (no session; the code is the proof). */
+export const pairDeviceSchema = z.object({
+  code: z.string().trim().min(4).max(32),
+  name: z.string().trim().min(1, 'nama perangkat wajib diisi').max(80),
+  platform: z.enum(DEVICE_PLATFORMS).default('other'),
+});
+
+export const updateDeviceSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  autoApprove: z.boolean().optional(),
+});
+
+export const deviceExecSchema = z.object({
+  command: z.string().trim().min(1, 'perintah wajib diisi').max(4000),
+  cwd: z.string().trim().max(500).optional(),
+  timeoutMs: z.number().int().min(1000).max(600_000).optional(),
 });

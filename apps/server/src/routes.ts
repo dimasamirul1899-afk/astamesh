@@ -9,6 +9,9 @@ import {
   createAgentSchema,
   createGeminiCliAccountSchema,
   createMuseAccountSchema,
+  deviceExecSchema,
+  pairDeviceSchema,
+  updateDeviceSchema,
   importMuseCookiesSchema,
   createHandoffSchema,
   createRoomSchema,
@@ -123,6 +126,7 @@ import {
 } from './users.js';
 import { createBrain } from './brains/index.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
+import { rowToDevice, type DeviceHub } from './devices.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import type { Vault } from './vault.js';
@@ -139,6 +143,7 @@ export interface RouteDeps {
   muse: MuseSessionManager;
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
+  devices: DeviceHub;
 }
 
 declare module 'fastify' {
@@ -156,7 +161,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -772,6 +777,103 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const deleted = geminiAccounts.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
     if (!deleted) return fail(reply, 404, 'akun Gemini CLI tidak ditemukan');
     return { ok: true };
+  });
+
+  // ---- Perangkat & Remote (per-user: perangkat milik user pemanggil) ----
+  // Device agent menghubung keluar lewat WS /ws/device (relay); endpoint
+  // di sini hanya untuk sesi user pemilik. Token perangkat tidak pernah
+  // dikembalikan selain sekali saat pairing berhasil.
+  app.post('/api/devices/pairing', { preHandler: sessionOnly }, async (req) => {
+    const { code, expiresAt } = devices.store.createPairing(req.auth!.userId);
+    return { code, expiresAt };
+  });
+
+  app.post('/api/devices/pair', async (req, reply) => {
+    if (requestLimited(`device-pair:${req.ip}`, 20, 15 * 60 * 1000)) {
+      return fail(reply, 429, 'terlalu banyak percobaan pairing, coba lagi nanti');
+    }
+    const parsed = pairDeviceSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const claimed = devices.store.claimPairing(parsed.data.code, parsed.data.name, parsed.data.platform);
+    if (!claimed) return fail(reply, 400, 'kode pairing tidak valid atau sudah kedaluwarsa');
+    return reply.code(201).send({ device: claimed.device, token: claimed.token });
+  });
+
+  app.get('/api/devices', { preHandler: sessionOnly }, async (req) => ({
+    devices: devices.store
+      .listDevices(req.auth!.userId)
+      .map((d) => rowToDevice(d, devices.isOnline(d.id))),
+  }));
+
+  app.patch('/api/devices/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = updateDeviceSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const updated = devices.store.updateDevice(req.auth!.userId, (req.params as { id: string }).id, parsed.data);
+    if (!updated) return fail(reply, 404, 'perangkat tidak ditemukan');
+    return { device: rowToDevice(updated, devices.isOnline(updated.id)) };
+  });
+
+  app.delete('/api/devices/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!devices.store.revokeDevice(req.auth!.userId, id)) {
+      return fail(reply, 404, 'perangkat tidak ditemukan');
+    }
+    devices.disconnectDevice(id);
+    return { ok: true };
+  });
+
+  app.post('/api/devices/:id/exec', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = deviceExecSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const device = devices.store.getOwnedDevice(req.auth!.userId, (req.params as { id: string }).id);
+    if (!device) return fail(reply, 404, 'perangkat tidak ditemukan');
+    const result = devices.requestExec({
+      userId: req.auth!.userId,
+      device,
+      command: parsed.data.command,
+      cwd: parsed.data.cwd,
+      timeoutMs: parsed.data.timeoutMs,
+    });
+    if ('error' in result) return fail(reply, 409, result.error);
+    return reply.code(201).send({ exec: result.exec });
+  });
+
+  app.get('/api/devices/:id/exec', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!devices.store.getOwnedDevice(req.auth!.userId, id)) {
+      return fail(reply, 404, 'perangkat tidak ditemukan');
+    }
+    return { execs: devices.store.listExecs(req.auth!.userId, id) };
+  });
+
+  app.get('/api/devices/:id/exec/:requestId', { preHandler: sessionOnly }, async (req, reply) => {
+    const { id, requestId } = req.params as { id: string; requestId: string };
+    const exec = devices.store.getExec(req.auth!.userId, id, requestId);
+    if (!exec) return fail(reply, 404, 'exec tidak ditemukan');
+    return { exec };
+  });
+
+  app.post('/api/devices/:id/exec/:requestId/approve', { preHandler: sessionOnly }, async (req, reply) => {
+    const { id, requestId } = req.params as { id: string; requestId: string };
+    const result = devices.approveExec(req.auth!.userId, id, requestId);
+    if ('error' in result) {
+      return fail(reply, result.error === 'exec tidak ditemukan' ? 404 : 409, result.error);
+    }
+    return { exec: result.exec };
+  });
+
+  app.post('/api/devices/:id/exec/:requestId/reject', { preHandler: sessionOnly }, async (req, reply) => {
+    const { id, requestId } = req.params as { id: string; requestId: string };
+    const exec = devices.rejectExec(req.auth!.userId, id, requestId);
+    if (!exec) return fail(reply, 404, 'exec tidak ditemukan atau tidak menunggu persetujuan');
+    return { exec };
+  });
+
+  app.post('/api/devices/:id/exec/:requestId/cancel', { preHandler: sessionOnly }, async (req, reply) => {
+    const { id, requestId } = req.params as { id: string; requestId: string };
+    const exec = devices.cancelExec(req.auth!.userId, id, requestId);
+    if (!exec) return fail(reply, 404, 'exec tidak ditemukan atau sudah selesai');
+    return { exec };
   });
 
   // ---- rooms ----

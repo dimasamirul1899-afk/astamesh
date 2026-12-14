@@ -11,6 +11,7 @@ import { registerRoutes } from './routes.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
 import { ensureUserAgent } from './store.js';
+import { DeviceHub } from './devices.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -77,6 +78,7 @@ export interface BuiltApp {
   muse: MuseSessionManager;
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
+  devices: DeviceHub;
   close: () => Promise<void>;
 }
 
@@ -142,11 +144,12 @@ export function buildApp(opts: AppOptions): BuiltApp {
     legacyOwnerId: bootstrapOwnerId(db),
   });
   const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts);
+  const devices = new DeviceHub(db, (userId, ev) => ws?.sendToUser(userId, ev));
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
   const googleAuth: GoogleAuthService = createGoogleAuth(opts.googleAuth);
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts });
-  ws = new WsHub(app.server, db, hub);
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices });
+  ws = new WsHub(app.server, db, hub, devices);
 
   return {
     app,
@@ -157,7 +160,9 @@ export function buildApp(opts: AppOptions): BuiltApp {
     muse,
     geminiCli,
     geminiAccounts,
+    devices,
     close: async () => {
+      devices.close();
       ws?.close();
       await muse.closeAll();
       await app.close();

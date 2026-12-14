@@ -382,6 +382,51 @@ CREATE TABLE IF NOT EXISTS gemini_cli_accounts (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_gemini_cli_accounts_user ON gemini_cli_accounts(user_id);
+
+-- Perangkat & Remote: perangkat milik user yang terhubung keluar ke
+-- engine (relay WS). Token hash-only; pairing code sekali pakai.
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'other',
+  token_hash TEXT NOT NULL UNIQUE,
+  capabilities_json TEXT NOT NULL DEFAULT '[]',
+  auto_approve INTEGER NOT NULL DEFAULT 1,
+  last_seen_at TEXT,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
+
+CREATE TABLE IF NOT EXISTS device_pairings (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  code_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_pairings_user ON device_pairings(user_id, created_at);
+
+-- Audit setiap perintah remote: siapa, perangkat mana, hasil apa.
+CREATE TABLE IF NOT EXISTS device_exec_log (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES devices(id),
+  user_id TEXT NOT NULL,
+  command TEXT NOT NULL,
+  cwd TEXT,
+  status TEXT NOT NULL DEFAULT 'running',
+  approval_reason TEXT,
+  exit_code INTEGER,
+  error TEXT,
+  output_text TEXT NOT NULL DEFAULT '',
+  output_bytes INTEGER NOT NULL DEFAULT 0,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_exec_device ON device_exec_log(device_id, started_at);
 `;
 
 const WORKSPACE_TABLES = [

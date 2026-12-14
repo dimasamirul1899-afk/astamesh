@@ -6,6 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { ClientEvent } from '@astamesh/core';
 import { authenticate, type AuthContext } from './auth.js';
 import type { Db } from './db.js';
+import type { DeviceHub } from './devices.js';
 import type { Hub } from './hub.js';
 import { getAgent, getMember, getRoom, listAgents } from './store.js';
 
@@ -25,10 +26,29 @@ export class WsHub {
     server: Server,
     private db: Db,
     private hub: Hub,
+    private devices?: DeviceHub,
   ) {
     this.wss = new WebSocketServer({ noServer: true });
     server.on('upgrade', (req: IncomingMessage, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === '/ws/device') {
+        // Kanal perangkat: auth device token (header Authorization atau ?token=).
+        const header = req.headers.authorization;
+        const token =
+          (header?.startsWith('Bearer ') ? header.slice(7) : undefined) ??
+          url.searchParams.get('token') ??
+          undefined;
+        const device = this.devices?.store.authenticateDevice(token);
+        if (!this.devices || !device) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        this.wss.handleUpgrade(req, socket, head, (ws) => {
+          this.devices!.onDeviceConnect(ws, device);
+        });
+        return;
+      }
       if (url.pathname !== '/ws') {
         socket.destroy();
         return;
@@ -136,6 +156,13 @@ export class WsHub {
     if (ev.type === 'approval.requested' || ev.type === 'approval.decided') return ev.approval.workspaceId;
     if ('roomId' in ev && ev.roomId) return this.roomWorkspace(ev.roomId);
     return null;
+  }
+
+  /** Kirim event hanya ke sesi milik satu user (event perangkat & remote). */
+  sendToUser(userId: string, ev: ClientEvent): void {
+    for (const client of this.clients) {
+      if (client.auth.userId === userId) this.send(client.ws, ev);
+    }
   }
 
   broadcast(ev: ClientEvent): void {
