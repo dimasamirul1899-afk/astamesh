@@ -8,7 +8,7 @@
 // creation, no account selling, no referral abuse. Cookies live in the
 // Chromium profile plus an encrypted vault backup; they never appear in
 // API responses, UI, or logs.
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
@@ -879,7 +879,29 @@ export class MuseSessionManager {
       }
       throw noSession();
     }
-    return this.importParsedCookies(id, filtered);
+    // Adopt by copying the whole manual-browser profile into the brain
+    // profile. Cookie-only transfer loses muse.ai's native-auth session
+    // state (session cookies are dropped when a browser restarts), while a
+    // profile copy preserves cookies, local storage and session storage
+    // exactly as the logged-in browser left them.
+    const live = this.live.get(id);
+    if (live) {
+      this.live.delete(id);
+      await live.context.close().catch(() => {});
+      await live.route?.close().catch(() => {});
+    }
+    this.setStatus(id, 'connecting');
+    const skip = new Set(['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile']);
+    for (const entry of readdirSync(row.profile_dir)) {
+      if (entry === 'manual-browser' || entry === MANUAL_PROFILE_MARKER) continue;
+      rmSync(join(row.profile_dir, entry), { recursive: true, force: true });
+    }
+    cpSync(manualDir, row.profile_dir, {
+      recursive: true,
+      filter: (src) => !skip.has(src.split(/[\\/]/).pop() ?? ''),
+    });
+    this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+    return this.verify(id);
   }
 
   // ---- verification ----
