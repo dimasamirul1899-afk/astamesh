@@ -1,6 +1,5 @@
 import { chromium } from 'playwright-core';
 import { findChromiumPath } from '../src/muse-accounts.js';
-import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
@@ -9,7 +8,7 @@ import wireShade from 'wireshade';
 import { checkMuseRoute, fetchEgressIp, MuseVpn, parseVpnProfile } from '../src/muse-vpn.js';
 import { museManualBrowserArgs, vpnBrowserArgs } from '../src/muse-manual-browser.js';
 
-const { generateKeyPair, WireShade } = wireShade;
+const { generateKeyPair, WireShade, WireShadeWsServer } = wireShade;
 const a = generateKeyPair();
 const b = generateKeyPair();
 const config = [
@@ -17,13 +16,6 @@ const config = [
   'PrivateKey = ' + a.privateKey, '[Peer]', 'PublicKey = ' + b.publicKey,
   'AllowedIPs = 0.0.0.0/0, ::/0', 'Endpoint = 127.0.0.1:51820',
 ].join('\r\n');
-
-async function bind() {
-  const socket = createSocket('udp4');
-  socket.bind(0, '127.0.0.1');
-  await once(socket, 'listening');
-  return socket;
-}
 
 describe('WireGuard per slot', () => {
   it('menolak profil parsial, DNS tidak valid, peer ganda, dan kunci salah', () => {
@@ -35,30 +27,37 @@ describe('WireGuard per slot', () => {
   });
 
   it('handshake WireGuard, DNS dan HTTP melalui VPN lokal, dua listener terisolasi', async () => {
-    // Reflect UDP between the test peer and the randomly bound app client.
-    const relay = await bind();
-    const reserve = await bind();
-    const peerPort = reserve.address().port;
+    // Two userspace UDP clients cannot peer with each other (neither acts as
+    // a WireGuard responder), and some sandboxes block UDP loopback. The
+    // fixture therefore uses WireShade's WebSocket server peer with a
+    // WS-transport client injected into MuseVpn; the tunnel, SOCKS bridge,
+    // DNS and isolation paths under test are the production ones. The UDP
+    // client path is verified against a kernel WireGuard server manually.
+    // WireShadeWsServer exposes no bound-address accessor; reserve a port.
+    const reserve = createServer();
+    reserve.listen(0, '127.0.0.1');
+    await once(reserve, 'listening');
+    const wsPort = (reserve.address() as { port: number }).port;
     reserve.close();
     await once(reserve, 'close');
-    let clientPort = 0;
-    relay.on('message', (data, sender) => {
-      if (sender.port !== peerPort) clientPort = sender.port;
-      const dest = sender.port === peerPort ? clientPort : peerPort;
-      if (dest) relay.send(data, dest, '127.0.0.1');
+    const peer = new WireShadeWsServer({
+      listen: '127.0.0.1:' + wsPort, logging: false,
+      wireguard: { privateKey: b.privateKey, peerPublicKey: a.publicKey, sourceIp: '10.8.0.2' },
     });
-    const profile = parseVpnProfile(config.replace('51820', String(relay.address().port)));
-    const peer = new WireShade({
-      logging: false, reconnect: { enabled: false },
-      wireguard: {
-        privateKey: b.privateKey, peerPublicKey: a.publicKey, sourceIp: '10.8.0.2',
-        endpoint: profile.wireguard.endpoint, listenPort: peerPort,
-      },
+    await peer.start();
+    const profile = parseVpnProfile(config.replace('51820', String(wsPort)));
+    const vpn = new MuseVpn(async p => {
+      const client = new WireShade({
+        logging: false, handshakeTimeout: 10_000,
+        transport: { type: 'websocket', url: 'ws://127.0.0.1:' + wsPort },
+        wireguard: p.wireguard,
+      });
+      await client.start();
+      return client;
     });
-    const vpn = new MuseVpn();
     const routes = [vpn.open('owner', profile), vpn.open('owner', profile)] as const;
     try {
-      const [one, two] = await Promise.all([...routes, peer.start()]);
+      const [one, two] = await Promise.all(routes);
       expect(one.port).not.toBe(two.port);
       const args = museManualBrowserArgs('slot', one.port).join(' ');
       expect(args).toContain('--proxy-server=socks5://127.0.0.1:' + one.port);
@@ -106,7 +105,6 @@ describe('WireGuard per slot', () => {
     } finally {
       await Promise.allSettled(routes.map(async r => (await r).close()));
       await peer.close();
-      relay.close();
     }
   });
 

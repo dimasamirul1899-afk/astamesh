@@ -84,6 +84,10 @@ async function connectVpn(profile: Profile) {
 export class MuseVpn {
   private clients = new Map<string, { signature: string; ready: Promise<WireShadeClient>; refs: number }>();
 
+  // `connect` is injectable for tests (e.g. a WebSocket-transport peer);
+  // production always uses the UDP WireGuard client above.
+  constructor(private connect: (profile: Profile) => Promise<WireShadeClient> = connectVpn) {}
+
   async open(owner: string, profile: Profile): Promise<MuseRoute> {
     const id = createHash('sha256').update(profile.wireguard.privateKey).digest('hex');
     const signature = createHash('sha256').update(JSON.stringify([owner, profile])).digest('hex');
@@ -92,7 +96,7 @@ export class MuseVpn {
       throw new Error('Kunci VPN sedang dipakai profil lain. Gunakan profil dengan kunci berbeda.');
     }
     if (!entry) {
-      entry = { signature, ready: connectVpn(profile), refs: 0 };
+      entry = { signature, ready: this.connect(profile), refs: 0 };
       this.clients.set(id, entry);
     }
     entry.refs++;
