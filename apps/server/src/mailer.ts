@@ -53,7 +53,9 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
     transport = nodemailer.createTransport({
       host: smtpHost,
       port: Number(env.ASTAMESH_SMTP_PORT ?? 587),
-      secure: env.ASTAMESH_SMTP_SECURE === '1',
+      // Port 465 = TLS implisit; tanpa secure:true nodemailer menunggu
+      // greeting polos dan gagal "Greeting never received".
+      secure: env.ASTAMESH_SMTP_SECURE === '1' || Number(env.ASTAMESH_SMTP_PORT ?? 587) === 465,
       auth:
         env.ASTAMESH_SMTP_USER && env.ASTAMESH_SMTP_PASS
           ? { user: env.ASTAMESH_SMTP_USER, pass: env.ASTAMESH_SMTP_PASS }
