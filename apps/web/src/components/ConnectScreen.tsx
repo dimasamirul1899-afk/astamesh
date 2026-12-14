@@ -1,14 +1,51 @@
-import { useState } from 'react';
-import { FlaskConical, LogIn, UserPlus } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, FlaskConical, KeyRound, LogIn, MailCheck, UserPlus, XCircle } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Button, Field, cx, inputCls } from './ui';
-import { loginEngine, loginWithEmail, registerWithEmail } from '../lib/api';
+import {
+  fetchAuthConfig,
+  loginEngine,
+  loginWithEmail,
+  registerWithEmail,
+  requestPasswordReset,
+  resetPasswordWithToken,
+  verifyEmailToken,
+} from '../lib/api';
+import { TurnstileWidget, type TurnstileHandle } from './Turnstile';
 
 type Tab = 'masuk' | 'daftar';
+type Mode = 'auth' | 'forgot' | 'forgot-sent';
 
-export function ConnectScreen() {
+function useTurnstileSiteKey(baseUrl: string): string | null {
+  const [siteKey, setSiteKey] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchAuthConfig(baseUrl)
+      .then((cfg) => { if (alive) setSiteKey(cfg.turnstileSiteKey); })
+      .catch(() => { if (alive) setSiteKey(null); });
+    return () => { alive = false; };
+  }, [baseUrl]);
+  return siteKey;
+}
+
+function AuthHeader() {
+  return (
+    <>
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent text-lg font-bold text-on-accent" aria-hidden>A</span>
+        <h1 className="text-xl font-semibold tracking-[-0.02em]">AstaMesh</h1>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-ink-2">
+        Workspace tempat agent-agent Anda bekerja dalam satu ruang. Masuk dengan email Anda, atau buat akun baru — workspace pribadi Anda langsung siap dipakai.
+      </p>
+    </>
+  );
+}
+
+export function ConnectScreen({ notice }: { notice?: string }) {
   const s = useStore();
   const [tab, setTab] = useState<Tab>('masuk');
+  const [mode, setMode] = useState<Mode>('auth');
   const [baseUrl, setBaseUrl] = useState(s.connection.baseUrl);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -17,13 +54,22 @@ export function ConnectScreen() {
   const [passphrase, setPassphrase] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(
-    s.loadError && s.loadError.errorId !== 'ERR-AUTH' ? `${s.loadError.message} (${s.loadError.errorId})` : null,
+    notice ?? (s.loadError && s.loadError.errorId !== 'ERR-AUTH' ? `${s.loadError.message} (${s.loadError.errorId})` : null),
   );
+  const siteKey = useTurnstileSiteKey(baseUrl);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstileRef = useRef<TurnstileHandle | null>(null);
+  const needsTurnstile = siteKey !== null && !showPassphrase;
 
   const submit = async () => {
     setBusy(true);
     setMsg(null);
     try {
+      if (mode === 'forgot') {
+        await requestPasswordReset(baseUrl, email.trim(), turnstileToken ?? undefined);
+        setMode('forgot-sent');
+        return;
+      }
       if (showPassphrase) {
         const { token } = await loginEngine(baseUrl, passphrase);
         s.setConnection({ mode: 'engine', baseUrl, token });
@@ -31,13 +77,14 @@ export function ConnectScreen() {
       }
       const result =
         tab === 'daftar'
-          ? await registerWithEmail(baseUrl, name.trim(), email.trim(), password)
-          : await loginWithEmail(baseUrl, email.trim(), password);
+          ? await registerWithEmail(baseUrl, name.trim(), email.trim(), password, turnstileToken ?? undefined)
+          : await loginWithEmail(baseUrl, email.trim(), password, turnstileToken ?? undefined);
       s.setMe(result);
       s.setConnection({ mode: 'engine', baseUrl, token: result.token });
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       setMsg(`${e.message ?? 'Engine tidak menjawab.'} (${e.errorId ?? ''})`);
+      turnstileRef.current?.reset();
     } finally {
       setBusy(false);
     }
@@ -58,71 +105,226 @@ export function ConnectScreen() {
     </button>
   );
 
+  const submitDisabled = busy || (needsTurnstile && !turnstileToken);
+
   return (
     <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
       <div className="w-full max-w-md">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent text-lg font-bold text-on-accent" aria-hidden>A</span>
-          <h1 className="text-xl font-semibold tracking-[-0.02em]">AstaMesh</h1>
-        </div>
-        <p className="mt-2 text-sm leading-relaxed text-ink-2">
-          Workspace tempat agent-agent Anda bekerja dalam satu ruang. Masuk dengan email Anda, atau buat akun baru — workspace pribadi Anda langsung siap dipakai.
-        </p>
+        <AuthHeader />
 
-        <form className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          {!showPassphrase && (
-            <div className="flex gap-1 rounded-[var(--radius-button)] bg-sunken p-1" role="tablist" aria-label="Masuk atau daftar">
-              {tabBtn('masuk', 'Masuk')}
-              {tabBtn('daftar', 'Daftar')}
-            </div>
-          )}
+        {mode === 'forgot-sent' ? (
+          <div className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card">
+            <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2">
+              <MailCheck size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden />
+              Bila email terdaftar, tautan reset sudah dikirim. Periksa kotak masuk (dan folder spam), lalu buka tautannya untuk membuat kata sandi baru. Tautan berlaku 1 jam.
+            </p>
+            <Button type="button" variant="primary" className="w-full" onClick={() => { setMode('auth'); setTab('masuk'); setMsg(null); }}>
+              Kembali ke layar masuk
+            </Button>
+          </div>
+        ) : (
+          <form className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            {mode === 'auth' && !showPassphrase && (
+              <div className="flex gap-1 rounded-[var(--radius-button)] bg-sunken p-1" role="tablist" aria-label="Masuk atau daftar">
+                {tabBtn('masuk', 'Masuk')}
+                {tabBtn('daftar', 'Daftar')}
+              </div>
+            )}
 
-          {showPassphrase ? (
-            <Field label="Passphrase engine" hint="Khusus instalasi lokal lama (sidecar desktop). Masuk sebagai owner engine.">
-              <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} className={inputCls} placeholder="Passphrase" autoComplete="current-password" required />
-            </Field>
-          ) : (
-            <>
-              {tab === 'daftar' && (
-                <Field label="Nama">
-                  <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="Nama Anda" autoComplete="name" required />
+            {mode === 'forgot' ? (
+              <>
+                <p className="text-sm leading-relaxed text-ink-2">
+                  Masukkan email akunmu. Kami kirim tautan untuk membuat kata sandi baru.
+                </p>
+                <Field label="Email">
+                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="nama@email.com" autoComplete="email" required />
                 </Field>
+              </>
+            ) : showPassphrase ? (
+              <Field label="Passphrase engine" hint="Khusus instalasi lokal lama (sidecar desktop). Masuk sebagai owner engine.">
+                <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} className={inputCls} placeholder="Passphrase" autoComplete="current-password" required />
+              </Field>
+            ) : (
+              <>
+                {tab === 'daftar' && (
+                  <Field label="Nama">
+                    <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="Nama Anda" autoComplete="name" required />
+                  </Field>
+                )}
+                <Field label="Email">
+                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="nama@email.com" autoComplete="email" required />
+                </Field>
+                <Field label="Kata sandi" hint={tab === 'daftar' ? 'Minimal 8 karakter.' : undefined}>
+                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} placeholder="Kata sandi" autoComplete={tab === 'daftar' ? 'new-password' : 'current-password'} required />
+                </Field>
+                {tab === 'masuk' && (
+                  <div className="-mt-2 text-right">
+                    <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setMode('forgot'); setMsg(null); }}>
+                      Lupa kata sandi?
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            <Field label="Alamat engine" hint="Kosongkan bila UI disajikan engine dari origin yang sama.">
+              <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="http://127.0.0.1:8787" />
+            </Field>
+
+            {needsTurnstile && siteKey && (
+              <TurnstileWidget siteKey={siteKey} onToken={setTurnstileToken} handleRef={turnstileRef} />
+            )}
+
+            {msg && <p className="text-sm text-ink-2" role="alert">{msg}</p>}
+
+            <Button type="submit" variant="primary" className="w-full" disabled={submitDisabled}>
+              {mode === 'forgot' ? (
+                <><KeyRound size={15} aria-hidden /> {busy ? 'Mengirim…' : 'Kirim tautan reset'}</>
+              ) : showPassphrase ? (
+                <><LogIn size={15} aria-hidden /> {busy ? 'Menyambungkan…' : 'Masuk dengan passphrase'}</>
+              ) : tab === 'daftar' ? (
+                <><UserPlus size={15} aria-hidden /> {busy ? 'Membuat akun…' : 'Buat akun dan masuk'}</>
+              ) : (
+                <><LogIn size={15} aria-hidden /> {busy ? 'Masuk…' : 'Masuk'}</>
               )}
-              <Field label="Email">
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} placeholder="nama@email.com" autoComplete="email" required />
-              </Field>
-              <Field label="Kata sandi" hint={tab === 'daftar' ? 'Minimal 8 karakter.' : undefined}>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} placeholder="Kata sandi" autoComplete={tab === 'daftar' ? 'new-password' : 'current-password'} required />
-              </Field>
+            </Button>
+
+            <div className="flex items-center justify-between gap-2">
+              {mode === 'forgot' ? (
+                <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setMode('auth'); setMsg(null); }}>
+                  Kembali ke layar masuk
+                </button>
+              ) : (
+                <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setShowPassphrase(!showPassphrase); setMsg(null); }}>
+                  {showPassphrase ? 'Masuk dengan email' : 'Masuk dengan passphrase engine'}
+                </button>
+              )}
+              <button type="button" className="inline-flex cursor-pointer items-center gap-1 text-[13px] font-medium text-ink-3 hover:text-ink-2" onClick={() => s.setConnection({ mode: 'mock', baseUrl, token: '' })}>
+                <FlaskConical size={13} aria-hidden /> Mode mock
+              </button>
+            </div>
+          </form>
+        )}
+        <p className="mt-3 text-center text-xs text-ink-3">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
+      </div>
+    </main>
+  );
+}
+
+/**
+ * Layar hasil tautan email (?verify=TOKEN / ?reset=TOKEN). Dirender App saat
+ * URL membawa token; token dibersihkan dari URL oleh pemanggil.
+ */
+export function AuthLinkScreen({
+  kind,
+  token,
+  onDone,
+}: {
+  kind: 'verify' | 'reset';
+  token: string;
+  onDone: (notice?: string) => void;
+}) {
+  const s = useStore();
+  const baseUrl = s.connection.baseUrl;
+  const [state, setState] = useState<'working' | 'ok' | 'error' | 'form'>('working');
+  const [msg, setMsg] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (kind === 'reset') {
+      setState('form');
+      return;
+    }
+    let alive = true;
+    verifyEmailToken(baseUrl, token)
+      .then(async () => {
+        if (!alive) return;
+        setState('ok');
+        await s.refreshMe();
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        const e = err as { message?: string };
+        setMsg(e.message ?? 'Verifikasi gagal. Minta tautan baru dari banner di aplikasi.');
+        setState('error');
+      });
+    return () => { alive = false; };
+    // s.refreshMe stabil per klien; jalankan sekali per token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, token, baseUrl]);
+
+  const submitReset = useCallback(async () => {
+    if (newPassword.length < 8) {
+      setMsg('Kata sandi minimal 8 karakter.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setMsg('Konfirmasi kata sandi tidak sama.');
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    try {
+      await resetPasswordWithToken(baseUrl, token, newPassword);
+      // Semua sesi dicabut server — bersihkan token lokal lalu ke layar masuk.
+      s.setConnection({ ...s.connection, token: '' });
+      onDone('Kata sandi berhasil diganti. Silakan masuk dengan kata sandi baru.');
+    } catch (err) {
+      const e = err as { message?: string };
+      setMsg(e.message ?? 'Reset kata sandi gagal.');
+    } finally {
+      setBusy(false);
+    }
+  }, [baseUrl, token, newPassword, confirmPassword, s, onDone]);
+
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
+      <div className="w-full max-w-md">
+        <AuthHeader />
+        <div className="mt-5 space-y-4 rounded-[var(--radius-card)] bg-raised p-5 shadow-card">
+          {kind === 'verify' && state === 'working' && (
+            <p className="text-sm text-ink-2" role="status">Memverifikasi email…</p>
+          )}
+          {kind === 'verify' && state === 'ok' && (
+            <>
+              <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2">
+                <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden />
+                Email terverifikasi. Akunmu kini terlindungi dan bisa memulihkan kata sandi bila lupa.
+              </p>
+              <Button type="button" variant="primary" className="w-full" onClick={() => onDone()}>
+                Lanjut ke AstaMesh
+              </Button>
             </>
           )}
-
-          <Field label="Alamat engine" hint="Kosongkan bila UI disajikan engine dari origin yang sama.">
-            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="http://127.0.0.1:8787" />
-          </Field>
-
-          {msg && <p className="text-sm text-ink-2" role="alert">{msg}</p>}
-
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-            {showPassphrase ? (
-              <><LogIn size={15} aria-hidden /> {busy ? 'Menyambungkan…' : 'Masuk dengan passphrase'}</>
-            ) : tab === 'daftar' ? (
-              <><UserPlus size={15} aria-hidden /> {busy ? 'Membuat akun…' : 'Buat akun dan masuk'}</>
-            ) : (
-              <><LogIn size={15} aria-hidden /> {busy ? 'Masuk…' : 'Masuk'}</>
-            )}
-          </Button>
-
-          <div className="flex items-center justify-between gap-2">
-            <button type="button" className="cursor-pointer text-[13px] font-medium text-accent hover:underline" onClick={() => { setShowPassphrase(!showPassphrase); setMsg(null); }}>
-              {showPassphrase ? 'Masuk dengan email' : 'Masuk dengan passphrase engine'}
-            </button>
-            <button type="button" className="inline-flex cursor-pointer items-center gap-1 text-[13px] font-medium text-ink-3 hover:text-ink-2" onClick={() => s.setConnection({ mode: 'mock', baseUrl, token: '' })}>
-              <FlaskConical size={13} aria-hidden /> Mode mock
-            </button>
-          </div>
-        </form>
-        <p className="mt-3 text-center text-xs text-ink-3">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
+          {kind === 'verify' && state === 'error' && (
+            <>
+              <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-2" role="alert">
+                <XCircle size={17} className="mt-0.5 shrink-0 text-danger" aria-hidden />
+                {msg}
+              </p>
+              <Button type="button" variant="primary" className="w-full" onClick={() => onDone()}>
+                Lanjut ke AstaMesh
+              </Button>
+            </>
+          )}
+          {kind === 'reset' && state === 'form' && (
+            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submitReset(); }}>
+              <p className="text-sm leading-relaxed text-ink-2">Buat kata sandi baru untuk akunmu. Setelah disimpan, semua sesi login akan dicabut.</p>
+              <Field label="Kata sandi baru" hint="Minimal 8 karakter.">
+                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={inputCls} placeholder="Kata sandi baru" autoComplete="new-password" required />
+              </Field>
+              <Field label="Ulangi kata sandi baru">
+                <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={inputCls} placeholder="Ulangi kata sandi baru" autoComplete="new-password" required />
+              </Field>
+              {msg && <p className="text-sm text-ink-2" role="alert">{msg}</p>}
+              <Button type="submit" variant="primary" className="w-full" disabled={busy || newPassword.length < 8 || !confirmPassword}>
+                <KeyRound size={15} aria-hidden /> {busy ? 'Menyimpan…' : 'Simpan kata sandi baru'}
+              </Button>
+            </form>
+          )}
+        </div>
       </div>
     </main>
   );

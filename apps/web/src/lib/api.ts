@@ -51,6 +51,7 @@ function mapMe(raw: Record<string, unknown>): MeInfo {
       id: String(user.id ?? ''),
       email: String(user.email ?? ''),
       displayName: String(user.displayName ?? ''),
+      emailVerified: user.emailVerified === true,
     },
     workspaces: workspaces.map((w) => ({
       id: String(w.id ?? ''),
@@ -85,16 +86,41 @@ async function authRequest(baseUrl: string, path: string, body: unknown, token?:
   return parsed;
 }
 
-export async function loginWithEmail(baseUrl: string, email: string, password: string): Promise<AuthResult> {
-  const body = await authRequest(baseUrl, '/api/auth/login', { email, password });
+export async function loginWithEmail(baseUrl: string, email: string, password: string, turnstileToken?: string): Promise<AuthResult> {
+  const body = await authRequest(baseUrl, '/api/auth/login', { email, password, turnstileToken });
   if (typeof body.token !== 'string') throw new ApiError('Login gagal: engine tidak menerbitkan token.');
   return { ...mapMe(body), token: body.token };
 }
 
-export async function registerWithEmail(baseUrl: string, name: string, email: string, password: string): Promise<AuthResult> {
-  const body = await authRequest(baseUrl, '/api/auth/register', { name, email, password });
+export async function registerWithEmail(baseUrl: string, name: string, email: string, password: string, turnstileToken?: string): Promise<AuthResult> {
+  const body = await authRequest(baseUrl, '/api/auth/register', { name, email, password, turnstileToken });
   if (typeof body.token !== 'string') throw new ApiError('Pendaftaran gagal: engine tidak menerbitkan token.');
   return { ...mapMe(body), token: body.token };
+}
+
+/** Konfigurasi auth publik engine (site key Turnstile; null = nonaktif). */
+export async function fetchAuthConfig(baseUrl: string): Promise<{ turnstileSiteKey: string | null }> {
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/auth/config`);
+  } catch {
+    return { turnstileSiteKey: null };
+  }
+  if (!res.ok) return { turnstileSiteKey: null };
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { turnstileSiteKey: typeof body.turnstileSiteKey === 'string' ? body.turnstileSiteKey : null };
+}
+
+export async function requestPasswordReset(baseUrl: string, email: string, turnstileToken?: string): Promise<void> {
+  await authRequest(baseUrl, '/api/auth/forgot', { email, turnstileToken });
+}
+
+export async function verifyEmailToken(baseUrl: string, token: string): Promise<void> {
+  await authRequest(baseUrl, '/api/auth/verify', { token });
+}
+
+export async function resetPasswordWithToken(baseUrl: string, token: string, newPassword: string): Promise<void> {
+  await authRequest(baseUrl, '/api/auth/reset', { token, newPassword });
 }
 
 /** Login kompatibilitas untuk engine lama / sidecar desktop (passphrase owner). */
@@ -129,6 +155,7 @@ export interface AstaClient {
   inviteMember(workspaceId: string, email: string): Promise<WorkspaceMember>;
   updateProfile(displayName: string): Promise<MeInfo>;
   changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  resendVerification(): Promise<{ alreadyVerified: boolean }>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[]): Promise<Room>;
@@ -181,7 +208,7 @@ class MockClient implements AstaClient {
   async health() { await delay(180); return { ok: true, latencyMs: 24 }; }
 
   private mockMe: MeInfo = {
-    user: { id: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta' },
+    user: { id: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta', emailVerified: true },
     workspaces: [{ id: 'mock-ws', name: 'Workspace ASTA (mock)', role: 'owner' }],
     activeWorkspaceId: 'mock-ws',
     agentId: ME_ID,
@@ -215,6 +242,7 @@ class MockClient implements AstaClient {
     return structuredClone(this.mockMe);
   }
   async changePassword() { await delay(80); }
+  async resendVerification() { await delay(80); return { alreadyVerified: true }; }
   async listAgents() { await delay(220); return structuredClone(this.agents); }
   async listRooms() { await delay(220); return structuredClone(this.rooms); }
   async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
@@ -745,6 +773,11 @@ class EngineClient implements AstaClient {
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
     await this.req('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) });
+  }
+
+  async resendVerification(): Promise<{ alreadyVerified: boolean }> {
+    const r = await this.req<{ alreadyVerified?: unknown }>('/api/auth/resend-verification', { method: 'POST', body: '{}' });
+    return { alreadyVerified: r.alreadyVerified === true };
   }
 
   async listAgents(): Promise<Agent[]> {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Monitor, Moon, Sun, PlugZap, Wallet, LogOut, UserPlus } from 'lucide-react';
+import { Monitor, Moon, Sun, PlugZap, Wallet, LogOut, UserPlus, MailCheck, MailWarning } from 'lucide-react';
 import { useStore, type ThemePref } from '../lib/store';
 import { Button, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -12,6 +12,21 @@ function ProfileSection() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+
+  const resendVerification = async () => {
+    setResending(true);
+    try {
+      const result = await s.resendVerification();
+      s.toast(
+        result.alreadyVerified ? 'Email sudah terverifikasi.' : 'Email verifikasi terkirim. Periksa kotak masukmu.',
+        'success',
+      );
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal mengirim ulang email verifikasi.', 'error', e.errorId);
+    } finally { setResending(false); }
+  };
 
   useEffect(() => { setDisplayName(s.me?.user.displayName ?? ''); }, [s.me?.user.displayName]);
 
@@ -48,6 +63,20 @@ function ProfileSection() {
         Masuk sebagai <span className="font-medium text-ink">{s.me?.user.email}</span>
         {s.myRole === 'owner' ? ' · owner workspace ini' : ' · member workspace ini'}.
       </p>
+      {s.me?.user.emailVerified ? (
+        <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-ink-2">
+          <MailCheck size={15} className="text-accent" aria-hidden /> Email terverifikasi.
+        </p>
+      ) : (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <p className="inline-flex items-center gap-1.5 text-sm text-ink-2">
+            <MailWarning size={15} className="text-danger" aria-hidden /> Email belum terverifikasi.
+          </p>
+          <Button type="button" variant="secondary" disabled={resending} onClick={() => void resendVerification()}>
+            {resending ? 'Mengirim…' : 'Kirim ulang email verifikasi'}
+          </Button>
+        </div>
+      )}
       <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void saveName(); }}>
         <Field label="Nama tampilan">
           <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Nama Anda" autoComplete="name" required />

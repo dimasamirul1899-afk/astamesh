@@ -50,6 +50,8 @@ interface Store {
   switchWorkspace: (workspaceId: string) => Promise<void>;
   logout: () => Promise<void>;
   setMe: (m: MeInfo) => void;
+  refreshMe: () => Promise<void>;
+  resendVerification: () => Promise<{ alreadyVerified: boolean }>;
   agentById: (id: string) => Agent | undefined;
 }
 
@@ -292,6 +294,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const setMe = useCallback((m: MeInfo) => setMeState(m), []);
 
+  const refreshMe = useCallback(async () => {
+    try {
+      setMeState(await client.me());
+    } catch { /* banner/status tetap memakai data terakhir */ }
+  }, [client]);
+
+  const resendVerification = useCallback(async () => {
+    const result = await client.resendVerification();
+    if (result.alreadyVerified) await refreshMe();
+    return result;
+  }, [client, refreshMe]);
+
   const switchWorkspace = useCallback(async (workspaceId: string) => {
     const info = await client.switchWorkspace(workspaceId);
     setMeState(info);
@@ -390,8 +404,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
-    switchWorkspace, logout, setMe, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, agentById]);
+    switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

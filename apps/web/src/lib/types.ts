@@ -9,7 +9,7 @@ export interface WorkspaceInfo {
 }
 
 export interface MeInfo {
-  user: { id: string; email: string; displayName: string };
+  user: { id: string; email: string; displayName: string; emailVerified: boolean };
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string;
   agentId: string;
