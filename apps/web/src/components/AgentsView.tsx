@@ -4,6 +4,7 @@ import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 import type { GeminiCliStatus, MuseAccount } from '../lib/types';
+import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
   const s = useStore();
@@ -175,6 +176,11 @@ export function AgentsView() {
           <Button variant="primary" className="ml-auto" onClick={() => setAdding(!adding)}>
             <Plus size={15} aria-hidden /> Tambah agent
           </Button>
+        </div>
+
+        <div className="mt-4 grid gap-4 xl:grid-cols-2">
+          <MuseAccountsSection />
+          <GeminiCliSection />
         </div>
 
         {adding && <div className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
