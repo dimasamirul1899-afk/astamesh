@@ -1,5 +1,30 @@
 // Tipe klien AstaMesh — mengikuti DESIGN.md §4 (model data) & §7 (API/StreamEvent).
 
+export type WorkspaceRole = 'owner' | 'member';
+
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  role: WorkspaceRole;
+}
+
+export interface MeInfo {
+  user: { id: string; email: string; displayName: string };
+  workspaces: WorkspaceInfo[];
+  activeWorkspaceId: string;
+  agentId: string;
+  role: WorkspaceRole;
+}
+
+export interface WorkspaceMember {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: WorkspaceRole;
+  agentId: string;
+  handle: string;
+}
+
 export type AgentKind = 'api' | 'cli' | 'muse-session' | 'external' | 'human';
 export type AgentStatus = 'online' | 'busy' | 'offline' | 'limited';
 export type AiState = 'idle' | 'composing' | 'thinking' | 'streaming' | 'tool-calling' | 'complete' | 'error';

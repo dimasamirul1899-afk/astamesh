@@ -2,7 +2,7 @@
 // server terverifikasi (packages/core events/types, apps/server routes).
 // Mode mock (VITE_MOCK=1 atau dipilih di layar koneksi): engine simulasi lokal.
 import type {
-  Agent, Approval, ContextItem, KnowledgeItem, Message, Room, StreamEvent, Task, ToolTrace, UsageSummary,
+  Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, ToolTrace, UsageSummary, WorkspaceMember,
 } from './types';
 import { mockAgents, mockApprovals, mockKnowledge, mockMemory, mockMessages, mockReplies, mockRooms, mockTasks, mockUsage, ME_ID } from './mock';
 
@@ -31,26 +31,77 @@ export function saveConnection(c: ConnectionConfig) {
 
 export class ApiError extends Error {
   errorId: string;
-  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`) {
+  status?: number;
+  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, status?: number) {
     super(message);
     this.errorId = errorId;
+    this.status = status;
   }
 }
 
-export async function loginEngine(baseUrl: string, passphrase: string): Promise<{ token: string; agentId: string }> {
+export interface AuthResult extends MeInfo {
+  token: string;
+}
+
+function mapMe(raw: Record<string, unknown>): MeInfo {
+  const user = (raw.user ?? {}) as Record<string, unknown>;
+  const workspaces = Array.isArray(raw.workspaces) ? (raw.workspaces as Record<string, unknown>[]) : [];
+  return {
+    user: {
+      id: String(user.id ?? ''),
+      email: String(user.email ?? ''),
+      displayName: String(user.displayName ?? ''),
+    },
+    workspaces: workspaces.map((w) => ({
+      id: String(w.id ?? ''),
+      name: String(w.name ?? ''),
+      role: w.role === 'owner' ? 'owner' : 'member',
+    })),
+    activeWorkspaceId: String(raw.activeWorkspaceId ?? ''),
+    agentId: String(raw.agentId ?? ''),
+    role: raw.role === 'owner' ? 'owner' : 'member',
+  };
+}
+
+async function authRequest(baseUrl: string, path: string, body: unknown, token?: string): Promise<Record<string, unknown>> {
   let res: Response;
   try {
-    res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/auth/login`, {
+    res = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passphrase }),
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
     });
   } catch {
     throw new ApiError(`Engine di ${baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
   }
-  const body = (await res.json().catch(() => ({}))) as { token?: string; agentId?: string; error?: string };
-  if (!res.ok || !body.token) throw new ApiError(body.error ?? `Login gagal (${res.status}).`);
-  return { token: body.token, agentId: body.agentId ?? 'user' };
+  const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new ApiError(
+      typeof parsed.error === 'string' ? parsed.error : `Permintaan gagal (${res.status}).`,
+      undefined,
+      res.status,
+    );
+  }
+  return parsed;
+}
+
+export async function loginWithEmail(baseUrl: string, email: string, password: string): Promise<AuthResult> {
+  const body = await authRequest(baseUrl, '/api/auth/login', { email, password });
+  if (typeof body.token !== 'string') throw new ApiError('Login gagal: engine tidak menerbitkan token.');
+  return { ...mapMe(body), token: body.token };
+}
+
+export async function registerWithEmail(baseUrl: string, name: string, email: string, password: string): Promise<AuthResult> {
+  const body = await authRequest(baseUrl, '/api/auth/register', { name, email, password });
+  if (typeof body.token !== 'string') throw new ApiError('Pendaftaran gagal: engine tidak menerbitkan token.');
+  return { ...mapMe(body), token: body.token };
+}
+
+/** Login kompatibilitas untuk engine lama / sidecar desktop (passphrase owner). */
+export async function loginEngine(baseUrl: string, passphrase: string): Promise<{ token: string; agentId: string }> {
+  const body = await authRequest(baseUrl, '/api/auth/login', { passphrase });
+  if (typeof body.token !== 'string') throw new ApiError('Login gagal: engine tidak menerbitkan token.');
+  return { token: body.token, agentId: typeof body.agentId === 'string' ? body.agentId : 'user' };
 }
 
 type Listener = (e: StreamEvent) => void;
@@ -69,6 +120,15 @@ export interface CreateAgentInput {
 
 export interface AstaClient {
   health(): Promise<{ ok: boolean; latencyMs: number }>;
+  me(): Promise<MeInfo>;
+  logout(): Promise<void>;
+  switchWorkspace(workspaceId: string): Promise<MeInfo>;
+  createWorkspace(name: string): Promise<MeInfo>;
+  renameWorkspace(workspaceId: string, name: string): Promise<void>;
+  listMembers(workspaceId: string): Promise<WorkspaceMember[]>;
+  inviteMember(workspaceId: string, email: string): Promise<WorkspaceMember>;
+  updateProfile(displayName: string): Promise<MeInfo>;
+  changePassword(currentPassword: string, newPassword: string): Promise<void>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[]): Promise<Room>;
@@ -91,6 +151,7 @@ export interface AstaClient {
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
   setOnline(v: boolean): void;
+  dispose(): void;
 }
 
 /* ---------------- Mock engine ---------------- */
@@ -115,8 +176,45 @@ class MockClient implements AstaClient {
   subscribe(fn: Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   subscribeRooms() { /* mock: semua room disiarkan */ }
   setOnline(v: boolean) { this.online = v; this.emit({ type: 'presence', online: v }); }
+  dispose() { this.listeners.clear(); }
 
   async health() { await delay(180); return { ok: true, latencyMs: 24 }; }
+
+  private mockMe: MeInfo = {
+    user: { id: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta' },
+    workspaces: [{ id: 'mock-ws', name: 'Workspace ASTA (mock)', role: 'owner' }],
+    activeWorkspaceId: 'mock-ws',
+    agentId: ME_ID,
+    role: 'owner',
+  };
+  async me() { await delay(80); return structuredClone(this.mockMe); }
+  async logout() { await delay(60); }
+  async switchWorkspace() { await delay(80); return structuredClone(this.mockMe); }
+  async createWorkspace(name: string) {
+    await delay(120);
+    const ws = { id: nextId('ws'), name, role: 'owner' as const };
+    this.mockMe.workspaces.push(ws);
+    this.mockMe.activeWorkspaceId = ws.id;
+    return structuredClone(this.mockMe);
+  }
+  async renameWorkspace(workspaceId: string, name: string) {
+    await delay(80);
+    const ws = this.mockMe.workspaces.find((w) => w.id === workspaceId);
+    if (ws) ws.name = name;
+  }
+  async listMembers(): Promise<WorkspaceMember[]> {
+    await delay(80);
+    return [{ userId: 'mock-user', email: 'bung@astastore.id', displayName: 'Bung Asta', role: 'owner', agentId: ME_ID, handle: 'bung' }];
+  }
+  async inviteMember(): Promise<WorkspaceMember> {
+    throw new ApiError('Mode mock tidak mendukung undang member.');
+  }
+  async updateProfile(displayName: string) {
+    await delay(80);
+    this.mockMe.user.displayName = displayName;
+    return structuredClone(this.mockMe);
+  }
+  async changePassword() { await delay(80); }
   async listAgents() { await delay(220); return structuredClone(this.agents); }
   async listRooms() { await delay(220); return structuredClone(this.rooms); }
   async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
@@ -502,7 +600,7 @@ class EngineClient implements AstaClient {
       throw new ApiError(`Engine di ${this.cfg.baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
     }
     const body = (await res.json().catch(() => ({}))) as Raw;
-    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`);
+    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`, undefined, res.status);
     return body as T;
   }
 
@@ -584,8 +682,70 @@ class EngineClient implements AstaClient {
 
   subscribe(fn: Listener) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   setOnline() { /* kehadiran ditentukan WS */ }
+  dispose() {
+    this.closed = true;
+    this.listeners.clear();
+    try { this.ws?.close(); } catch { /* abaikan */ }
+    this.ws = null;
+  }
 
   async health() { const t = performance.now(); await this.req('/api/health'); return { ok: true, latencyMs: Math.round(performance.now() - t) }; }
+
+  async me(): Promise<MeInfo> {
+    return mapMe(await this.req<Raw>('/api/auth/me'));
+  }
+
+  async logout(): Promise<void> {
+    await this.req('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => undefined);
+  }
+
+  async switchWorkspace(workspaceId: string): Promise<MeInfo> {
+    return mapMe(await this.req<Raw>('/api/auth/switch-workspace', { method: 'POST', body: JSON.stringify({ workspaceId }) }));
+  }
+
+  async createWorkspace(name: string): Promise<MeInfo> {
+    return mapMe(await this.req<Raw>('/api/workspaces', { method: 'POST', body: JSON.stringify({ name }) }));
+  }
+
+  async renameWorkspace(workspaceId: string, name: string): Promise<void> {
+    await this.req(`/api/workspaces/${workspaceId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+  }
+
+  async listMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const r = await this.req<{ members: Raw[] }>(`/api/workspaces/${workspaceId}/members`);
+    return r.members.map((m) => ({
+      userId: str(m.userId),
+      email: str(m.email),
+      displayName: str(m.displayName),
+      role: str(m.role) === 'owner' ? 'owner' : 'member',
+      agentId: str(m.agentId),
+      handle: str(m.handle),
+    }));
+  }
+
+  async inviteMember(workspaceId: string, email: string): Promise<WorkspaceMember> {
+    const r = await this.req<{ member: Raw }>(`/api/workspaces/${workspaceId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    const m = r.member;
+    return {
+      userId: str(m.userId),
+      email: str(m.email),
+      displayName: str(m.displayName),
+      role: str(m.role) === 'owner' ? 'owner' : 'member',
+      agentId: str(m.agentId),
+      handle: str(m.handle),
+    };
+  }
+
+  async updateProfile(displayName: string): Promise<MeInfo> {
+    return mapMe(await this.req<Raw>('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ displayName }) }));
+  }
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await this.req('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) });
+  }
 
   async listAgents(): Promise<Agent[]> {
     const [agentsRes, usage] = await Promise.all([
@@ -739,8 +899,8 @@ class EngineClient implements AstaClient {
     return { ok: r.ok, detail: `Otak ${r.brainType} siap · kapabilitas: ${caps || '—'}` };
   }
 
-  async stopRun(): Promise<void> {
-    throw new ApiError('Engine belum mendukung penghentian run dari klien. Agent menyelesaikan run yang sedang berjalan.');
+  async stopRun(roomId: string): Promise<void> {
+    await this.req(`/api/rooms/${roomId}/stop`, { method: 'POST', body: '{}' });
   }
 }
 

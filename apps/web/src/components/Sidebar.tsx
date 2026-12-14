@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Hash, Plus, Settings, Bot, Search, X, ListChecks, Brain } from 'lucide-react';
+import { Hash, Plus, Settings, Bot, Search, X, ListChecks, Brain, ChevronDown, Check, LogOut, Moon, Sun } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, CategoryLabel, Field, IconButton, SkeletonRows, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -78,6 +78,144 @@ function CreateRoomDialog() {
   );
 }
 
+function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
+  const s = useStore();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const info = await s.client.createWorkspace(name.trim());
+      s.setMe(info);
+      s.toast(`Workspace "${name.trim()}" dibuat.`, 'success');
+      setOpen(false);
+      setName('');
+      onDone();
+      // Klien baru agar WS terikat workspace yang baru aktif.
+      s.setConnection({ ...s.connection });
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal membuat workspace.', 'error', e.errorId);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Trigger asChild>
+        <button type="button" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-sm text-ink hover:bg-hover">
+          <Plus size={15} className="text-ink-3" aria-hidden /> Buat workspace baru
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-modal)] bg-overlay p-5 shadow-overlay" aria-describedby={undefined}>
+          <Dialog.Title className="text-base font-semibold">Buat workspace baru</Dialog.Title>
+          <p className="mt-1 text-sm text-ink-2">Workspace baru dilengkapi trio agent mock dan Ruang Uji.</p>
+          <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <Field label="Nama workspace">
+              <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Proyek Klien" />
+            </Field>
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Buat workspace</Button>
+              <Dialog.Close asChild><Button variant="ghost">Batalkan</Button></Dialog.Close>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function WorkspaceSwitcher() {
+  const s = useStore();
+  const [open, setOpen] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  if (!s.me) return null;
+
+  const pick = async (workspaceId: string) => {
+    if (workspaceId === s.me?.activeWorkspaceId) { setOpen(false); return; }
+    setBusyId(workspaceId);
+    try {
+      await s.switchWorkspace(workspaceId);
+      setOpen(false);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal berpindah workspace.', 'error', e.errorId);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="relative px-3 pb-2" ref={ref}>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-left transition-colors duration-[var(--motion-fast)] hover:bg-hover"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{s.activeWorkspaceName}</span>
+          <span className="block text-xs text-ink-3">{s.myRole === 'owner' ? 'Owner' : 'Member'}</span>
+        </span>
+        <ChevronDown size={15} className="shrink-0 text-ink-3" aria-hidden />
+      </button>
+      {open && (
+        <div role="menu" className="overlay-enter absolute right-3 left-3 z-50 mt-1 rounded-[var(--radius-card)] bg-overlay p-1.5 shadow-overlay">
+          <CategoryLabel>Workspace Anda</CategoryLabel>
+          <ul className="space-y-0.5">
+            {s.me.workspaces.map((w) => {
+              const active = w.id === s.me?.activeWorkspaceId;
+              return (
+                <li key={w.id}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busyId === w.id}
+                    onClick={() => void pick(w.id)}
+                    className={cx(
+                      'flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-left text-sm hover:bg-hover',
+                      active && 'bg-accent-tint font-medium text-accent',
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{w.name}</span>
+                    <span className="shrink-0 text-xs text-ink-3">{w.role === 'owner' ? 'Owner' : 'Member'}</span>
+                    {active && <Check size={15} className="shrink-0" aria-hidden />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="mt-1 border-t border-line pt-1">
+            <CreateWorkspaceDialog onDone={() => setOpen(false)} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const s = useStore();
   const humanAgents = s.agents.filter((a) => a.kind !== 'human');
@@ -100,6 +238,8 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
             <IconButton label="Tutup navigasi" onClick={onClose}><X size={18} /></IconButton>
           </span>
         </div>
+
+        <WorkspaceSwitcher />
 
         <div className="px-3 pb-1">
           <button
@@ -211,16 +351,26 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
           <div className="flex items-center gap-2.5">
             <Avatar agent={s.agentById(s.meId)} size={30} />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
-              <p className="tnum truncate text-xs text-ink-3">
-                {s.usage ? `${fmtNumber(s.usage.tokensToday)} token hari ini` : 'Memuat penggunaan…'}
-              </p>
+              <p className="truncate text-sm font-medium">{s.me?.user.displayName ?? s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
+              <p className="truncate text-xs text-ink-3">{s.me?.user.email ?? ''}</p>
             </div>
+            <IconButton
+              label={s.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}
+              onClick={() => s.setTheme(s.theme === 'dark' ? 'light' : 'dark')}
+            >
+              {s.theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+            </IconButton>
             <IconButton label="Pengaturan" onClick={() => { s.setView('settings'); onClose(); }}>
               <Settings size={17} />
             </IconButton>
+            <IconButton label="Keluar" onClick={() => void s.logout()}>
+              <LogOut size={17} />
+            </IconButton>
           </div>
-          <Button variant="ghost" size="sm" className="mt-2 w-full justify-start" onClick={() => s.setView('agents')}>
+          <p className="tnum mt-2 truncate text-xs text-ink-3">
+            {s.usage ? `${fmtNumber(s.usage.tokensToday)} token hari ini di workspace ini` : 'Memuat penggunaan…'}
+          </p>
+          <Button variant="ghost" size="sm" className="mt-1 w-full justify-start" onClick={() => s.setView('agents')}>
             <Plus size={15} aria-hidden /> Tambah agent
           </Button>
         </div>

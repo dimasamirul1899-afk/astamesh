@@ -46,14 +46,18 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
         Diminta oleh {requester?.displayName ?? approval.requestedBy}. Konsekuensi: {approval.consequence}
       </p>
       <p className="mono mt-2 rounded-[var(--radius-input)] bg-sunken px-2.5 py-2 text-xs break-all text-ink-2">{approval.detail}</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="primary" disabled={busy} onClick={() => void decide(true)}>
-          <Check size={15} aria-hidden /> Setujui aksi ini
-        </Button>
-        <Button variant="secondary" disabled={busy} onClick={() => void decide(false)}>
-          <X size={15} aria-hidden /> Tolak
-        </Button>
-      </div>
+      {s.myRole === 'owner' ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="primary" disabled={busy} onClick={() => void decide(true)}>
+            <Check size={15} aria-hidden /> Setujui aksi ini
+          </Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void decide(false)}>
+            <X size={15} aria-hidden /> Tolak
+          </Button>
+        </div>
+      ) : (
+        <p className="mt-3 text-sm text-ink-2">Menunggu keputusan owner workspace.</p>
+      )}
       <p className="mt-2 text-xs text-ink-3">Persetujuan terikat pada aksi persis ini dan hanya dieksekusi sekali.</p>
     </section>
   );

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
-import type { Agent, Approval, ContextItem, KnowledgeItem, Message, Room, StreamEvent, Task, UsageSummary } from './types';
+import type { Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
 export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'settings';
 export type ThemePref = 'light' | 'dark' | 'system';
@@ -44,6 +44,12 @@ interface Store {
   refreshMemory: (q: string, scope: string) => Promise<void>;
   refreshTask: (id: string) => Promise<void>;
   meId: string;
+  me: MeInfo | null;
+  myRole: WorkspaceRole;
+  activeWorkspaceName: string;
+  switchWorkspace: (workspaceId: string) => Promise<void>;
+  logout: () => Promise<void>;
+  setMe: (m: MeInfo) => void;
   agentById: (id: string) => Agent | undefined;
 }
 
@@ -98,6 +104,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePref>(() => (localStorage.getItem('astamesh.theme') as ThemePref) || 'system');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [me, setMeState] = useState<MeInfo | null>(null);
   const queueRef = useRef<{ roomId: string; text: string }[]>([]);
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
@@ -229,12 +236,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     setLoadError(null);
     if (connectionRef.current.mode === 'engine' && !connectionRef.current.token) {
-      setLoadError({ message: 'Masuk dengan passphrase engine untuk memulai.', errorId: 'ERR-AUTH' });
+      setLoadError({ message: 'Masuk dengan email dan kata sandi untuk memulai.', errorId: 'ERR-AUTH' });
       setConnected(false);
       setLoading(false);
       return;
     }
     try {
+      const meInfo = await c.me();
+      setMeState(meInfo);
       const [ag, rm, tk, mem, kn, ap, us] = await Promise.all([
         c.listAgents(), c.listRooms(), c.listTasks(), c.searchMemory(''), c.listKnowledge(), c.listApprovals(), c.usage(),
       ]);
@@ -249,8 +258,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       setConnected(true);
     } catch (err) {
-      const e = err as { message?: string; errorId?: string };
-      setLoadError({ message: e.message ?? 'Gagal memuat data dari engine.', errorId: e.errorId ?? 'ERR-LOAD' });
+      const e = err as { message?: string; errorId?: string; status?: number };
+      if (e.status === 401 && connectionRef.current.mode === 'engine') {
+        // Sesi berakhir: bersihkan token agar layar masuk muncul lagi.
+        const cleared = { ...connectionRef.current, token: '' };
+        saveConnection(cleared);
+        setConnectionState(cleared);
+        setMeState(null);
+        setLoadError({ message: 'Sesi berakhir. Silakan masuk kembali.', errorId: 'ERR-AUTH' });
+      } else {
+        setLoadError({ message: e.message ?? 'Gagal memuat data dari engine.', errorId: e.errorId ?? 'ERR-LOAD' });
+      }
       setConnected(false);
     } finally {
       setLoading(false);
@@ -266,8 +284,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setConnection = useCallback((c: ConnectionConfig) => {
     saveConnection(c);
     setConnectionState(c);
-    setClient(createClient(c));
+    setClient((prev) => {
+      prev.dispose();
+      return createClient(c);
+    });
   }, []);
+
+  const setMe = useCallback((m: MeInfo) => setMeState(m), []);
+
+  const switchWorkspace = useCallback(async (workspaceId: string) => {
+    const info = await client.switchWorkspace(workspaceId);
+    setMeState(info);
+    // WS terikat workspace aktif saat koneksi dibuat — buat klien baru.
+    setClient((prev) => {
+      prev.dispose();
+      return createClient(connectionRef.current);
+    });
+    setView('chat');
+  }, [client]);
+
+  const logout = useCallback(async () => {
+    await client.logout().catch(() => undefined);
+    setMeState(null);
+    setConnection({ ...connectionRef.current, token: '' });
+  }, [client, setConnection]);
 
   const setActiveRoomId = useCallback((id: string) => {
     setActiveRoomIdState(id);
@@ -332,7 +372,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [client]);
 
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
-  const meId = useMemo(() => agents.find((a) => a.kind === 'human')?.id ?? 'user', [agents]);
+  const meId = useMemo(
+    () => me?.agentId || agents.find((a) => a.kind === 'human')?.id || 'user',
+    [me, agents],
+  );
+  const myRole: WorkspaceRole = me?.role ?? 'owner';
+  const activeWorkspaceName = useMemo(
+    () => me?.workspaces.find((w) => w.id === me.activeWorkspaceId)?.name ?? 'AstaMesh',
+    [me],
+  );
 
   const value = useMemo<Store>(() => ({
     client, connection, setConnection, connected, online, loading, loadError,
@@ -341,8 +389,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, refreshMemory, refreshTask, meId, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, agentById]);
+    sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
+    switchWorkspace, logout, setMe, agentById,
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
