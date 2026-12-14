@@ -118,6 +118,7 @@ import {
 } from './users.js';
 import { createBrain } from './brains/index.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
+import type { GeminiCliService } from './gemini-cli.js';
 import type { Vault } from './vault.js';
 import { safeEqual } from './vault.js';
 
@@ -129,6 +130,7 @@ export interface RouteDeps {
   mailer: Mailer;
   turnstile: Turnstile;
   muse: MuseSessionManager;
+  geminiCli: GeminiCliService;
 }
 
 declare module 'fastify' {
@@ -146,7 +148,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile, muse } = deps;
+  const { db, vault, hub, mailer, turnstile, muse, geminiCli } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -494,6 +496,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
       }
     }
+    if (parsed.data.brainType === 'gemini-cli') {
+      // The Gemini login session is the engine owner's Google account;
+      // other workspace owners must not spend that quota.
+      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Gemini CLI hanya untuk owner engine');
+    }
     try {
       const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
       return reply.code(201).send({ agent });
@@ -521,6 +528,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       if (!accountId || !muse.getAccount(accountId)) {
         return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
       }
+    }
+    if (nextBrain === 'gemini-cli' && !req.auth!.isEngineOwner) {
+      return fail(reply, 403, 'brain Gemini CLI hanya untuk owner engine');
     }
     const card: AgentCard = {
       ...current.card,
@@ -558,7 +568,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
     const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
-    const brain = createBrain(agent, { db, vault, muse });
+    const brain = createBrain(agent, { db, vault, muse, geminiCli });
     const caps = brain.capabilities();
     const quota = await brain.quota();
     if (agent.brainType === 'cli' && !String(agent.brainConfig.command ?? '')) {
@@ -648,6 +658,18 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const deleted = await muse.deleteAccount((req.params as { id: string }).id);
     if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
     return { ok: true };
+  });
+
+  // ---- Gemini CLI login session (engine owner only) ----
+  // The Google OAuth credential stays in the CLI's own files under the
+  // session HOME; responses only report presence, never contents.
+  app.get('/api/gemini-cli/status', { preHandler: engineOwnerOnly }, async () => ({
+    status: await geminiCli.status(),
+  }));
+
+  app.post('/api/gemini-cli/test', { preHandler: engineOwnerOnly }, async () => {
+    const result = await geminiCli.test();
+    return { result, status: await geminiCli.status() };
   });
 
   // ---- rooms ----

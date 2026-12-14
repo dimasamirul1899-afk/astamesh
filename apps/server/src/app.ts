@@ -5,6 +5,7 @@ import { openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
 import { createMailer, type Mailer } from './mailer.js';
 import { MuseSessionManager } from './muse-accounts.js';
+import { GeminiCliService } from './gemini-cli.js';
 import { registerRoutes } from './routes.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { ensureUserAgent } from './store.js';
@@ -56,6 +57,12 @@ export interface AppOptions {
     chromiumPath?: string;
     pollMs?: number;
   };
+  /** Gemini CLI overrides (fixture E2E); defaults read the process env. */
+  geminiCli?: {
+    command?: string;
+    homeDir?: string;
+    env?: NodeJS.ProcessEnv;
+  };
 }
 
 export interface BuiltApp {
@@ -65,6 +72,7 @@ export interface BuiltApp {
   hub: Hub;
   ws: WsHub;
   muse: MuseSessionManager;
+  geminiCli: GeminiCliService;
   close: () => Promise<void>;
 }
 
@@ -114,10 +122,21 @@ export function buildApp(opts: AppOptions): BuiltApp {
     pollMs: opts.muse?.pollMs,
     log: (msg) => app.log.info(msg),
   });
-  const hub = new Hub(db, vault, emit, muse);
+  const geminiCliHome =
+    opts.geminiCli?.homeDir ??
+    process.env.ASTAMESH_GEMINI_CLI_HOME ??
+    (opts.dbPath === ':memory:'
+      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-gemini-cli-home')
+      : join(dirname(opts.dbPath), 'gemini-cli-home'));
+  const geminiCli = new GeminiCliService({
+    command: opts.geminiCli?.command ?? process.env.ASTAMESH_GEMINI_CLI_COMMAND,
+    homeDir: geminiCliHome,
+    env: opts.geminiCli?.env,
+  });
+  const hub = new Hub(db, vault, emit, muse, geminiCli);
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, muse });
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, muse, geminiCli });
   ws = new WsHub(app.server, db, hub);
 
   return {
@@ -127,6 +146,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     hub,
     ws,
     muse,
+    geminiCli,
     close: async () => {
       ws?.close();
       await muse.closeAll();

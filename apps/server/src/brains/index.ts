@@ -5,15 +5,18 @@ import type { Vault } from '../vault.js';
 import { AnthropicBrain, type AnthropicConfig } from './anthropic.js';
 import { CliBrain, type CliConfig } from './cli.js';
 import { GeminiBrain, type GeminiConfig } from './gemini.js';
+import { GeminiCliBrain, type GeminiCliConfig } from './gemini-cli.js';
 import { MockBrain, type MockConfig } from './mock.js';
 import { MuseSessionBrain, type MuseSessionConfig } from './muse-session.js';
 import { OpenAiCompatBrain, type OpenAiCompatConfig } from './openai-compat.js';
 import type { MuseSessionManager } from '../muse-accounts.js';
+import type { GeminiCliService } from '../gemini-cli.js';
 
 export interface BrainDeps {
   db: Db;
   vault: Vault;
   muse?: MuseSessionManager | null;
+  geminiCli?: GeminiCliService | null;
 }
 
 function secretName(cfg: Record<string, unknown>): string {
@@ -94,6 +97,18 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
           timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
         } satisfies MuseSessionConfig,
         deps.muse ?? null,
+        deps.db,
+      );
+    case 'gemini-cli':
+      return new GeminiCliBrain(
+        {
+          command: typeof cfg.command === 'string' ? cfg.command : undefined,
+          model: typeof cfg.model === 'string' && cfg.model.trim() ? cfg.model : undefined,
+          homeDir: typeof cfg.homeDir === 'string' && cfg.homeDir.trim() ? cfg.homeDir : undefined,
+          extraArgs: Array.isArray(cfg.extraArgs) ? cfg.extraArgs.map(String) : undefined,
+          timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        } satisfies GeminiCliConfig,
+        deps.geminiCli ?? null,
         deps.db,
       );
     case 'external-a2a':

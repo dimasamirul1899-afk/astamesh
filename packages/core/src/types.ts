@@ -11,6 +11,7 @@ export const BRAIN_TYPES = [
   'gemini',
   'cli',
   'muse-session',
+  'gemini-cli',
   'external-a2a',
 ] as const;
 export type BrainType = (typeof BRAIN_TYPES)[number];
@@ -384,6 +385,23 @@ export interface MuseAccountInfo {
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;
+}
+
+// ---------- Gemini CLI login session (engine-owner property) ----------
+
+/**
+ * Public view of the engine's Gemini CLI login session. `loggedIn` only
+ * reports that the CLI credential file exists in the session HOME; the
+ * credential itself is never read or exposed.
+ */
+export interface GeminiCliStatusInfo {
+  installed: boolean;
+  version: string | null;
+  loggedIn: boolean;
+  /** Session HOME the engine uses for Gemini CLI (login target). */
+  homeDir: string;
+  /** Exact command the owner runs once in a terminal to log in. */
+  loginCommand: string;
 }
 
 /** Auth payload returned by register/login/me. */
