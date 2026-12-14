@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { Paperclip, SendHorizonal, Square } from 'lucide-react';
+import { Paperclip, Send, Square } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { Avatar, Button, cx } from './ui';
+import { Avatar, Button, StatusDot, cx } from './ui';
 
 export function Composer() {
   const s = useStore();
@@ -47,42 +47,46 @@ export function Composer() {
   };
 
   return (
-    <div className="relative shrink-0 border-t border-line bg-raised px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
-      {mentionMatches.length > 0 && (
-        <div className="pop-enter absolute right-4 bottom-full left-4 z-20 mb-2 max-w-md rounded-[var(--radius-popover)] bg-overlay p-1.5 shadow-overlay sm:left-6" role="listbox" aria-label="Pilih agent untuk disebut">
-          {mentionMatches.map((a, i) => (
-            <button
-              key={a.id}
-              type="button"
-              role="option"
-              aria-selected={i === mentionIdx}
-              onMouseDown={(e) => { e.preventDefault(); pickMention(a.handle); }}
-              onMouseEnter={() => setMentionIdx(i)}
-              className={cx('flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-button)] px-2 text-left', i === mentionIdx ? 'bg-accent-tint' : '')}
-            >
-              <Avatar agent={a} size={26} />
-              <span className="flex-1">
-                <span className="block text-sm font-medium">{a.displayName}</span>
-                <span className="block text-xs text-ink-3">{a.handle} · {a.card.skills.slice(0, 2).join(', ')}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+    <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+      <div className="relative mx-auto max-w-[72ch]">
+        {mentionMatches.length > 0 && (
+          <div className="pop-enter absolute bottom-full left-0 z-20 mb-2 w-full max-w-80 rounded-md border border-outline-variant bg-surface p-1.5 shadow-overlay" role="listbox" aria-label="Saran mention agen">
+            <div className="px-2 py-1">
+              <span className="font-label text-label-sm text-on-surface-variant">Panggil Agen</span>
+            </div>
+            {mentionMatches.map((a, i) => (
+              <button
+                key={a.id}
+                type="button"
+                role="option"
+                aria-selected={i === mentionIdx}
+                onMouseDown={(e) => { e.preventDefault(); pickMention(a.handle); }}
+                onMouseEnter={() => setMentionIdx(i)}
+                className={cx(
+                  'flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left',
+                  i === mentionIdx ? 'bg-primary-container text-on-primary-container' : 'text-on-surface hover:bg-surface-container',
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Avatar agent={a} size={20} />
+                  <span className="font-mono text-mono-sm font-medium">{a.handle}</span>
+                  <span className="truncate font-body text-body-sm">{a.displayName}</span>
+                </span>
+                <StatusDot status={a.status} />
+              </button>
+            ))}
+          </div>
+        )}
 
-      <div className="mx-auto max-w-[820px]">
-        <label className="sr-only" htmlFor="composer">Tulis pesan ke room</label>
-        <div className="flex items-end gap-2 rounded-[var(--radius-card)] bg-sunken p-2 shadow-[inset_0_0_0_1px_var(--border-hairline)] focus-within:shadow-[inset_0_0_0_1px_var(--border-strong)]">
-          <button type="button" aria-label="Lampirkan berkas" className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-button)] text-ink-2 hover:bg-hover hover:text-ink" onClick={() => s.toast('Lampiran berkas masuk fase berikutnya.', 'info')}>
-            <Paperclip size={17} aria-hidden />
-          </button>
+        <div className="flex flex-col gap-2 rounded-lg border border-outline-variant bg-surface-container-low p-3 transition-colors duration-[var(--motion-state)] focus-within:border-primary">
+          <label className="sr-only" htmlFor="composer">Tulis pesan ke ruang {room?.name ?? ''}</label>
           <textarea
             id="composer"
             ref={taRef}
             value={text}
-            rows={1}
-            placeholder="Tulis pesan… sebut agent dengan @, contoh @ravel cek tunnel"
-            className="max-h-48 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-ink-3"
+            rows={2}
+            placeholder="Tulis pesan atau ketik @ untuk memanggil agen..."
+            className="max-h-48 min-h-10 w-full resize-none border-0 bg-transparent p-0 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:ring-0"
             onChange={(e) => { setText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
             onKeyDown={(e) => {
               if (mentionMatches.length > 0) {
@@ -99,20 +103,29 @@ export function Composer() {
               el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
             }}
           />
-          {streaming ? (
-            <Button variant="danger" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
-              <Square size={14} aria-hidden /> Stop
-            </Button>
-          ) : (
-            <Button variant="primary" onClick={() => void submit()} disabled={!text.trim()} aria-label="Kirim pesan">
-              <SendHorizonal size={15} aria-hidden /> Kirim
-            </Button>
-          )}
+          <div className="flex items-center justify-between gap-2 border-t border-outline-variant pt-1">
+            <div className="flex min-w-0 items-center gap-1">
+              <button type="button" aria-label="Lampirkan berkas atau konteks" className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:h-11 max-md:w-11" onClick={() => s.toast('Lampiran berkas masuk fase berikutnya.', 'info')}>
+                <Paperclip size={16} aria-hidden />
+              </button>
+              <span className="truncate font-label text-label-sm text-on-surface-variant">
+                {s.queuedCount > 0 ? `${s.queuedCount} pesan menunggu koneksi` : 'Sebut agent dengan @ agar agent tertentu yang menjawab'}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="hidden font-mono text-mono-sm text-on-surface-variant sm:inline">Ctrl+Enter</span>
+              {streaming ? (
+                <Button variant="danger" size="sm" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
+                  <Square size={13} fill="currentColor" aria-hidden /> Hentikan
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" onClick={() => void submit()} disabled={!text.trim()} aria-label="Kirim pesan">
+                  Kirim <Send size={14} aria-hidden />
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
-        <p className="mt-1.5 flex items-center justify-between text-xs text-ink-3">
-          <span>Ctrl/Cmd+Enter untuk kirim · @ untuk menyebut agent</span>
-          {s.queuedCount > 0 && <span className="tnum">{s.queuedCount} pesan menunggu koneksi</span>}
-        </p>
       </div>
       <span className="sr-only">Pengguna saat ini: {s.meId}</span>
     </div>

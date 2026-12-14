@@ -1,4 +1,4 @@
-import { Menu, PanelRight, Users, Wifi, WifiOff, Square } from 'lucide-react';
+import { ArrowLeftRight, Menu, PanelRight, Square, Users, Wifi, WifiOff } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, IconButton } from './ui';
 
@@ -13,57 +13,82 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   const working = s.agents.filter((a) => a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking');
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-raised px-3 sm:px-4">
-      <span className="lg:hidden">
-        <IconButton label="Buka navigasi" onClick={onOpenSidebar}><Menu size={18} /></IconButton>
-      </span>
-      <div className="min-w-0">
-        <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em]">
-          {s.view === 'chat' ? (room?.name ?? 'Room') :
-            s.view === 'tasks' ? 'Papan tugas' :
-            s.view === 'memory' ? 'Memori bersama' :
-            s.view === 'agents' ? 'Agents' : 'Pengaturan'}
-        </h1>
-        {s.view === 'chat' && room && (
-          <p className="truncate text-xs text-ink-3">
-            Mode giliran: {MODE_LABEL[room.mode]} · {members.length} peserta
-            {room.stretchCount > 0 && <> · {room.stretchCount} run otonom sejak Anda bicara</>}
-          </p>
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-outline-variant bg-surface px-3 sm:px-5">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="lg:hidden">
+          <IconButton label="Buka navigasi" onClick={onOpenSidebar}><Menu size={18} /></IconButton>
+        </span>
+        {s.view === 'chat' ? (
+          <>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="font-mono text-mono-md text-primary" aria-hidden>#</span>
+              <h1 className="truncate font-title text-title-md text-on-surface">{room?.name ?? 'Room'}</h1>
+            </div>
+            {room?.topic && (
+              <>
+                <span className="hidden text-outline-variant sm:inline" aria-hidden>|</span>
+                <p className="hidden truncate font-body text-body-sm text-on-surface-variant sm:block">
+                  {room.topic}
+                  {room.stretchCount > 0 && <> · {room.stretchCount} run otonom sejak Anda bicara</>}
+                </p>
+              </>
+            )}
+          </>
+        ) : (
+          <h1 className="truncate font-title text-title-md text-on-surface">
+            {s.view === 'tasks' ? 'Papan tugas' : s.view === 'memory' ? 'Memori bersama' : s.view === 'agents' ? 'Agents' : 'Pengaturan'}
+          </h1>
         )}
       </div>
 
-      <div className="ml-auto flex items-center gap-1.5">
-        {s.view === 'chat' && (
-          <div className="mr-1 hidden items-center sm:flex" aria-label={`${members.length} peserta room`}>
-            {members.slice(0, 5).map((a, i) => (
-              <span key={a!.id} style={{ marginLeft: i === 0 ? 0 : -8, zIndex: 5 - i }} className="relative">
-                <Avatar agent={a} size={26} />
+      <div className="flex shrink-0 items-center gap-3">
+        {s.view === 'chat' && members.length > 0 && (
+          <div className="hidden items-center -space-x-1.5 md:flex" aria-label={`${members.length} peserta room`}>
+            {members.slice(0, 5).map((a) => (
+              <span key={a!.id} className="rounded-full ring-2 ring-surface">
+                <Avatar agent={a} size={24} />
               </span>
             ))}
           </div>
         )}
+        {s.view === 'chat' && room && (
+          <span
+            className="hidden items-center gap-1.5 rounded-sm border border-outline-variant bg-surface-container-low px-2.5 py-1.5 text-on-surface sm:inline-flex"
+            aria-label={`Mode giliran: ${MODE_LABEL[room.mode]}`}
+          >
+            <ArrowLeftRight size={14} className="text-primary" aria-hidden />
+            <span className="font-label text-label-sm">Mode: {MODE_LABEL[room.mode]}</span>
+          </span>
+        )}
         {working.length > 0 && s.view === 'chat' && (
-          <Button variant="secondary" size="sm" onClick={() => void s.client.stopRun(room?.id ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))}>
-            <Square size={13} aria-hidden /> Hentikan
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => void s.client.stopRun(room?.id ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))}
+          >
+            <Square size={13} fill="currentColor" aria-hidden /> Hentikan Run
           </Button>
         )}
         <span
-          className="inline-flex items-center gap-1.5 rounded-[var(--radius-input)] px-2 py-1 text-xs font-medium"
-          style={{ color: s.online && s.connected ? 'var(--success)' : 'var(--danger)' }}
+          className="hidden items-center gap-1.5 font-label text-label-sm lg:inline-flex"
+          style={{ color: s.online && s.connected ? 'var(--success)' : 'var(--error)' }}
           role="status"
         >
           {s.online && s.connected ? <Wifi size={14} aria-hidden /> : <WifiOff size={14} aria-hidden />}
-          <span className="hidden sm:inline">{s.online && s.connected ? 'Engine terhubung' : 'Engine terputus'}</span>
+          {s.online && s.connected ? 'Engine terhubung' : 'Engine terputus'}
         </span>
         <IconButton label="Peserta room" onClick={() => { s.setRightTab('agent'); s.setRightOpen(true); }}>
           <Users size={17} />
         </IconButton>
-        <IconButton
-          label={s.rightOpen ? 'Sembunyikan panel kanan' : 'Tampilkan panel kanan'}
+        <button
+          type="button"
+          aria-label={s.rightOpen ? 'Sembunyikan panel kanan' : 'Tampilkan panel kanan'}
+          aria-expanded={s.rightOpen}
           onClick={() => s.setRightOpen(!s.rightOpen)}
+          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm border border-outline-variant text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:h-11 max-md:w-11"
         >
-          <PanelRight size={17} />
-        </IconButton>
+          <PanelRight size={16} aria-hidden />
+        </button>
       </div>
     </header>
   );

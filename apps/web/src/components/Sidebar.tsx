@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Hash, Plus, Settings, Bot, Search, X, ListChecks, Brain, ChevronDown, Check, LogOut, Moon, Sun } from 'lucide-react';
-import { useStore } from '../lib/store';
-import { Avatar, Button, CategoryLabel, Field, IconButton, SkeletonRows, cx, inputCls } from './ui';
+import {
+  Bot, Brain, Check, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
+  Settings, ShieldCheck, Sun, X,
+} from 'lucide-react';
+import { useStore, type View } from '../lib/store';
+import { Avatar, Button, Chip, Field, IconButton, Logo, NumericBadge, SkeletonRows, StatusDot, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 
 function CreateRoomDialog() {
@@ -38,37 +41,37 @@ function CreateRoomDialog() {
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
         <span>
-          <IconButton label="Buat room"><Plus size={16} /></IconButton>
+          <IconButton label="Buat ruang baru"><Plus size={16} /></IconButton>
         </span>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
-        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[var(--radius-modal)] bg-overlay p-5 shadow-overlay" aria-describedby={undefined}>
-          <Dialog.Title className="text-base font-semibold">Buat room</Dialog.Title>
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-outline-variant bg-surface p-5 shadow-overlay" aria-describedby={undefined}>
+          <Dialog.Title className="font-title text-title-md text-on-surface">Buat ruang</Dialog.Title>
           <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-            <Field label="Nama room">
+            <Field label="Nama ruang">
               <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Rilis v1" />
             </Field>
             <Field label="Topik">
               <input value={topic} onChange={(e) => setTopic(e.target.value)} className={inputCls} placeholder="Ruang kerja untuk apa?" />
             </Field>
             <fieldset>
-              <legend className="mb-1.5 text-[13px] font-medium">Undang agent</legend>
+              <legend className="mb-1.5 font-label text-label-lg text-on-surface">Undang agent</legend>
               <ul className="space-y-1">
                 {candidates.map((a) => (
                   <li key={a.id}>
-                    <label className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--radius-button)] px-2 hover:bg-hover">
-                      <input type="checkbox" checked={picked.has(a.id)} onChange={() => toggle(a.id)} className="h-4 w-4 accent-[var(--accent)]" />
+                    <label className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-sm px-2 hover:bg-surface-container">
+                      <input type="checkbox" checked={picked.has(a.id)} onChange={() => toggle(a.id)} className="h-4 w-4 accent-[var(--primary)]" />
                       <Avatar agent={a} size={24} />
-                      <span className="text-sm">{a.displayName}</span>
-                      <span className="text-xs text-ink-3">{a.handle}</span>
+                      <span className="font-body text-body-sm text-on-surface">{a.displayName}</span>
+                      <span className="font-mono text-mono-sm text-on-surface-variant">{a.handle}</span>
                     </label>
                   </li>
                 ))}
               </ul>
             </fieldset>
             <div className="flex gap-2">
-              <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Buat room</Button>
+              <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Buat ruang</Button>
               <Dialog.Close asChild><Button variant="ghost">Batalkan</Button></Dialog.Close>
             </div>
           </form>
@@ -106,15 +109,15 @@ function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
-        <button type="button" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-sm text-ink hover:bg-hover">
-          <Plus size={15} className="text-ink-3" aria-hidden /> Buat workspace baru
+        <button type="button" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 font-body text-body-sm text-on-surface hover:bg-surface-container">
+          <Plus size={15} className="text-on-surface-variant" aria-hidden /> Buat workspace baru
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
-        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-modal)] bg-overlay p-5 shadow-overlay" aria-describedby={undefined}>
-          <Dialog.Title className="text-base font-semibold">Buat workspace baru</Dialog.Title>
-          <p className="mt-1 text-sm text-ink-2">Workspace baru dilengkapi trio agent mock dan Ruang Uji.</p>
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-outline-variant bg-surface p-5 shadow-overlay" aria-describedby={undefined}>
+          <Dialog.Title className="font-title text-title-md text-on-surface">Buat workspace baru</Dialog.Title>
+          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Workspace baru dilengkapi trio agent mock dan Ruang Uji.</p>
           <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             <Field label="Nama workspace">
               <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Proyek Klien" />
@@ -151,6 +154,7 @@ function WorkspaceSwitcher() {
   }, [open]);
 
   if (!s.me) return null;
+  const agentCount = s.agents.filter((a) => a.kind !== 'human').length;
 
   const pick = async (workspaceId: string) => {
     if (workspaceId === s.me?.activeWorkspaceId) { setOpen(false); return; }
@@ -167,23 +171,28 @@ function WorkspaceSwitcher() {
   };
 
   return (
-    <div className="relative px-3 pb-2" ref={ref}>
+    <div className="relative" ref={ref}>
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-left transition-colors duration-[var(--motion-fast)] hover:bg-hover"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-2 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold">{s.activeWorkspaceName}</span>
-          <span className="block text-xs text-ink-3">{s.myRole === 'owner' ? 'Owner' : 'Member'}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <Logo size={28} />
+          <span className="min-w-0">
+            <span className="block truncate font-label text-label-lg text-on-surface">{s.activeWorkspaceName}</span>
+            <span className="block font-label text-label-sm text-on-surface-variant">
+              {s.myRole === 'owner' ? 'Owner' : 'Member'} · {agentCount} Agen
+            </span>
+          </span>
         </span>
-        <ChevronDown size={15} className="shrink-0 text-ink-3" aria-hidden />
+        <ChevronsUpDown size={16} className="shrink-0 text-on-surface-variant" aria-hidden />
       </button>
       {open && (
-        <div role="menu" className="overlay-enter absolute right-3 left-3 z-50 mt-1 rounded-[var(--radius-card)] bg-overlay p-1.5 shadow-overlay">
-          <CategoryLabel>Workspace Anda</CategoryLabel>
+        <div role="menu" className="overlay-enter absolute right-0 left-0 z-50 mt-1 rounded-md border border-outline-variant bg-surface p-1.5 shadow-overlay">
+          <div className="px-2 pt-1 pb-1 font-label text-label-sm text-on-surface-variant">Workspace Anda</div>
           <ul className="space-y-0.5">
             {s.me.workspaces.map((w) => {
               const active = w.id === s.me?.activeWorkspaceId;
@@ -195,19 +204,19 @@ function WorkspaceSwitcher() {
                     disabled={busyId === w.id}
                     onClick={() => void pick(w.id)}
                     className={cx(
-                      'flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-left text-sm hover:bg-hover',
-                      active && 'bg-accent-tint font-medium text-accent',
+                      'flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left font-body text-body-sm hover:bg-surface-container',
+                      active ? 'bg-primary-container font-label text-label-lg text-on-primary-container' : 'text-on-surface',
                     )}
                   >
                     <span className="min-w-0 flex-1 truncate">{w.name}</span>
-                    <span className="shrink-0 text-xs text-ink-3">{w.role === 'owner' ? 'Owner' : 'Member'}</span>
+                    <span className="shrink-0 font-label text-label-sm text-on-surface-variant">{w.role === 'owner' ? 'Owner' : 'Member'}</span>
                     {active && <Check size={15} className="shrink-0" aria-hidden />}
                   </button>
                 </li>
               );
             })}
           </ul>
-          <div className="mt-1 border-t border-line pt-1">
+          <div className="mt-1 border-t border-outline-variant pt-1">
             <CreateWorkspaceDialog onDone={() => setOpen(false)} />
           </div>
         </div>
@@ -218,7 +227,37 @@ function WorkspaceSwitcher() {
 
 export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const s = useStore();
-  const humanAgents = s.agents.filter((a) => a.kind !== 'human');
+  const nonHuman = s.agents.filter((a) => a.kind !== 'human');
+  const pendingApprovals = s.approvals.filter((a) => a.status === 'pending').length;
+  const openTasks = s.tasks.filter((t) => t.status === 'submitted' || t.status === 'working' || t.status === 'input_required').length;
+
+  const workingInRoom = (memberIds: string[]) =>
+    s.agents.filter((a) => memberIds.includes(a.id) && (a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking')).length;
+
+  const navItem = (key: string, view: View, label: string, Icon: typeof MessageSquare, badge?: ReactNode, markActive = true) => {
+    const active = markActive && s.view === view;
+    return (
+      <li key={key}>
+        <button
+          type="button"
+          aria-current={active ? 'page' : undefined}
+          onClick={() => { s.setView(view); onClose(); }}
+          className={cx(
+            'flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-2 transition-colors duration-[var(--motion-state)]',
+            active
+              ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
+              : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
+          )}
+        >
+          <span className="flex items-center gap-2">
+            <Icon size={16} className="shrink-0" aria-hidden />
+            {label}
+          </span>
+          {badge}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <>
@@ -226,153 +265,135 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
       <nav
         aria-label="Navigasi workspace"
         className={cx(
-          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col bg-sidebar transition-transform duration-[var(--motion-medium)]',
+          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col border-r border-outline-variant bg-surface-container-low transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
           'lg:static lg:translate-x-0',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex h-14 items-center gap-2 px-4">
-          <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-accent font-bold text-on-accent" aria-hidden>A</span>
-          <span className="text-[15px] font-semibold tracking-[-0.01em]">AstaMesh</span>
-          <span className="ml-auto lg:hidden">
-            <IconButton label="Tutup navigasi" onClick={onClose}><X size={18} /></IconButton>
-          </span>
-        </div>
+        <div className="flex flex-col gap-4 p-3 pb-2">
+          <div className="flex items-start gap-1">
+            <div className="min-w-0 flex-1">
+              <WorkspaceSwitcher />
+            </div>
+            <span className="mt-1 lg:hidden">
+              <IconButton label="Tutup navigasi" onClick={onClose}><X size={18} /></IconButton>
+            </span>
+          </div>
 
-        <WorkspaceSwitcher />
-
-        <div className="px-3 pb-1">
           <button
             type="button"
             onClick={() => document.dispatchEvent(new CustomEvent('astamesh:palette'))}
-            className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-input)] bg-sunken px-3 text-sm text-ink-3 shadow-[inset_0_0_0_1px_var(--border-hairline)] hover:text-ink-2"
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            <Search size={15} aria-hidden />
-            <span className="truncate whitespace-nowrap">Cari room, agent, aksi</span>
-            <kbd className="mono ml-auto shrink-0 rounded bg-raised px-1.5 py-0.5 text-[11px] whitespace-nowrap text-ink-2 shadow-card">Ctrl K</kbd>
+            <span className="flex items-center gap-2">
+              <Search size={16} className="shrink-0" aria-hidden />
+              <span className="font-body text-body-sm">Cari cepat...</span>
+            </span>
+            <kbd className="rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant">Ctrl+K</kbd>
           </button>
-        </div>
 
-        <div className="scroll-area flex-1 overflow-y-auto pb-3">
-          <div className="flex items-center justify-between pr-2">
-            <CategoryLabel>Rooms</CategoryLabel>
-            <CreateRoomDialog />
-          </div>
-          {s.loading ? <SkeletonRows rows={4} /> : (
-            <ul className="space-y-0.5 px-2">
-              {s.rooms.map((room) => {
-                const active = room.id === s.activeRoomId && s.view === 'chat';
-                return (
-                  <li key={room.id}>
-                    <button
-                      type="button"
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => { s.setActiveRoomId(room.id); onClose(); }}
-                      className={cx(
-                        'flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 py-1.5 text-left transition-colors duration-[var(--motion-fast)]',
-                        active ? 'bg-accent-tint text-accent' : 'text-ink hover:bg-hover',
-                      )}
-                    >
-                      <Hash size={15} className="shrink-0 text-ink-3" aria-hidden />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{room.name}</span>
-                        <span className="block truncate text-xs text-ink-3">{room.topic}</span>
-                      </span>
-                      {room.unread > 0 && (
-                        <span className="tnum shrink-0 text-xs font-semibold text-accent" aria-label={`${room.unread} pesan belum dibaca`}>
-                          {room.unread}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          <CategoryLabel>Agents</CategoryLabel>
-          {s.loading ? <SkeletonRows rows={4} /> : (
-            <ul className="space-y-0.5 px-2">
-              {humanAgents.map((a) => (
-                <li key={a.id}>
-                  <button
-                    type="button"
-                    onClick={() => { s.setView('agents'); onClose(); }}
-                    className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-button)] px-2 py-1.5 text-left transition-colors duration-[var(--motion-fast)] hover:bg-hover"
-                  >
-                    <Avatar agent={a} size={28} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-ink">{a.displayName}</span>
-                        <span
-                          className={cx('inline-block h-2 w-2 shrink-0 rounded-full', (a.aiState === 'tool-calling' || a.aiState === 'streaming') && 'pulse-dot')}
-                          style={{ background: a.status === 'online' ? 'var(--success)' : a.status === 'busy' ? 'var(--info)' : a.status === 'limited' ? 'var(--warning)' : 'var(--text-tertiary)' }}
-                          aria-hidden
-                        />
-                      </span>
-                      <span className="block truncate text-xs text-ink-3">
-                        {a.status === 'online' ? 'Online' : a.status === 'busy' ? 'Bekerja' : a.status === 'limited' ? 'Kuota menipis' : 'Offline'}
-                        {a.quotaRemaining != null && <span className="tnum"> · kuota {a.quotaRemaining}%</span>}
-                        {a.currentTask && <> · {a.currentTask}</>}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <CategoryLabel>Workspace</CategoryLabel>
-          <ul className="space-y-0.5 px-2">
-            {([
-              ['tasks', 'Tugas', ListChecks],
-              ['memory', 'Memori bersama', Brain],
-              ['agents', 'Semua agent', Bot],
-            ] as const).map(([v, label, Icon]) => (
-              <li key={v}>
-                <button
-                  type="button"
-                  aria-current={s.view === v ? 'page' : undefined}
-                  onClick={() => { s.setView(v); onClose(); }}
-                  className={cx(
-                    'flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-button)] px-2 text-sm transition-colors duration-[var(--motion-fast)]',
-                    s.view === v ? 'bg-accent-tint font-medium text-accent' : 'text-ink hover:bg-hover',
-                  )}
-                >
-                  <Icon size={15} className="text-ink-3" aria-hidden />
-                  {label}
-                </button>
-              </li>
-            ))}
+          <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
+            {navItem('ruang', 'chat', 'Ruang', MessageSquare)}
+            {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined)}
+            {navItem('memori', 'memory', 'Memori', Brain)}
+            {navItem('agent', 'agents', 'Agent', Bot)}
+            {navItem('persetujuan', 'chat', 'Persetujuan', ShieldCheck, pendingApprovals > 0 ? <NumericBadge value={pendingApprovals} label={`${pendingApprovals} persetujuan menunggu`} /> : undefined, false)}
+            {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
           </ul>
         </div>
 
-        <div className="border-t border-line p-3">
-          <div className="flex items-center gap-2.5">
-            <Avatar agent={s.agentById(s.meId)} size={30} />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{s.me?.user.displayName ?? s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
-              <p className="truncate text-xs text-ink-3">{s.me?.user.email ?? ''}</p>
+        <div className="scroll-area flex-1 overflow-y-auto px-3 pb-3">
+          <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
+            <div className="flex items-center justify-between px-2 py-1">
+              <span className="font-label text-label-sm text-on-surface-variant">Ruang Aktif</span>
+              <CreateRoomDialog />
             </div>
-            <IconButton
-              label={s.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}
-              onClick={() => s.setTheme(s.theme === 'dark' ? 'light' : 'dark')}
-            >
-              {s.theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-            </IconButton>
-            <IconButton label="Pengaturan" onClick={() => { s.setView('settings'); onClose(); }}>
-              <Settings size={17} />
-            </IconButton>
-            <IconButton label="Keluar" onClick={() => void s.logout()}>
-              <LogOut size={17} />
-            </IconButton>
+            {s.loading ? <SkeletonRows rows={4} /> : (
+              <ul className="space-y-0.5">
+                {s.rooms.map((room) => {
+                  const active = room.id === s.activeRoomId && s.view === 'chat';
+                  const working = workingInRoom(room.memberIds);
+                  return (
+                    <li key={room.id}>
+                      <button
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => { s.setActiveRoomId(room.id); onClose(); }}
+                        className={cx(
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)]',
+                          active
+                            ? 'border border-outline-variant bg-surface text-on-surface'
+                            : 'text-on-surface-variant hover:bg-surface-container',
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className={cx('font-mono text-mono-sm', active && 'text-primary')}>#</span>
+                          <span className={cx('truncate', active ? 'font-label text-label-lg' : 'font-body text-body-sm')}>{room.name}</span>
+                        </span>
+                        {working > 0 ? (
+                          <Chip tone="primary" className="shrink-0"><span className="font-mono text-mono-sm tnum">{working} aktif</span></Chip>
+                        ) : room.unread > 0 ? (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
+                        ) : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
-          <p className="tnum mt-2 truncate text-xs text-ink-3">
+
+          <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
+            <div className="px-2 py-1">
+              <span className="font-label text-label-sm text-on-surface-variant">Kehadiran Agen ({nonHuman.length})</span>
+            </div>
+            {s.loading ? <SkeletonRows rows={4} /> : (
+              <ul className="space-y-0.5">
+                {nonHuman.map((a) => (
+                  <li key={a.id}>
+                    <button
+                      type="button"
+                      onClick={() => { s.setView('agents'); onClose(); }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container"
+                      aria-label={`Agent ${a.displayName}, ${a.status === 'busy' ? 'bekerja' : a.status}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Avatar agent={a} size={24} />
+                        <span className="truncate font-mono text-mono-sm text-on-surface">{a.handle}</span>
+                      </span>
+                      <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        <div className="border-t border-outline-variant p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Avatar agent={s.agentById(s.meId)} size={32} />
+              <div className="min-w-0">
+                <p className="truncate font-label text-label-lg text-on-surface">{s.me?.user.displayName ?? s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
+                <p className="truncate font-label text-label-sm text-on-surface-variant">{s.me?.user.email ?? ''}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <IconButton
+                label={s.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}
+                onClick={() => s.setTheme(s.theme === 'dark' ? 'light' : 'dark')}
+              >
+                {s.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              </IconButton>
+              <IconButton label="Keluar dari akun" onClick={() => void s.logout()}>
+                <LogOut size={16} />
+              </IconButton>
+            </div>
+          </div>
+          <p className="tnum mt-2 truncate font-label text-label-sm text-on-surface-variant">
             {s.usage ? `${fmtNumber(s.usage.tokensToday)} token hari ini di workspace ini` : 'Memuat penggunaan…'}
           </p>
-          <Button variant="ghost" size="sm" className="mt-1 w-full justify-start" onClick={() => s.setView('agents')}>
-            <Plus size={15} aria-hidden /> Tambah agent
-          </Button>
         </div>
       </nav>
     </>

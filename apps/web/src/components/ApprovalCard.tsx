@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ShieldAlert, Check, X } from 'lucide-react';
+import { Check, TriangleAlert } from 'lucide-react';
 import type { Approval } from '../lib/types';
 import { useStore } from '../lib/store';
 import { Button } from './ui';
@@ -32,33 +32,46 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
 
   return (
     <section
-      className="rounded-[var(--radius-card)] bg-raised p-4 shadow-card"
-      style={{ boxShadow: 'inset 0 0 0 1px color-mix(in oklch, var(--warning) 45%, transparent), var(--shadow-card)' }}
+      className="flex flex-col gap-3 rounded-md border border-warning bg-surface-container-low p-4"
       aria-label={`Permintaan persetujuan: ${approval.actionTitle}`}
     >
-      <p className="flex items-center gap-2 text-sm font-semibold">
-        <ShieldAlert size={16} className="text-warning" aria-hidden />
-        Persetujuan aksi berisiko
-        <span className="tnum ml-auto text-xs font-normal text-ink-3">berakhir dalam {left}</span>
-      </p>
-      <p className="mt-2 text-base font-medium">{approval.actionTitle}</p>
-      <p className="mt-1 text-sm text-ink-2">
-        Diminta oleh {requester?.displayName ?? approval.requestedBy}. Konsekuensi: {approval.consequence}
-      </p>
-      <p className="mono mt-2 rounded-[var(--radius-input)] bg-sunken px-2.5 py-2 text-xs break-all text-ink-2">{approval.detail}</p>
+      <header className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-warning-container text-on-warning-container">
+            <TriangleAlert size={16} aria-hidden />
+          </span>
+          <h3 className="truncate font-label text-label-lg text-on-surface">
+            Persetujuan Diperlukan: {approval.actionTitle}
+          </h3>
+        </span>
+        <span className="shrink-0 font-mono text-mono-sm text-warning tnum">Kedaluwarsa {left}</span>
+      </header>
+
+      <div className="flex flex-col gap-2">
+        <code className="block overflow-x-auto rounded-sm border border-outline-variant bg-surface px-3 py-2 font-mono text-mono-sm break-all text-on-surface">
+          {approval.detail}
+        </code>
+        <p className="font-body text-body-sm text-on-surface-variant">
+          <strong className="text-on-surface">Pratinjau konsekuensi:</strong> {approval.consequence}
+        </p>
+        <p className="font-body text-body-sm text-on-surface-variant">
+          Diminta oleh {requester?.displayName ?? approval.requestedBy} ({requester?.handle ?? approval.requestedBy}).
+          Persetujuan terikat pada aksi persis ini dan hanya dieksekusi sekali.
+        </p>
+      </div>
+
       {s.myRole === 'owner' ? (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="primary" disabled={busy} onClick={() => void decide(true)}>
-            <Check size={15} aria-hidden /> Setujui aksi ini
+        <footer className="flex flex-wrap items-center gap-2 pt-1">
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void decide(true)}>
+            <Check size={14} aria-hidden /> Setujui Sekali
           </Button>
-          <Button variant="secondary" disabled={busy} onClick={() => void decide(false)}>
-            <X size={15} aria-hidden /> Tolak
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void decide(false)}>
+            Tolak
           </Button>
-        </div>
+        </footer>
       ) : (
-        <p className="mt-3 text-sm text-ink-2">Menunggu keputusan owner workspace.</p>
+        <p className="font-body text-body-sm text-on-surface-variant">Menunggu keputusan owner workspace.</p>
       )}
-      <p className="mt-2 text-xs text-ink-3">Persetujuan terikat pada aksi persis ini dan hanya dieksekusi sekali.</p>
     </section>
   );
 }

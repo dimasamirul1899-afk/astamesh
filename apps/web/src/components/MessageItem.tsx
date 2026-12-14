@@ -1,8 +1,11 @@
-import { memo, useState } from 'react';
-import { CheckCircle2, ChevronDown, Copy, Loader2, RotateCcw, RefreshCw, Play, ArrowRightLeft, AlertTriangle, Wrench, Check } from 'lucide-react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
+import {
+  AlertCircle, ArrowRight, ArrowRightLeft, Check, ChevronDown, ClipboardList, Copy, Loader2,
+  Play, RotateCcw, Shuffle, Wrench,
+} from 'lucide-react';
 import type { Message, ToolTrace } from '../lib/types';
 import { useStore } from '../lib/store';
-import { Avatar, Button, cx } from './ui';
+import { Avatar, Chip, agentColor, agentColorByHandle, cx } from './ui';
 import { fmtDuration, fmtTime } from '../lib/format';
 
 const AI_STATE_LABEL: Record<string, string> = {
@@ -10,45 +13,118 @@ const AI_STATE_LABEL: Record<string, string> = {
   'tool-calling': 'menjalankan alat', complete: 'selesai', error: 'gagal',
 };
 
-function TraceRow({ trace }: { trace: ToolTrace }) {
+/** Warnai @mention sesuai palet agent tujuan. */
+function renderMentions(text: string): ReactNode[] {
+  const parts = text.split(/(@[a-z0-9_-]+)/gi);
+  return parts.map((part, i) =>
+    part.startsWith('@') ? (
+      <span key={i} className="font-mono text-mono-md font-medium" style={{ color: agentColorByHandle(part) }}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
+function useElapsedSeconds(active: boolean, sinceIso: string): number {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const start = new Date(sinceIso).getTime();
+    const tick = () => setSecs(Math.max(0, (Date.now() - start) / 1000));
+    tick();
+    const t = setInterval(tick, 200);
+    return () => clearInterval(t);
+  }, [active, sinceIso]);
+  return secs;
+}
+
+function TraceRow({ trace, color }: { trace: ToolTrace; color: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-[var(--radius-input)] bg-sunken shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+    <div className="rounded-sm border border-outline-variant bg-surface-container-low">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="flex min-h-9 w-full cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left text-[13px]"
+        className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left"
       >
-        {trace.status === 'running'
-          ? <Loader2 size={14} className="shrink-0 animate-spin text-info" aria-hidden />
-          : trace.status === 'ok'
-            ? <CheckCircle2 size={14} className="shrink-0 text-success" aria-hidden />
-            : <AlertTriangle size={14} className="shrink-0 text-danger" aria-hidden />}
-        <Wrench size={13} className="shrink-0 text-ink-3" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-ink">{trace.title}</span>{' '}
-          <span className="mono text-xs text-ink-2">{trace.target}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {trace.status === 'running'
+            ? <Loader2 size={14} className="shrink-0 animate-spin" style={{ color }} aria-hidden />
+            : <Wrench size={14} className="shrink-0" style={{ color }} aria-hidden />}
+          <span className="min-w-0 truncate font-mono text-mono-sm text-on-surface">
+            {trace.title} <span className="text-on-surface-variant">{trace.target}</span>
+            {trace.status === 'ok' && trace.detail ? <span className="text-on-surface-variant"> → {trace.detail.split('\n')[0].slice(0, 60)}</span> : null}
+          </span>
         </span>
-        <span className="tnum shrink-0 text-xs text-ink-3">
-          {trace.status === 'running' ? 'berjalan…' : fmtDuration(trace.durationMs)}
+        <span className="flex shrink-0 items-center gap-1.5">
+          <span className="font-mono text-mono-sm text-on-surface-variant tnum">
+            {trace.status === 'running' ? 'berjalan…' : trace.status === 'error' ? 'gagal' : fmtDuration(trace.durationMs)}
+          </span>
+          <ChevronDown size={14} className={cx('text-on-surface-variant transition-transform duration-[var(--motion-state)]', open && 'rotate-180')} aria-hidden />
         </span>
-        <ChevronDown size={14} className={cx('shrink-0 text-ink-3 transition-transform duration-[var(--motion-fast)]', open && 'rotate-180')} aria-hidden />
       </button>
       {open && trace.detail && (
-        <p className="mono border-t border-line px-2.5 py-2 text-xs break-words text-ink-2">{trace.detail}</p>
+        <p className="border-t border-outline-variant px-3 pt-1 pb-2 font-mono text-mono-sm break-words text-on-surface-variant">{trace.detail}</p>
       )}
     </div>
   );
 }
 
-export const MessageItem = memo(function MessageItem({ message, onHandoff }: { message: Message; onHandoff: (m: Message) => void }) {
+function TaskUpdateCard({ message }: { message: Message }) {
+  const s = useStore();
+  const task = message.taskId ? s.tasks.find((t) => t.id === message.taskId) : undefined;
+  if (!task) return null;
+  const owner = s.agentById(task.ownerId);
+  const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
+  const chip =
+    task.status === 'completed' ? <Chip tone="success"><Check size={12} aria-hidden /> Selesai</Chip> :
+    task.status === 'failed' || task.status === 'rejected' ? <Chip tone="error">Gagal</Chip> :
+    task.status === 'input_required' ? <Chip tone="warning">Butuh masukan</Chip> :
+    task.status === 'working' ? <Chip tone="primary"><Loader2 size={12} aria-hidden /> Dikerjakan</Chip> :
+    <Chip tone="neutral">Diajukan</Chip>;
+  return (
+    <button
+      type="button"
+      onClick={() => { s.setSelectedTaskId(task.id); s.setView('tasks'); }}
+      className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 rounded-md border border-outline-variant bg-surface-container-low p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
+      aria-label={`Tugas: ${task.title}`}
+    >
+      <span className="flex min-w-0 items-center gap-3">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-outline-variant bg-surface text-primary">
+          <ClipboardList size={16} aria-hidden />
+        </span>
+        <span className="min-w-0">
+          <span className="flex items-center gap-2">
+            <span className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</span>
+            <span className="truncate font-label text-label-lg text-on-surface">{task.title}</span>
+          </span>
+          <span className="block font-body text-body-sm text-on-surface-variant">
+            Owner: {owner?.handle ?? '—'}{verifier ? ` → Verifier: ${verifier.handle}` : ''} · {task.evidence.length} bukti terlampir
+          </span>
+        </span>
+      </span>
+      {chip}
+    </button>
+  );
+}
+
+export const MessageItem = memo(function MessageItem({
+  message, onHandoff, hop,
+}: {
+  message: Message;
+  onHandoff: (m: Message) => void;
+  hop?: number;
+}) {
   const s = useStore();
   const [copied, setCopied] = useState(false);
   const sender = s.agentById(message.senderId);
   const isMe = message.senderId === s.meId;
-  const hue = sender?.hue ?? 215;
+  const color = agentColor(sender);
   const stateLabel = sender && !isMe ? AI_STATE_LABEL[sender.aiState] : '';
+  const elapsed = useElapsedSeconds(Boolean(message.streaming), message.createdAt);
 
   const copy = async () => {
     try { await navigator.clipboard.writeText(message.text); setCopied(true); setTimeout(() => setCopied(false), 1600); }
@@ -56,99 +132,149 @@ export const MessageItem = memo(function MessageItem({ message, onHandoff }: { m
   };
 
   if (message.kind === 'system') {
-    return <p className="py-1 text-center text-xs text-ink-3">{message.text}</p>;
+    return (
+      <div className="flex items-center justify-center gap-2 py-1" role="note">
+        <span className="h-px flex-1 bg-outline-variant" aria-hidden />
+        <span className="px-2 font-label text-label-sm text-on-surface-variant">{message.text}</span>
+        <span className="h-px flex-1 bg-outline-variant" aria-hidden />
+      </div>
+    );
+  }
+
+  if (message.kind === 'error') {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-error bg-error-container px-3 py-2" role="alert">
+        <span className="flex min-w-0 items-center gap-2">
+          <AlertCircle size={16} className="shrink-0 text-on-error-container" aria-hidden />
+          <span className="min-w-0 truncate font-body text-body-sm text-on-error-container">
+            {message.errorId && <span className="font-mono text-mono-sm font-medium">{message.errorId}</span>}
+            {message.errorId ? ' · ' : ''}{message.text}
+          </span>
+        </span>
+        {sender && !isMe && (
+          <button
+            type="button"
+            onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} ulangi jawaban terakhir`)}
+            className="cursor-pointer rounded-xs border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface hover:bg-surface-container"
+          >
+            Coba Lagi
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (message.kind === 'task_update' && message.taskId && s.tasks.some((t) => t.id === message.taskId)) {
+    return <TaskUpdateCard message={message} />;
   }
 
   if (isMe) {
     return (
-      <article className="flex justify-end" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
-        <div className="max-w-[72ch]">
-          <div className="rounded-[var(--radius-card)] rounded-br-[4px] bg-sunken px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-            <p className="text-base leading-[1.55] whitespace-pre-wrap break-words">{message.text}</p>
-          </div>
-          <p className="tnum mt-1 text-right text-xs text-ink-3">
-            {fmtTime(message.createdAt)}
-            {message.sendState === 'queued' && ' · antre terkirim'}
-            {message.sendState === 'failed' && ' · gagal terkirim'}
+      <article className="flex items-start gap-3" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
+        <Avatar agent={sender} size={32} />
+        <div className="min-w-0 flex-1">
+          <p className="flex items-baseline gap-2">
+            <span className="font-label text-label-lg text-on-surface">{sender?.displayName ?? 'Anda'}</span>
+            <span className="font-mono text-mono-sm text-on-surface-variant tnum">{fmtTime(message.createdAt)}</span>
           </p>
+          <p className="mt-0.5 font-body text-body-md whitespace-pre-wrap break-words text-on-surface">{renderMentions(message.text)}</p>
+          {(message.sendState === 'queued' || message.sendState === 'failed') && (
+            <p className={cx('mt-0.5 font-label text-label-sm', message.sendState === 'failed' ? 'text-error' : 'text-on-surface-variant')}>
+              {message.sendState === 'queued' ? 'Antre terkirim' : 'Gagal terkirim'}
+            </p>
+          )}
         </div>
       </article>
     );
   }
 
+  const traceActive = message.streaming || sender?.aiState === 'tool-calling';
+  const handoffTarget = message.handoffTo ? s.agentById(message.handoffTo) : undefined;
+
   return (
     <article
-      className="relative flex gap-3 pl-3"
-      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 96px' }}
+      className="flex flex-col gap-3 border-l-2 pl-3"
+      style={{
+        contentVisibility: 'auto',
+        containIntrinsicSize: 'auto 96px',
+        borderColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
+      }}
       aria-label={`Pesan dari ${sender?.displayName ?? 'agent'}`}
     >
-      {/* Signature: jejak aktivitas agent 2px */}
-      <span
-        aria-hidden
-        className="absolute top-1 bottom-1 left-0 w-[2px] rounded-full"
-        style={{ background: `oklch(62% 0.1 ${hue})`, opacity: message.streaming || sender?.aiState === 'tool-calling' ? 1 : 0.35 }}
-      />
-      <Avatar agent={sender} size={30} />
-      <div className="min-w-0 max-w-[72ch] flex-1">
-        <p className="flex flex-wrap items-baseline gap-x-2">
-          <span className="text-sm font-semibold">{sender?.displayName ?? message.senderId}</span>
-          <span className="text-xs text-ink-3">{sender?.handle}</span>
-          <span className="tnum text-xs text-ink-3">{fmtTime(message.createdAt)}</span>
-          {message.kind === 'handoff' && (
-            <span className="inline-flex items-center gap-1 rounded-[var(--radius-input)] bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent">
-              <ArrowRightLeft size={11} aria-hidden /> Handoff{message.handoffTo ? ` ke ${s.agentById(message.handoffTo)?.handle ?? message.handoffTo}` : ''}
-            </span>
-          )}
-          {message.streaming && stateLabel && (
-            <span className="text-xs text-info" role="status">{stateLabel}…</span>
-          )}
-        </p>
+      {message.toolTraces && message.toolTraces.length > 0 && (
+        <div className="space-y-1.5" aria-busy={message.toolTraces.some((t) => t.status === 'running')}>
+          {message.toolTraces.map((t) => <TraceRow key={t.id} trace={t} color={color} />)}
+        </div>
+      )}
 
-        {message.toolTraces && message.toolTraces.length > 0 && (
-          <div className="mt-2 space-y-1.5" aria-busy={message.toolTraces.some((t) => t.status === 'running')}>
-            {message.toolTraces.map((t) => <TraceRow key={t.id} trace={t} />)}
+      <div className="flex items-start gap-3">
+        <Avatar agent={sender} size={32} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="flex flex-wrap items-baseline gap-2">
+              <span className="font-label text-label-lg" style={{ color }}>{sender?.displayName ?? message.senderId}</span>
+              <span className="font-mono text-mono-sm text-on-surface-variant">
+                {sender?.handle} · <span className="tnum">{fmtTime(message.createdAt)}</span>
+              </span>
+            </p>
+            {message.streaming && (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-primary" role="status">
+                <Loader2 size={14} className="animate-spin" aria-hidden />
+                <span className="font-mono text-mono-sm tnum">
+                  {stateLabel ? `${stateLabel.charAt(0).toUpperCase()}${stateLabel.slice(1)}` : 'Menulis'} · {elapsed.toFixed(1).replace('.', ',')} dtk
+                </span>
+              </span>
+            )}
           </div>
-        )}
 
-        {message.text && (
-          <p className="mt-1.5 text-base leading-[1.55] whitespace-pre-wrap break-words" aria-live={message.streaming ? 'polite' : undefined}>
-            {message.text}
-            {message.streaming && <span className="stream-caret" aria-hidden />}
-          </p>
-        )}
-        {message.streaming && !message.text && (
-          <p className="mt-1.5 flex items-center gap-2 text-sm text-ink-2" role="status">
-            <span className="pulse-dot inline-block h-2 w-2 rounded-full bg-info" aria-hidden />
-            {sender?.displayName} sedang {stateLabel || 'bekerja'}…
-          </p>
-        )}
+          {message.text && (
+            <p className="mt-1 font-body text-body-md whitespace-pre-wrap break-words text-on-surface" aria-live={message.streaming ? 'polite' : undefined}>
+              {renderMentions(message.text)}
+              {message.streaming && <span className="stream-caret" aria-hidden />}
+            </p>
+          )}
+          {message.streaming && !message.text && (
+            <p className="mt-1 flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">
+              <span className="pulse-dot inline-block h-2 w-2 rounded-full" style={{ background: color }} aria-hidden />
+              {sender?.displayName} sedang {stateLabel || 'bekerja'}…
+            </p>
+          )}
 
-        {message.kind === 'error' && (
-          <p className="mt-2 flex items-center gap-2 text-sm text-danger" role="alert">
-            <AlertTriangle size={15} aria-hidden /> {message.text}
-            {message.errorId && <span className="mono text-xs">({message.errorId})</span>}
-          </p>
-        )}
+          {message.kind === 'handoff' && handoffTarget && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface-container-low px-3 py-2">
+              <span className="flex min-w-0 items-center gap-2">
+                {hop != null && (
+                  <span className="rounded-xs bg-surface-container px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">Hop #{hop}</span>
+                )}
+                <span className="font-mono text-mono-sm font-medium" style={{ color }}>{sender?.handle}</span>
+                <ArrowRight size={14} className="shrink-0 text-on-surface-variant" aria-hidden />
+                <span className="font-mono text-mono-sm font-medium" style={{ color: agentColor(handoffTarget) }}>{handoffTarget.handle}</span>
+                <span className="truncate font-body text-body-sm text-on-surface-variant">Intent: Handoff</span>
+              </span>
+              <Chip tone="success"><Check size={12} aria-hidden /> Diterima</Chip>
+            </div>
+          )}
 
-        {!message.streaming && message.text && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1 opacity-0 transition-opacity duration-[var(--motion-fast)] focus-within:opacity-100 hover:opacity-100">
-            <Button variant="ghost" size="sm" onClick={copy} aria-label="Salin pesan">
-              {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} ulangi jawaban terakhir`)} aria-label="Ulangi jawaban">
-              <RotateCcw size={13} aria-hidden /> Ulangi
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban">
-              <RefreshCw size={13} aria-hidden /> Buat variasi
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban">
-              <Play size={13} aria-hidden /> Lanjutkan
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain">
-              <ArrowRightLeft size={13} aria-hidden /> Handoff
-            </Button>
-          </div>
-        )}
+          {!message.streaming && message.text && (
+            <div className="mt-1 flex flex-wrap items-center gap-1 pt-1 opacity-0 transition-opacity duration-[var(--motion-state)] focus-within:opacity-100 hover:opacity-100 max-md:opacity-100">
+              <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+                {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
+              </button>
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+                <RotateCcw size={14} aria-hidden /> Coba Ulang
+              </button>
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+                <Shuffle size={14} aria-hidden /> Buat Variasi
+              </button>
+              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+                <Play size={14} aria-hidden /> Lanjutkan
+              </button>
+              <button type="button" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+                <ArrowRightLeft size={14} aria-hidden /> Handoff
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </article>
   );
