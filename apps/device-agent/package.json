@@ -5,7 +5,7 @@
   "dependencies": {
     "ws": "^8.18.0"
   },
-  "description": "AstaMesh Device Agent — hubungkan PC/perangkat ini ke akun AstaMesh untuk remote perintah dari mana saja.",
+  "description": "AstaMesh Device Agent \u2014 hubungkan PC/perangkat ini ke akun AstaMesh untuk remote perintah dari mana saja.",
   "engines": {
     "node": ">=18"
   },
@@ -16,5 +16,5 @@
     "start": "node agent.mjs"
   },
   "type": "module",
-  "version": "0.8.0"
+  "version": "0.8.1"
 }

@@ -255,6 +255,9 @@ export const secretSchema = z.object({
 
 export const createMuseAccountSchema = z.object({
   label: z.string().trim().min(1, 'label wajib diisi').max(80),
+  // 'brain' = akun otak agent (login → sesi dipakai agent otomatis).
+  // 'manual' = slot browser manual saja, tidak pernah menjadi otak agent.
+  mode: z.enum(['brain', 'manual']).default('brain'),
 });
 
 const wireGuardConfig = z.string().trim().min(1).max(32_768);

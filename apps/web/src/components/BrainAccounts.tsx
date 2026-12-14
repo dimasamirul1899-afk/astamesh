@@ -10,6 +10,193 @@ import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate } from '../lib/ty
 
 const sectionCls = 'glass-card rounded-lg p-5';
 
+/**
+ * Alur login Muse terpandu: satu tombol membuka muse.ai, lalu sesi
+ * dihubungkan menjadi akun otak agent. Di engine lokal browser slot
+ * terbuka otomatis dan sesi diadopsi satu klik; di web publik user
+ * login di tab muse.ai lalu menempel cookie sesi.
+ */
+export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }: {
+  brainAccounts: MuseAccount[];
+  onConnected: (account: MuseAccount) => void;
+  onAccountsChanged?: (accounts: MuseAccount[]) => void;
+}) {
+  const s = useStore();
+  const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
+  const [step, setStep] = useState<'idle' | 'waiting'>('idle');
+  const [pending, setPending] = useState<MuseAccount | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cookieText, setCookieText] = useState('');
+  const [error, setError] = useState('');
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    s.client.museLoginConfig()
+      .then((c) => { if (mounted) setManualAvailable(c.manualLoginAvailable); })
+      .catch(() => { if (mounted) setManualAvailable(false); });
+    return () => { mounted = false; if (pollRef.current) clearInterval(pollRef.current); };
+  }, [s.client]);
+
+  const refresh = async (): Promise<MuseAccount[]> => {
+    const list = await s.client.listMuseAccounts();
+    onAccountsChanged?.(list);
+    return list;
+  };
+
+  const finishIfConnected = (account: MuseAccount): boolean => {
+    setPending(account);
+    if (account.status === 'connected') {
+      setStep('idle');
+      setError('');
+      s.toast(`Akun Muse "${account.label}" terhubung. Agent siap dibuat.`, 'success');
+      onConnected(account);
+      return true;
+    }
+    return false;
+  };
+
+  const pollUntilConnected = (id: string) => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    let tries = 0;
+    pollRef.current = setInterval(() => {
+      tries++;
+      if (tries > 40) { if (pollRef.current) clearInterval(pollRef.current); return; }
+      void refresh().then((list) => {
+        const found = list.find((a) => a.id === id);
+        if (found && finishIfConnected(found) && pollRef.current) clearInterval(pollRef.current);
+      }).catch(() => {});
+    }, 3000);
+  };
+
+  const start = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      let account = pending ?? brainAccounts.find((a) => a.status !== 'connected') ?? null;
+      if (!account) {
+        const n = brainAccounts.length + 1;
+        account = await s.client.createMuseAccount(n > 1 ? `Akun Muse ${n}` : 'Akun Muse', 'brain');
+        await refresh().catch(() => {});
+      }
+      setPending(account);
+      if (manualAvailable) {
+        await s.client.connectMuseAccount(account.id);
+        s.toast('Browser Muse dibuka. Login dengan akun Meta milikmu di jendela itu.', 'success');
+      } else {
+        window.open('https://muse.ai', '_blank', 'noopener');
+        await s.client.connectMuseAccount(account.id).catch(() => {});
+      }
+      setStep('waiting');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setError(e.message ?? 'Gagal memulai login Muse.');
+      s.toast(e.message ?? 'Gagal memulai login Muse.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  const adopt = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError('');
+    try {
+      const account = await s.client.adoptManualMuse(pending.id);
+      if (!finishIfConnected(account)) {
+        setError(account.lastError ?? 'Sesi belum terhubung. Pastikan login di browser slot selesai, lalu coba lagi.');
+        pollUntilConnected(account.id);
+      }
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setError(e.message ?? 'Adopsi sesi gagal.');
+    } finally { setBusy(false); }
+  };
+
+  const submitCookie = async () => {
+    if (!pending || !cookieText.trim()) return;
+    setBusy(true);
+    setError('');
+    const cookies = cookieText;
+    setCookieText('');
+    try {
+      let account = await s.client.importMuseCookies(pending.id, cookies);
+      if (account.status !== 'connected') account = await s.client.testMuseAccount(pending.id);
+      if (!finishIfConnected(account)) {
+        setError(account.lastError ?? 'Sesi belum terhubung. Periksa cookie yang ditempel lalu coba lagi.');
+        pollUntilConnected(account.id);
+      }
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setError(e.message ?? 'Cookie gagal dihubungkan.');
+    } finally { setBusy(false); }
+  };
+
+  const status = pending ? (MUSE_STATUS[pending.status] ?? { label: pending.status, tone: 'neutral' as const }) : null;
+
+  return (
+    <div className="glass-soft space-y-3 rounded-lg p-3.5" aria-label="Alur login Muse">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-label text-label-lg text-on-surface">Login Muse</span>
+        {status && <Chip tone={status.tone}>{status.label}</Chip>}
+        {pending && <span className="font-body text-body-sm text-on-surface-variant">{pending.label}</span>}
+      </div>
+      {step === 'idle' && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            {manualAvailable
+              ? 'Klik tombol di bawah — browser akan terbuka langsung ke muse.ai. Login dengan akun Meta milikmu, kembali ke sini, lalu klik "Saya sudah login".'
+              : 'Klik tombol di bawah — tab muse.ai akan terbuka. Login dengan akun Meta milikmu, lalu tempel cookie sesinya di langkah berikutnya.'}
+          </p>
+          <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
+            <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
+          </Button>
+        </>
+      )}
+      {step === 'waiting' && manualAvailable && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Browser slot sudah terbuka ke muse.ai. Selesaikan login di jendela itu (email + verifikasi akun Meta),
+            lalu klik tombol di bawah — sesi loginmu langsung dihubungkan menjadi otak agent.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" disabled={busy} onClick={() => void adopt()}>
+              {busy ? 'Menghubungkan…' : 'Saya sudah login'}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void start()}>Buka browser lagi</Button>
+          </div>
+        </>
+      )}
+      {step === 'waiting' && !manualAvailable && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Di tab muse.ai yang terbuka, selesaikan login. Lalu salin cookie sesinya: buka DevTools (F12) →
+            Application → Cookies → muse.ai → salin nilai <code className="font-mono text-mono-sm">hatch_sess</code>,
+            atau ekspor semua cookie sebagai JSON. Tempel di bawah ini — cookie hanya dikirim ke engine milikmu
+            dan tidak ditampilkan lagi.
+          </p>
+          <Field label="Cookie sesi muse.ai">
+            <textarea
+              value={cookieText}
+              onChange={(e) => setCookieText(e.target.value)}
+              className={inputCls + ' min-h-20 font-mono text-mono-sm'}
+              placeholder="hatch_sess=… atau JSON ekspor cookie"
+              autoComplete="off"
+            />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" disabled={busy || !cookieText.trim()} onClick={() => void submitCookie()}>
+              {busy ? 'Menghubungkan…' : 'Hubungkan'}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => window.open('https://muse.ai', '_blank', 'noopener')}>
+              Buka muse.ai lagi
+            </Button>
+          </div>
+        </>
+      )}
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+    </div>
+  );
+}
+
 export function MuseAccountsSection() {
   const s = useStore();
   const [accounts, setAccounts] = useState<MuseAccount[] | null>(null);
@@ -18,6 +205,7 @@ export function MuseAccountsSection() {
   const [vpnBusy, setVpnBusy] = useState(false);
   const [loginAvailable, setLoginAvailable] = useState(false);
   const [label, setLabel] = useState('');
+  const [mode, setMode] = useState<'brain' | 'manual'>('brain');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -56,24 +244,61 @@ export function MuseAccountsSection() {
     setBusyId(id);
     try {
       await s.client.connectMuseAccount(id);
-      s.toast('Browser slot dibuka. Masuk sendiri di situs resmi Muse dengan email akun Meta milikmu.', 'success');
+      s.toast('Browser Muse dibuka. Masuk sendiri di situs resmi Muse dengan email akun Meta milikmu.', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Gagal membuka slot Muse.', 'error', e.errorId);
+      s.toast(e.message ?? 'Gagal membuka login Muse.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
+  const adopt = async (id: string) => {
+    setBusyId(id);
+    try {
+      const account = await s.client.adoptManualMuse(id);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Adopsi sesi gagal.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
+  const testAccount = async (id: string) => {
+    setBusyId(id);
+    try {
+      const account = await s.client.testMuseAccount(id);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Tes sesi gagal.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
+  const importCookie = async (id: string, cookies: string) => {
+    setBusyId(id);
+    try {
+      const account = await s.client.importMuseCookies(id, cookies);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Impor cookie gagal.', 'error', e.errorId);
     } finally { setBusyId(null); }
   };
 
   const addAccount = async () => {
     setAdding(true);
     try {
-      const account = await s.client.createMuseAccount(label.trim());
+      const account = await s.client.createMuseAccount(label.trim(), mode);
       setAccounts((list) => [...(list ?? []), account]);
       setLabel('');
-      const next = account.network.profile ? 'Buka login untuk masuk di browser lokal.' : 'Impor profil WireGuard untuk memakai VPN.';
-      s.toast(loginAvailable ? 'Slot Muse dibuat. ' + next : 'Slot tersimpan. Login browser tidak tersedia pada koneksi engine ini.', 'success');
+      s.toast(mode === 'brain'
+        ? 'Akun otak agent dibuat. Klik "Buka login Muse" untuk menghubungkannya.'
+        : 'Slot manual dibuat. Klik "Buka login Muse" untuk masuk di browser lokal.', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Gagal membuat slot Muse.', 'error', e.errorId);
+      s.toast(e.message ?? 'Gagal membuat akun Muse.', 'error', e.errorId);
     } finally { setAdding(false); }
   };
 
@@ -83,27 +308,32 @@ export function MuseAccountsSection() {
       await s.client.deleteMuseAccount(id);
       setAccounts((list) => (list ?? []).filter((a) => a.id !== id));
       setConfirmDeleteId(null);
-      s.toast('Slot Muse dan profil lokalnya dihapus.', 'success');
+      s.toast('Akun Muse dan profil lokalnya dihapus.', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Gagal menghapus slot Muse.', 'error', e.errorId);
+      s.toast(e.message ?? 'Gagal menghapus akun Muse.', 'error', e.errorId);
     } finally { setBusyId(null); }
   };
 
   return (
     <section aria-label="Akun Muse" className={sectionCls}>
-      <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Slot login Muse</h2>
+      <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Akun Muse</h2>
       <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Satu slot memakai satu profil browser terpisah. Pemilik engine desktop lokal membuka situs resmi Muse, lalu memasukkan
-        email dan verifikasi akun Meta langsung di sana. AstaMesh tidak membaca login atau mengimpor cookie.
+        Ada dua mode akun. <strong>Akun otak agent</strong> bisa dipilih sebagai otak saat membuat agent — login sekali,
+        agent langsung bisa menjawab. <strong>Slot manual</strong> hanya membuka browser muse.ai terpisah untuk dipakai
+        sendiri dan tidak pernah menjadi otak agent.
       </p>
       <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Fitur ini tidak berjalan di engine publik. Login browser tidak menghubungkan akun sebagai brain otomatis di workspace.
+        Login selalu dilakukan sendiri di situs resmi muse.ai dengan akun Meta milikmu. AstaMesh tidak pernah meminta
+        kata sandi atau kode verifikasi.
       </p>
-      {!loginAvailable && <p role="status" className="mt-2 font-body text-body-sm text-on-surface-variant">
-        Login Muse tidak tersedia pada koneksi ini. Aplikasi desktop yang terhubung ke engine publik juga memiliki batas ini.
-        Untuk login manual, gunakan engine lokal yang diaktifkan pemilik sesuai panduan pengaturan. Untuk agent yang menjawab di room, gunakan API model atau Gemini CLI yang sudah terhubung.
-      </p>}
+      <div className="mt-3">
+        <MuseLoginFlow
+          brainAccounts={accounts.filter((a) => !a.manualOnly)}
+          onConnected={(account) => setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)))}
+          onAccountsChanged={setAccounts}
+        />
+      </div>
 
       {loginAvailable && (
         <div className="glass-soft mt-4 space-y-2 rounded-lg p-3.5">
@@ -133,33 +363,52 @@ export function MuseAccountsSection() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-label text-label-lg text-on-surface">{a.label}</span>
                 <Chip tone={MUSE_STATUS[a.status]?.tone ?? 'neutral'}>{MUSE_STATUS[a.status]?.label ?? a.status}</Chip>
+                {a.manualOnly
+                  ? <Chip tone="neutral">Slot manual — bukan otak agent</Chip>
+                  : <Chip tone="primary">Otak agent</Chip>}
               </div>
               <MuseUsageSection accountId={a.id} />
               <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy}
                 onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
               />
               <div className="mt-2.5 flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" disabled={busy || !loginAvailable || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>
+                <Button size="sm" variant="secondary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>
                   {busy ? 'Memproses…' : 'Buka login Muse'}
                 </Button>
+                {!a.manualOnly && loginAvailable && (
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void adopt(a.id)}>
+                    Saya sudah login
+                  </Button>
+                )}
+                {!a.manualOnly && (
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => void testAccount(a.id)}>
+                    <PlugZap size={13} aria-hidden /> Tes
+                  </Button>
+                )}
                 {confirmDeleteId === a.id ? (
                   <>
                     <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(a.id)}>
-                      <Trash2 size={13} aria-hidden /> Ya, hapus slot dan profil
+                      <Trash2 size={13} aria-hidden /> Ya, hapus akun dan profil
                     </Button>
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Batal</Button>
                   </>
                 ) : (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(a.id)}>
-                    <Trash2 size={13} aria-hidden /> Hapus slot
+                    <Trash2 size={13} aria-hidden /> Hapus akun
                   </Button>
                 )}
               </div>
+              {!a.manualOnly && !loginAvailable && (
+                <MuseCookieImport disabled={busy} onImport={(cookies) => importCookie(a.id, cookies)} />
+              )}
+              {a.lastError && a.status !== 'connected' && (
+                <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">{a.lastError}</p>
+              )}
             </li>
           );
         })}
         {accounts.length === 0 && (
-          <li className="font-body text-body-sm text-on-surface-variant">Belum ada slot Muse.</li>
+          <li className="font-body text-body-sm text-on-surface-variant">Belum ada akun Muse. Klik "Login Muse" di atas untuk menghubungkan akun pertamamu.</li>
         )}
       </ul>
 
@@ -167,8 +416,14 @@ export function MuseAccountsSection() {
         <Field label="Label akun" hint="Nama bebas untuk membedakan akun, misalnya Akun Utama.">
           <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Akun Utama" required />
         </Field>
+        <Field label="Mode akun" hint="Otak agent bisa dipilih saat membuat agent. Slot manual hanya browser muse.ai terpisah.">
+          <select value={mode} onChange={(e) => setMode(e.target.value as 'brain' | 'manual')} className={inputCls}>
+            <option value="brain">Otak agent (disarankan)</option>
+            <option value="manual">Slot manual saja</option>
+          </select>
+        </Field>
         <Button type="submit" variant="primary" disabled={adding || vpnBusy || !label.trim()}>
-          {adding ? 'Membuat…' : 'Buat slot'}
+          {adding ? 'Membuat…' : 'Buat akun'}
         </Button>
       </form>
     </section>
@@ -183,6 +438,43 @@ const MUSE_STATUS: Record<string, { label: string; tone: 'success' | 'warning' |
   disconnected: { label: 'Belum terhubung', tone: 'neutral' },
   error: { label: 'Error', tone: 'error' },
 };
+
+/** Inline cookie import for brain accounts on the public web engine. */
+function MuseCookieImport({ disabled, onImport }: { disabled: boolean; onImport: (cookies: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  if (!open) {
+    return (
+      <div className="mt-2">
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setOpen(true)}>
+          Tempel cookie sesi
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 space-y-2">
+      <p className="font-body text-body-sm text-on-surface-variant">
+        Login dulu di muse.ai, lalu salin cookie <code className="font-mono text-mono-sm">hatch_sess</code> dari
+        DevTools → Application → Cookies, atau ekspor JSON. Cookie hanya dikirim ke engine milikmu.
+      </p>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className={inputCls + ' min-h-16 font-mono text-mono-sm'}
+        placeholder="hatch_sess=… atau JSON ekspor cookie"
+        autoComplete="off"
+        aria-label="Cookie sesi muse.ai"
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="primary" disabled={disabled || !text.trim()} onClick={() => { const v = text; setText(''); void onImport(v); }}>
+          Hubungkan
+        </Button>
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={() => { setText(''); setOpen(false); }}>Batal</Button>
+      </div>
+    </div>
+  );
+}
 
 /** Measured usage estimates (chars/4) from AstaMesh runs. Remaining
  * quota is not invented: Muse provides no verified usage endpoint. */

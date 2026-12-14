@@ -12,6 +12,7 @@ import {
   createAgentSchema,
   createGeminiCliAccountSchema,
   createMuseAccountSchema,
+  importMuseCookiesSchema,
   museDefaultVpnSchema,
   museNetworkSchema,
   deviceExecSchema,
@@ -241,7 +242,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.8.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.8.1' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -538,7 +539,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.8.0',
+    version: '0.8.1',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -562,7 +563,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
       }
       if (muse.isManualOnlyAccount(accountId, req.auth!.userId)) {
-        return fail(reply, 400, 'Slot login manual tidak bisa digunakan sebagai brain otomatis. Gunakan API model resmi.');
+        return fail(reply, 400, 'Akun slot manual tidak bisa menjadi otak agent. Gunakan akun mode otak agent — login dari form Tambah Agent.');
       }
     }
     if (parsed.data.brainType === 'gemini-cli') {
@@ -606,7 +607,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
         }
         if (muse.isManualOnlyAccount(accountId, req.auth!.userId)) {
-          return fail(reply, 400, 'Slot login manual tidak bisa digunakan sebagai brain otomatis. Gunakan API model resmi.');
+          return fail(reply, 400, 'Akun slot manual tidak bisa menjadi otak agent. Gunakan akun mode otak agent — login dari form Tambah Agent.');
         }
       }
     }
@@ -751,7 +752,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const parsed = createMuseAccountSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const userId = req.auth!.userId;
-    const account = muse.createAccount(parsed.data.label, userId, true);
+    const account = muse.createAccount(parsed.data.label, userId, parsed.data.mode === 'manual');
     return reply.code(201).send({ account });
   });
 
@@ -759,24 +760,74 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     try {
       const id = (req.params as { id: string }).id;
       const user = req.auth!;
-      if (!muse.getAccount(id, user.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-      if (!manualLoginAvailable(req)) {
-        return fail(reply, 403, 'Login Muse hanya tersedia pada engine desktop lokal yang diaktifkan pemilik.');
+      const existing = muse.getAccount(id, user.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        // Slot manual: hanya browser lokal pemilik engine (gerbang lama).
+        if (!manualLoginAvailable(req)) {
+          return fail(reply, 403, 'Login Muse hanya tersedia pada engine desktop lokal yang diaktifkan pemilik.');
+        }
+        return { account: await muse.openManualProfile(id, user.userId) };
       }
-      const account = await muse.openManualProfile(id, user.userId);
-      return { account };
+      // Akun otak agent: di engine lokal buka browser slot (sesi diadopsi
+      // lewat /adopt-manual); di web publik siapkan sesi engine, user
+      // login di muse.ai lalu menempel cookie.
+      if (manualLoginAvailable(req)) {
+        return { account: await muse.openManualProfile(id, user.userId) };
+      }
+      return { account: await muse.startConnect(id, user.userId) };
     } catch (err) {
       return museFail(reply, err);
     }
   });
 
-  for (const action of ['cookies', 'test']) {
-    app.post(`/api/muse-accounts/:id/${action}`, { preHandler: sessionOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts/:id/adopt-manual', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
       const id = (req.params as { id: string }).id;
-      if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-      return fail(reply, 410, 'Impor cookie dan tes otomatis tidak tersedia. Gunakan login manual di browser lokal.');
-    });
-  }
+      const user = req.auth!;
+      const existing = muse.getAccount(id, user.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Akun slot manual tidak bisa diadopsi menjadi otak agent. Buat akun mode otak agent dari form Tambah Agent.');
+      }
+      if (!manualLoginAvailable(req)) {
+        return fail(reply, 403, 'Adopsi sesi hanya tersedia pada engine desktop lokal yang diaktifkan pemilik.');
+      }
+      return { account: await muse.adoptManualSession(id, user.userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/cookies', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = muse.getAccount(id, req.auth!.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Impor cookie tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.');
+      }
+      const parsed = importMuseCookiesSchema.safeParse(req.body);
+      if (!parsed.success) return zodFail(reply, parsed.error.issues);
+      return { account: await muse.importCookies(id, parsed.data.cookies, req.auth!.userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = muse.getAccount(id, req.auth!.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Tes otomatis tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.');
+      }
+      return { account: await muse.verify(id, req.auth!.userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
 
   app.delete('/api/muse-accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
     try {

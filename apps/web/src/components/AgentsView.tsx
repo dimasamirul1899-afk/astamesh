@@ -4,7 +4,7 @@ import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 import type { GeminiCliAccount, MuseAccount } from '../lib/types';
-import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
+import { GeminiCliSection, MuseAccountsSection, MuseLoginFlow } from './BrainAccounts';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
   const s = useStore();
@@ -20,6 +20,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [museAccountId, setMuseAccountId] = useState('');
+  const [showMuseLogin, setShowMuseLogin] = useState(false);
   const [threadMode, setThreadMode] = useState<'side' | 'main'>('side');
   const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
   const [geminiAccountId, setGeminiAccountId] = useState('');
@@ -29,9 +30,9 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     s.client.listMuseAccounts()
       .then((list) => {
         if (!alive) return;
-        const eligible = list.filter((a) => a.status === 'connected');
-        setMuseAccounts(eligible);
-        setMuseAccountId(eligible[0]?.id ?? '');
+        setMuseAccounts(list);
+        const connected = list.filter((a) => !a.manualOnly && a.status === 'connected');
+        setMuseAccountId(connected[0]?.id ?? '');
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
     s.client.listGeminiAccounts()
@@ -114,28 +115,53 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             </Field>
           </>
         )}
-        {brain === 'muse-session' && (
-          <>
-            <Field
-              label="Akun Muse"
-              hint={museAccounts.length === 0
-                ? 'Tidak ada sesi brain Muse legacy yang terhubung. Slot login manual tidak menjalankan agent; gunakan adapter API resmi.'
-                : 'Satu akun Muse melayani satu agent pada satu waktu (antrean per akun). Agent baru menjawab setelah akun berstatus Terhubung.'}
-            >
-              <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls} disabled={museAccounts.length === 0}>
-                {museAccounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.label}{a.status === 'connected' ? '' : ` (${a.status})`}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
-              <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
-                <option value="side">Thread sampingan (disarankan)</option>
-                <option value="main">Thread utama</option>
-              </select>
-            </Field>
-          </>
-        )}
+        {brain === 'muse-session' && (() => {
+          const brainAccounts = museAccounts.filter((a) => !a.manualOnly);
+          const connected = brainAccounts.filter((a) => a.status === 'connected');
+          const selected = brainAccounts.find((a) => a.id === museAccountId);
+          return (
+            <>
+              <div className="sm:col-span-2">
+                <Field label="Akun Muse" hint="Agent menjawab memakai sesi login muse.ai milikmu. Satu akun melayani satu run pada satu waktu.">
+                  {connected.length > 0 && !showMuseLogin ? (
+                    <div className="space-y-2">
+                      <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
+                        {connected.map((a) => (
+                          <option key={a.id} value={a.id}>{a.label} — Terhubung</option>
+                        ))}
+                      </select>
+                      <Button size="sm" variant="ghost" onClick={() => setShowMuseLogin(true)}>Login akun lain</Button>
+                    </div>
+                  ) : (
+                    <MuseLoginFlow
+                      brainAccounts={brainAccounts}
+                      onAccountsChanged={setMuseAccounts}
+                      onConnected={(account) => {
+                        setMuseAccounts((list) => {
+                          const rest = list.filter((a) => a.id !== account.id);
+                          return [...rest, account];
+                        });
+                        setMuseAccountId(account.id);
+                        setShowMuseLogin(false);
+                      }}
+                    />
+                  )}
+                </Field>
+                {selected && selected.status !== 'connected' && (
+                  <p role="status" className="mt-1 font-body text-body-sm text-on-surface-variant">
+                    Akun terpilih belum terhubung — selesaikan login di atas agar agent bisa disimpan.
+                  </p>
+                )}
+              </div>
+              <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
+                <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
+                  <option value="side">Thread sampingan (disarankan)</option>
+                  <option value="main">Thread utama</option>
+                </select>
+              </Field>
+            </>
+          );
+        })()}
         {brain !== 'cli' && brain !== 'muse-session' && brain !== 'gemini-cli' && (
           <Field label="Model">
             <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
@@ -162,7 +188,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
       )}
       {testResult && <p className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
       <div className="flex gap-2">
-        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && !museAccountId) || (brain === 'gemini-cli' && !geminiAccountId)}>
+        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && museAccounts.find((a) => a.id === museAccountId)?.status !== 'connected') || (brain === 'gemini-cli' && !geminiAccountId)}>
           <Plus size={15} aria-hidden /> Simpan agent
         </Button>
         <Button variant="ghost" onClick={onDone}>Batalkan</Button>
@@ -191,7 +217,7 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
   useEffect(() => {
     let alive = true;
     s.client.listMuseAccounts()
-      .then((list) => { if (alive) setHasConnectedMuse(list.some((a) => a.status === 'connected')); })
+      .then((list) => { if (alive) setHasConnectedMuse(list.some((a) => !a.manualOnly && a.status === 'connected')); })
       .catch(() => { if (alive) setHasConnectedMuse(null); });
     return () => { alive = false; };
   }, [s.client, agents.length]);
@@ -259,8 +285,8 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
               <li className="flex flex-wrap items-start gap-3">
                 <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">1</span>
                 <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Kenali slot Muse dan agent AI</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Slot Muse menyimpan profil login browser lokal. Slot manual tidak menjadi agent otomatis, dan impor cookie tidak tersedia.</p>
+                  <p className="font-label text-label-lg text-on-surface">Login Muse</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Klik "Login Muse" di panel Akun Muse — browser terbuka ke muse.ai, login dengan akun Meta milikmu, lalu hubungkan sesinya menjadi otak agent.</p>
                   <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => document.getElementById('akun-muse')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
                     Ke panel Akun Muse
                   </Button>
@@ -270,7 +296,7 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
                 <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">2</span>
                 <div className="min-w-0 flex-1">
                   <p className="font-label text-label-lg text-on-surface">Buat agent yang siap digunakan</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent dengan API model dan kunci API milikmu, atau pilih akun Gemini CLI yang sudah terhubung pada engine.</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent dengan otak Sesi Muse yang baru terhubung, API model dengan kunci API milikmu, atau akun Gemini CLI yang sudah terhubung.</p>
                   <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => setAdding(true)}>
                     <Plus size={13} aria-hidden /> Tambah agent
                   </Button>

@@ -290,8 +290,9 @@ export interface AstaClient {
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
   museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }>;
-  createMuseAccount(label: string): Promise<MuseAccount>;
+  createMuseAccount(label: string, mode?: 'brain' | 'manual'): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
+  adoptManualMuse(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
   setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
@@ -911,6 +912,7 @@ class EngineClient implements AstaClient {
       id: str(raw.id),
       label: str(raw.label),
       status: str(raw.status, 'disconnected') as MuseAccount['status'],
+      manualOnly: raw.manualOnly === true,
       lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
@@ -938,16 +940,21 @@ class EngineClient implements AstaClient {
     return r.accounts.map((a) => this.mapMuseAccount(a));
   }
 
-  async createMuseAccount(label: string): Promise<MuseAccount> {
+  async createMuseAccount(label: string, mode: 'brain' | 'manual' = 'brain'): Promise<MuseAccount> {
     const r = await this.req<{ account: Raw }>('/api/muse-accounts', {
       method: 'POST',
-      body: JSON.stringify({ label }),
+      body: JSON.stringify({ label, mode }),
     });
     return this.mapMuseAccount(r.account);
   }
 
   async connectMuseAccount(id: string): Promise<MuseAccount> {
     const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/connect`, { method: 'POST', body: '{}' });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async adoptManualMuse(id: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/adopt-manual`, { method: 'POST', body: '{}' });
     return this.mapMuseAccount(r.account);
   }
 

@@ -235,6 +235,8 @@ export interface MuseAccount {
   id: string;
   label: string;
   status: MuseAccountStatus;
+  /** true = slot browser manual saja; false = akun otak agent. */
+  manualOnly: boolean;
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;

@@ -415,6 +415,69 @@ describe('E2E fixture muse-session', () => {
     await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
   }, 90_000);
 
+  it('rute cookies/test: akun otak jalan, akun manual 410', async () => {
+    const ownerId = bootstrapOwnerId(built.db)!;
+    const brain = await api<{ account: { id: string; manualOnly: boolean } }>('POST', '/api/muse-accounts', ownerToken, { label: 'Rute Otak' });
+    expect(brain.status).toBe(201);
+    expect(brain.json.account.manualOnly).toBe(false);
+    const brainId = brain.json.account.id;
+
+    const badBody = await api('POST', `/api/muse-accounts/${brainId}/cookies`, ownerToken, {});
+    expect(badBody.status).toBe(400);
+
+    const imported = await api<{ account: { status: string } }>('POST', `/api/muse-accounts/${brainId}/cookies`, ownerToken, {
+      cookies: JSON.stringify([{ name: 'hatch_sess', value: 'fixture-valid', domain: '127.0.0.1', path: '/' }]),
+    });
+    expect(imported.status).toBe(200);
+    expect(imported.json.account.status).toBe('connected');
+    expect(JSON.stringify(imported.json)).not.toContain('fixture-valid');
+
+    const tested = await api<{ account: { status: string } }>('POST', `/api/muse-accounts/${brainId}/test`, ownerToken, {});
+    expect(tested.status).toBe(200);
+    expect(tested.json.account.status).toBe('connected');
+
+    const manual = await api<{ account: { id: string; manualOnly: boolean } }>('POST', '/api/muse-accounts', ownerToken, { label: 'Rute Manual', mode: 'manual' });
+    expect(manual.status).toBe(201);
+    expect(manual.json.account.manualOnly).toBe(true);
+    const manualId = manual.json.account.id;
+    expect((await api('POST', `/api/muse-accounts/${manualId}/cookies`, ownerToken, { cookies: 'hatch_sess=x' })).status).toBe(410);
+    expect((await api('POST', `/api/muse-accounts/${manualId}/test`, ownerToken, {})).status).toBe(410);
+    expect((await api('POST', `/api/muse-accounts/${manualId}/adopt-manual`, ownerToken, {})).status).toBe(410);
+
+    const blocked = await api('POST', '/api/agents', ownerToken, {
+      handle: 'manual-block', displayName: 'Manual Block', kind: 'muse-session', brainType: 'muse-session',
+      brainConfig: { accountId: manualId },
+    });
+    expect(blocked.status).toBe(400);
+    expect(JSON.stringify(blocked.json)).toContain('mode otak agent');
+    expect(ownerId).toBeTruthy();
+    await api('DELETE', `/api/muse-accounts/${brainId}`, ownerToken);
+    await api('DELETE', `/api/muse-accounts/${manualId}`, ownerToken);
+  }, 90_000);
+
+  it('adopsi sesi manual: tanpa sesi error jelas, dengan sesi fixture terhubung', async () => {
+    const ownerId = bootstrapOwnerId(built.db)!;
+    const id = built.muse.createAccount('Fixture Adopsi', ownerId).id;
+    await expect(built.muse.adoptManualSession(id, ownerId)).rejects.toThrow('Belum ada sesi login di browser slot');
+
+    const { chromium } = await import('playwright-core');
+    const { findChromiumPath } = await import('../src/muse-accounts.js');
+    const manualDir = join(tmp, 'profiles', id, 'manual-browser');
+    const executablePath = findChromiumPath(process.env);
+    const ctx = await chromium.launchPersistentContext(manualDir, {
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+    await ctx.addCookies([{ name: 'hatch_sess', value: 'fixture-valid', url: `${fixtureBase}/`, expires: Math.floor(Date.now() / 1000) + 3600 }]);
+    await ctx.close();
+
+    const adopted = await built.muse.adoptManualSession(id, ownerId);
+    expect(adopted.status).toBe('connected');
+    expect(JSON.stringify(adopted)).not.toContain('fixture-valid');
+    await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
+  }, 90_000);
+
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {
     const roomList = await api<{ rooms: Array<{ id: string; name: string }> }>('GET', '/api/rooms', ownerToken);
     const roomId = roomList.json.rooms.find((r) => r.name === 'Ruang Fixture')!.id;

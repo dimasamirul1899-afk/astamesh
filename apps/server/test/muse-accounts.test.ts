@@ -76,10 +76,12 @@ afterAll(async () => {
 
 describe('akun Muse per-user', () => {
   it('user biasa bisa membuat akun Muse dan hanya melihat miliknya', async () => {
-    const created = await api<{ account: { id: string; label: string } }>(
+    const created = await api<{ account: { id: string; label: string; manualOnly: boolean } }>(
       'POST', '/api/muse-accounts', ani.token, { label: 'Muse Ani' },
     );
     expect(created.status).toBe(201);
+    // Bawaan mode brain: akun otak agent, bukan slot manual.
+    expect(created.json.account.manualOnly).toBe(false);
     aniAccountId = created.json.account.id;
     expect(aniAccountId).toBeTruthy();
 
@@ -112,13 +114,35 @@ describe('akun Muse per-user', () => {
     expect(aniList.json.accounts.map((a) => a.id)).toContain(aniAccountId);
   });
 
-  it('endpoint login dibatasi pada engine lokal opt-in, dan jalur cookie/test ditutup', async () => {
+  it('mode manual membuat slot manual; gerbang login lokal dan adopsi ditegakkan', async () => {
+    const manual = await api<{ account: { id: string; manualOnly: boolean } }>(
+      'POST', '/api/muse-accounts', ani.token, { label: 'Slot Ani', mode: 'manual' },
+    );
+    expect(manual.status).toBe(201);
+    expect(manual.json.account.manualOnly).toBe(true);
+    const manualId = manual.json.account.id;
+
     const config = await api<{ manualLoginAvailable: boolean }>('GET', '/api/muse-accounts/config', ani.token);
     expect(config.status).toBe(200);
     expect(config.json.manualLoginAvailable).toBe(false);
-    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, ani.token, {})).status).toBe(403);
-    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/cookies`, ani.token, {})).status).toBe(410);
-    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/test`, ani.token, {})).status).toBe(410);
+    // Slot manual: connect butuh engine lokal pemilik; cookies/test/adopsi 410.
+    expect((await api('POST', `/api/muse-accounts/${manualId}/connect`, ani.token, {})).status).toBe(403);
+    expect((await api('POST', `/api/muse-accounts/${manualId}/cookies`, ani.token, { cookies: 'hatch_sess=x' })).status).toBe(410);
+    expect((await api('POST', `/api/muse-accounts/${manualId}/test`, ani.token, {})).status).toBe(410);
+    expect((await api('POST', `/api/muse-accounts/${manualId}/adopt-manual`, ani.token, {})).status).toBe(410);
+    // Akun otak: cookies dengan body tidak valid → 400 (bukan 410); adopsi
+    // di web publik → 403; akun asing → 404.
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/cookies`, ani.token, {})).status).toBe(400);
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/adopt-manual`, ani.token, {})).status).toBe(403);
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/adopt-manual`, budi.token, {})).status).toBe(404);
+    // Connect akun otak di web publik memulai sesi engine (startConnect).
+    const start = vi.spyOn(built.muse, 'startConnect').mockImplementation(async (accountId, userId) =>
+      built.muse.getAccount(accountId, userId)!);
+    try {
+      expect((await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, ani.token, {})).status).toBe(200);
+      expect(start).toHaveBeenCalledOnce();
+    } finally { start.mockRestore(); }
+    await api('DELETE', `/api/muse-accounts/${manualId}`, ani.token);
   });
 
   it('engine owner opt-in membuka hanya dari origin lokal langsung (tanpa Launcher asli)', async () => {
@@ -128,6 +152,8 @@ describe('akun Muse per-user', () => {
     const id = slot.json.account.id;
     const enabled = vi.spyOn(built.muse, 'manualLoginEnabled').mockReturnValue(true);
     const open = vi.spyOn(built.muse, 'openManualProfile').mockImplementation(async (accountId, userId) =>
+      built.muse.getAccount(accountId, userId)!);
+    const start = vi.spyOn(built.muse, 'startConnect').mockImplementation(async (accountId, userId) =>
       built.muse.getAccount(accountId, userId)!);
     const request = (accountId: string, token: string | undefined, headers: Record<string, string>) =>
       fetch(`${base}/api/muse-accounts/${accountId}/connect`, {
@@ -143,25 +169,41 @@ describe('akun Muse per-user', () => {
       expect((await config({ origin: base })).manualLoginAvailable).toBe(true);
       expect((await config({ origin: 'https://remote.example.test' })).manualLoginAvailable).toBe(false);
       expect((await config({ origin: base, 'x-forwarded-for': '192.0.2.1' })).manualLoginAvailable).toBe(false);
-      expect((await request(id, owner.json.token, { origin: 'https://remote.example.test' })).status).toBe(403);
-      expect((await request(id, owner.json.token, { origin: base, 'x-forwarded-for': '192.0.2.1' })).status).toBe(403);
-      expect((await request(aniAccountId, ani.token, { origin: base })).status).toBe(403);
+      expect((await request(id, owner.json.token, { origin: 'https://remote.example.test' })).status).toBe(200);
+      // Origin jauh: akun otak jatuh ke sesi engine (startConnect), bukan
+      // browser slot lokal.
+      expect(start).toHaveBeenCalledOnce();
+      expect((await request(id, owner.json.token, { origin: base, 'x-forwarded-for': '192.0.2.1' })).status).toBe(200);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect((await request(aniAccountId, ani.token, { origin: base })).status).toBe(200);
+      expect(start).toHaveBeenCalledTimes(3);
       expect(open).not.toHaveBeenCalled();
       expect((await request(id, owner.json.token, { origin: base })).status).toBe(200);
       expect(open).toHaveBeenCalledOnce();
+      // Adopsi tanpa sesi login di profil manual → error jelas.
+      const adopt = await fetch(`${base}/api/muse-accounts/${id}/adopt-manual`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${owner.json.token}`, 'content-type': 'application/json', origin: base },
+        body: '{}',
+      });
+      expect(adopt.status).toBe(400);
+      expect(JSON.stringify(await adopt.json())).toContain('Belum ada sesi login di browser slot');
     } finally {
       open.mockRestore();
+      start.mockRestore();
       enabled.mockRestore();
     }
   });
 
-  it('slot manual tidak dapat menjadi brain; fixture legacy milik sendiri tetap bisa dipilih', async () => {
+  it('slot manual tidak dapat menjadi brain; akun otak milik sendiri bisa dipilih', async () => {
+    const manualId = built.muse.createAccount('Slot Manual Ani', ani.user.id, true).id;
     const blocked = await api('POST', '/api/agents', ani.token, {
       handle: 'muse-ani', displayName: 'Muse Ani', kind: 'muse-session', brainType: 'muse-session',
-      brainConfig: { accountId: aniAccountId },
+      brainConfig: { accountId: manualId },
     });
     expect(blocked.status).toBe(400);
-    await expect(built.muse.quickCheck(aniAccountId)).rejects.toThrow('Slot login manual');
+    expect(JSON.stringify(blocked.json)).toContain('mode otak agent');
+    await expect(built.muse.quickCheck(manualId)).rejects.toThrow('Slot login manual');
     aniLegacyAccountId = built.muse.createAccount('Fixture legacy Ani', ani.user.id).id;
     const agent = await api<{ agent: { id: string; brainType: string } }>('POST', '/api/agents', ani.token, {
       handle: 'muse-ani',
@@ -271,8 +313,11 @@ describe('akun Muse per-user', () => {
 
 describe('VPN per slot Muse (API)', () => {
   it('slot default VPN, profil wajib dan pengaturan lokal dibatasi pemilik', async () => {
-    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'vpn', profile: null });
-    await expect(built.muse.testNetwork(aniAccountId, ani.user.id)).rejects.toThrow('Impor file');
+    // Akun otak mulai langsung; slot manual mempertahankan bawaan VPN.
+    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'direct', profile: null });
+    const slotId = built.muse.createAccount('Slot VPN Ani', ani.user.id, true).id;
+    expect(built.muse.getAccount(slotId)?.network).toEqual({ mode: 'vpn', profile: null });
+    await expect(built.muse.testNetwork(slotId, ani.user.id)).rejects.toThrow('Impor file');
     const path = `/api/muse-accounts/${aniAccountId}/network`;
     expect((await api('PATCH', path, budi.token, { mode: 'direct' })).status).toBe(404);
     expect((await api('POST', path + '/test', budi.token, {})).status).toBe(404);

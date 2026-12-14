@@ -475,9 +475,11 @@ export class MuseSessionManager {
     if (manualOnly) writeFileSync(join(profileDir, MANUAL_PROFILE_MARKER), '', { mode: 0o600 });
     this.db
       .prepare(
-        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at) VALUES (?, ?, ?, 'disconnected', ?, NULL, NULL, ?)",
+        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at, network_mode) VALUES (?, ?, ?, 'disconnected', ?, NULL, NULL, ?, ?)",
       )
-      .run(id, userId, label, profileDir, nowIso());
+      // Akun brain mulai dari koneksi langsung agar login langsung jalan;
+      // slot manual mempertahankan bawaan VPN (diatur pemilik di panel).
+      .run(id, userId, label, profileDir, nowIso(), manualOnly ? 'vpn' : 'direct');
     return this.getAccount(id, userId)!;
   }
 
@@ -525,6 +527,7 @@ export class MuseSessionManager {
       id: r.id,
       label: r.label,
       status: r.status as MuseAccountStatus,
+      manualOnly: existsSync(join(r.profile_dir, MANUAL_PROFILE_MARKER)),
       lastCheckedAt: r.last_checked_at,
       lastError: r.last_error,
       createdAt: r.created_at,
@@ -646,7 +649,7 @@ export class MuseSessionManager {
     const row = this.row(id);
     if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
     if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
-      throw new MuseBrainError('unknown', 'Slot login manual tidak dapat digunakan sebagai brain otomatis. Gunakan API model resmi.');
+      throw new MuseBrainError('unknown', 'Slot login manual tidak dapat digunakan sebagai otak agent. Gunakan akun mode otak agent — login dari form Tambah Agent.');
     }
     mkdirSync(row.profile_dir, { recursive: true });
 
@@ -797,8 +800,12 @@ export class MuseSessionManager {
 
   async importCookies(id: string, input: string, userId?: string): Promise<MuseAccountInfo> {
     this.ownedRow(id, userId);
-    const parsed = parseCookiesInput(input);
-    const filtered = filterMuseCookies(parsed, this.baseUrl());
+    const filtered = filterMuseCookies(parseCookiesInput(input), this.baseUrl());
+    return this.importParsedCookies(id, filtered);
+  }
+
+  /** Shared tail of cookie import: session check, inject, back up, verify. */
+  private async importParsedCookies(id: string, filtered: ParsedCookie[]): Promise<MuseAccountInfo> {
     if (!hasHatchSession(filtered)) {
       throw new Error(
         'Cookie sesi hatch_sess untuk muse.ai tidak ditemukan di impor. Ekspor cookie dari browser yang sudah login muse.ai lalu coba lagi.',
@@ -810,6 +817,61 @@ export class MuseSessionManager {
     this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
     await session.page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
     return this.verify(id);
+  }
+
+  /**
+   * Adopt the login session from this account's manual browser profile
+   * (profileDir/manual-browser) into its brain profile. The manual
+   * browser is closed first so the profile is not locked. Cookies stay
+   * inside the engine: they are never returned or logged.
+   */
+  async adoptManualSession(id: string, userId: string): Promise<MuseAccountInfo> {
+    const row = this.ownedRow(id, userId);
+    if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+      throw new Error('Akun slot manual tidak bisa diadopsi menjadi otak agent. Buat akun mode otak agent dari form Tambah Agent.');
+    }
+    await this.manualBrowser.close(id);
+    const manualDir = join(row.profile_dir, 'manual-browser');
+    const noSession = () => new Error('Belum ada sesi login di browser slot. Login dulu di muse.ai lalu coba lagi.');
+    if (!existsSync(manualDir)) throw noSession();
+    let chromium: typeof import('playwright-core').chromium;
+    try {
+      chromium = (await import('playwright-core')).chromium;
+    } catch {
+      throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
+    }
+    const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
+    let context: BrowserContext;
+    try {
+      context = await chromium.launchPersistentContext(manualDir, {
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+    } catch {
+      throw noSession();
+    }
+    let filtered: ParsedCookie[];
+    try {
+      const raw = await context.cookies().catch(() => []);
+      filtered = filterMuseCookies(
+        raw.map((c) => ({
+          name: c.name,
+          value: c.value,
+          domain: c.domain.replace(/^\./, ''),
+          path: c.path,
+          secure: c.secure,
+          httpOnly: c.httpOnly,
+          ...(c.expires && c.expires > 0 ? { expires: Math.floor(c.expires) } : {}),
+          ...(normalizeSameSite(c.sameSite) ? { sameSite: normalizeSameSite(c.sameSite) } : {}),
+        })),
+        this.baseUrl(),
+      );
+    } finally {
+      await context.close().catch(() => {});
+    }
+    if (!hasHatchSession(filtered)) throw noSession();
+    return this.importParsedCookies(id, filtered);
   }
 
   // ---- verification ----

@@ -93,6 +93,23 @@ export class MuseManualBrowser {
     }
   }
 
+  /** Close one slot's browser (e.g. before adopting its session). */
+  async close(id: string): Promise<void> {
+    const pending = this.starting.get(id);
+    if (pending) await pending.catch(() => {});
+    const session = this.sessions.get(id);
+    if (!session) return;
+    this.sessions.delete(id);
+    const exited = new Promise<void>((resolve) => {
+      if (session.child.exitCode !== null) return resolve();
+      session.child.once('exit', () => resolve());
+      setTimeout(resolve, 5000);
+    });
+    session.child.kill();
+    await exited;
+    await session.route?.close();
+  }
+
   async closeAll(): Promise<void> {
     this.closed = true;
     await Promise.allSettled(this.starting.values());
