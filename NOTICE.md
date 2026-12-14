@@ -13,3 +13,7 @@ Design guidance: ui-ux-pro-max, ui-craft, tasteful-ui, apple-design skills.
 
 Gemini CLI process launching uses cross-spawn (MIT), including Windows npm shim
 and executable resolution. User prompts are passed through standard input.
+
+Muse browser networking uses WireShade (MIT) for userspace WireGuard and
+socks (MIT) for connectivity checks. See docs/MUSE-MANUAL-LOGIN.md for
+the comparison of multi-account clients and networking approaches.

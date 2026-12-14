@@ -104,15 +104,32 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     expect(existsSync(join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt'))).toBe(true);
   });
 
-  it('fail-closed proxy: upstream tidak terjangkau → browser tidak dibuka, tanpa fallback direct', async () => {
+  it('fail-closed VPN: profil tidak terjangkau → browser tidak dibuka, tanpa fallback direct', async () => {
     const mock = vi.mocked(spawn);
     const callsBefore = mock.mock.calls.length;
     const browser = new MuseManualBrowser(env);
-    await expect(browser.open('slot-p', join(root, 'iso-p'), {
-      scheme: 'socks5', host: '127.0.0.1', port: 1,
-    })).rejects.toThrow();
+    await expect(browser.open('slot-p', join(root, 'iso-p'), async () => {
+      throw new Error('Handshake VPN gagal.');
+    })).rejects.toThrow('Handshake VPN gagal');
     expect(mock.mock.calls.length).toBe(callsBefore);
     expect(browser.isOpen('slot-p')).toBe(false);
+  });
+
+  it('memakai listener slot sampai browser ditutup dan melepasnya saat keluar', async () => {
+    const child = new EventEmitter();
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit('spawn'));
+      return child as ReturnType<typeof spawn>;
+    });
+    const close = vi.fn(async () => {});
+    const prepare = vi.fn(async () => ({ port: 42123, close }));
+    const browser = new MuseManualBrowser(env);
+    await Promise.all([browser.open('x', root, prepare), browser.open('x', root, prepare)]);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(vi.mocked(spawn).mock.calls.at(-1)?.[1]).toContain('--proxy-server=socks5://127.0.0.1:42123');
+    expect(close).not.toHaveBeenCalled();
+    child.emit('exit');
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('fail-closed: spawn gagal → error dan slot tidak tercatat terbuka', async () => {
@@ -123,7 +140,9 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
       return child as ReturnType<typeof spawn>;
     }) as never);
     const browser = new MuseManualBrowser(env);
-    await expect(browser.open('slot-y', join(root, 'iso-y'))).rejects.toThrow('tidak bisa dibuka');
+    const close = vi.fn(async () => {});
+    await expect(browser.open('slot-y', join(root, 'iso-y'), async () => ({ port: 42123, close }))).rejects.toThrow('tidak bisa dibuka');
+    expect(close).toHaveBeenCalledOnce();
     expect(browser.isOpen('slot-y')).toBe(false);
   });
 });

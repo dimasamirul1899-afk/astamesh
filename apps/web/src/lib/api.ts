@@ -289,13 +289,14 @@ export interface AstaClient {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
-  museLoginConfig(): Promise<{ manualLoginAvailable: boolean }>;
+  museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }>;
   createMuseAccount(label: string): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
-  updateMuseProxy(id: string, update: import('./types').MuseProxyUpdate): Promise<MuseAccount>;
-  testMuseProxy(id: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }>;
+  setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
+  updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
+  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
@@ -905,7 +906,7 @@ class EngineClient implements AstaClient {
   }
 
   private mapMuseAccount(raw: Raw): MuseAccount {
-    const proxy = (raw.proxy ?? {}) as Raw;
+    const network = (raw.network ?? {}) as Raw;
     return {
       id: str(raw.id),
       label: str(raw.label),
@@ -913,19 +914,23 @@ class EngineClient implements AstaClient {
       lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
-      proxy: {
-        mode: proxy.mode === 'proxy' ? 'proxy' : 'direct',
-        scheme: proxy.scheme === 'socks5' || proxy.scheme === 'http' ? proxy.scheme : null,
-        host: typeof proxy.host === 'string' ? proxy.host : null,
-        port: typeof proxy.port === 'number' ? proxy.port : null,
-        username: typeof proxy.username === 'string' ? proxy.username : null,
-        hasPassword: proxy.hasPassword === true,
+      network: {
+        mode: network.mode === 'direct' ? 'direct' : 'vpn',
+        profile: network.profile === 'slot' || network.profile === 'default' ? network.profile : null,
       },
     };
   }
 
-  async museLoginConfig(): Promise<{ manualLoginAvailable: boolean }> {
-    return this.req('/api/muse-accounts/config');
+  private localMuseRequest<T>(path: string, init: RequestInit): Promise<T> {
+    const url = new URL(this.cfg.baseUrl || window.location.origin);
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) {
+      throw new ApiError('Jaringan Muse hanya tersedia di engine lokal.');
+    }
+    return this.req(path, { ...init, redirect: 'error' });
+  }
+
+  async museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }> {
+    return this.localMuseRequest('/api/muse-accounts/config', { method: 'POST', body: '{}' });
   }
 
   async listMuseAccounts(): Promise<MuseAccount[]> {
@@ -959,16 +964,22 @@ class EngineClient implements AstaClient {
     return this.mapMuseAccount(r.account);
   }
 
-  async updateMuseProxy(id: string, update: import('./types').MuseProxyUpdate): Promise<MuseAccount> {
-    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/proxy`, {
-      method: 'PATCH',
-      body: JSON.stringify(update),
+  async setMuseDefaultVpn(config: string | null) {
+    const r = await this.localMuseRequest<{ accounts: Raw[]; hasDefaultVpn: boolean }>('/api/muse-accounts/vpn', {
+      method: 'POST', body: JSON.stringify({ config }),
+    });
+    return { accounts: r.accounts.map(a => this.mapMuseAccount(a)), hasDefaultVpn: r.hasDefaultVpn };
+  }
+
+  async updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount> {
+    const r = await this.localMuseRequest<{ account: Raw }>(`/api/muse-accounts/${id}/network`, {
+      method: 'PATCH', body: JSON.stringify(update),
     });
     return this.mapMuseAccount(r.account);
   }
 
-  async testMuseProxy(id: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }> {
-    return this.req<{ mode: 'direct' | 'proxy'; egressIp: string }>(`/api/muse-accounts/${id}/proxy/test`, {
+  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }> {
+    return this.req<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
       method: 'POST',
       body: '{}',
     });

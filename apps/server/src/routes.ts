@@ -12,7 +12,8 @@ import {
   createAgentSchema,
   createGeminiCliAccountSchema,
   createMuseAccountSchema,
-  updateMuseProxySchema,
+  museDefaultVpnSchema,
+  museNetworkSchema,
   deviceExecSchema,
   pairDeviceSchema,
   updateDeviceSchema,
@@ -240,7 +241,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.7.1' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.8.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -537,7 +538,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.7.1',
+    version: '0.8.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -719,9 +720,28 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       isMuseLoopback(address.address) && isMuseLoopback(req.raw.socket.remoteAddress) &&
       isMuseLoopback(req.hostname) && isMuseLocalOrigin(req.headers.origin) && !forwarded);
   };
-  app.get('/api/muse-accounts/config', { preHandler: sessionOnly }, async (req) => ({
-    manualLoginAvailable: manualLoginAvailable(req),
-  }));
+  // Browsers may omit Origin on a same-origin GET. POST keeps the same
+  // local-owner checks as connect without relaxing the origin requirement.
+  app.route({
+    method: ['GET', 'POST'], url: '/api/muse-accounts/config', preHandler: sessionOnly,
+    handler: async req => ({
+      manualLoginAvailable: manualLoginAvailable(req),
+      hasDefaultVpn: muse.hasDefaultVpn(req.auth!.userId),
+    }),
+  });
+
+  app.post('/api/muse-accounts/vpn', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!manualLoginAvailable(req)) return fail(reply, 403, 'Profil VPN hanya dapat diatur pemilik engine desktop lokal.');
+    const parsed = museDefaultVpnSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'File profil VPN tidak valid.');
+    try {
+      const userId = req.auth!.userId;
+      muse.setDefaultVpn(userId, parsed.data.config);
+      return { accounts: muse.listAccounts(userId), hasDefaultVpn: muse.hasDefaultVpn(userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
 
   app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
     accounts: muse.listAccounts(req.auth!.userId),
@@ -768,24 +788,27 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  // Per-slot proxy routing. Password is write-only (vault-encrypted,
-  // never returned); the egress test reports the real exit IP or an
-  // honest failure.
-  app.patch('/api/muse-accounts/:id/proxy', { preHandler: sessionOnly }, async (req, reply) => {
-    const parsed = updateMuseProxySchema.safeParse(req.body);
-    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+  app.patch('/api/muse-accounts/:id/network', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const user = req.auth!.userId;
+    if (!muse.getAccount(id, user)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    if (!manualLoginAvailable(req)) return fail(reply, 403, 'Jaringan Muse hanya dapat diatur pemilik engine desktop lokal.');
+    const parsed = museNetworkSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'Pengaturan jaringan tidak valid.');
     try {
-      const account = muse.updateProxy((req.params as { id: string }).id, req.auth!.userId, parsed.data);
-      return { account };
+      return { account: muse.updateNetwork(id, user, parsed.data) };
     } catch (err) {
       return museFail(reply, err);
     }
   });
 
-  app.post('/api/muse-accounts/:id/proxy/test', { preHandler: sessionOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts/:id/network/test', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const user = req.auth!.userId;
+    if (!muse.getAccount(id, user)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    if (!manualLoginAvailable(req)) return fail(reply, 403, 'Tes jaringan hanya tersedia di engine desktop lokal.');
     try {
-      const result = await muse.testProxyEgress((req.params as { id: string }).id, req.auth!.userId);
-      return result;
+      return await muse.testNetwork(id, user);
     } catch (err) {
       return museFail(reply, err);
     }

@@ -624,13 +624,18 @@ function migrateEmailVerification(db: Db): void {
  */
 function migrateMuseAccountsOwner(db: Db): void {
   ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT');
-  // Per-slot proxy routing (password lives encrypted in the vault).
-  ensureColumn(db, 'muse_accounts', 'proxy_mode', "TEXT NOT NULL DEFAULT 'direct'");
-  ensureColumn(db, 'muse_accounts', 'proxy_scheme', 'TEXT');
-  ensureColumn(db, 'muse_accounts', 'proxy_host', 'TEXT');
-  ensureColumn(db, 'muse_accounts', 'proxy_port', 'INTEGER');
-  ensureColumn(db, 'muse_accounts', 'proxy_username', 'TEXT');
   const ownerId = bootstrapOwnerId(db);
+  const columns = tableColumns(db, 'muse_accounts');
+  if (!columns.has('network_mode')) {
+    tx(db, () => {
+      db.exec("ALTER TABLE muse_accounts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'vpn'");
+      // Only the local engine owner can provision WireGuard. Preserve existing
+      // direct access for other users' legacy sessions, never for proxied rows.
+      if (columns.has('proxy_mode') && ownerId) {
+        db.prepare("UPDATE muse_accounts SET network_mode = 'direct' WHERE user_id NOT IN (?, '') AND proxy_mode = 'direct'").run(ownerId);
+      }
+    });
+  }
   if (ownerId) {
     db.prepare('UPDATE muse_accounts SET user_id = ? WHERE user_id IS NULL OR user_id = ?').run(ownerId, '');
   }

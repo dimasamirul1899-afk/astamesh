@@ -269,90 +269,64 @@ describe('akun Muse per-user', () => {
   });
 });
 
-describe('proxy per slot Muse (API)', () => {
-  it('PATCH proxy menyimpan konfigurasi; password tidak pernah bocor di respons', async () => {
-    const patched = await api<{ account: { proxy: Record<string, unknown> } }>(
-      'PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
-      { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1080, username: 'pengguna', password: 'rahasia-api-uji' },
-    );
-    expect(patched.status).toBe(200);
-    expect(patched.json.account.proxy).toMatchObject({
-      mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1080, username: 'pengguna', hasPassword: true,
-    });
-    expect(JSON.stringify(patched.json)).not.toContain('rahasia-api-uji');
-    const list = await api<{ accounts: unknown[] }>('GET', '/api/muse-accounts', ani.token);
-    expect(JSON.stringify(list.json)).not.toContain('rahasia-api-uji');
+describe('VPN per slot Muse (API)', () => {
+  it('slot default VPN, profil wajib dan pengaturan lokal dibatasi pemilik', async () => {
+    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'vpn', profile: null });
+    await expect(built.muse.testNetwork(aniAccountId, ani.user.id)).rejects.toThrow('Impor file');
+    const path = `/api/muse-accounts/${aniAccountId}/network`;
+    expect((await api('PATCH', path, budi.token, { mode: 'direct' })).status).toBe(404);
+    expect((await api('POST', path + '/test', budi.token, {})).status).toBe(404);
+    expect((await api('PATCH', path, aniAgentToken, { mode: 'direct' })).status).toBe(403);
+    expect((await api('POST', '/api/muse-accounts/vpn', ani.token, { config: 'x' })).status).toBe(403);
+    expect((await api('PATCH', path, ani.token, { mode: 'direct' })).status).toBe(403);
   });
 
-  it('user lain tidak bisa mengubah/menguji proxy slot orang lain (404)', async () => {
-    expect((await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, budi.token, { mode: 'direct' })).status).toBe(404);
-    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, budi.token, {})).status).toBe(404);
-  });
-
-  it('mode proxy tanpa host/port ditolak validasi', async () => {
-    expect((await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token, { mode: 'proxy' })).status).toBe(400);
-  });
-
-  it('tes egress lewat proxy palsu lokal mengembalikan IP keluar; proxy mati gagal jujur', async () => {
-    const { createServer: createHttp } = await import('node:http');
-    const { connect, createServer } = await import('node:net');
-    const echo = createHttp((_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ip: '203.0.113.77' }));
-    });
-    const echoPort = await new Promise<number>((r) => echo.listen(0, '127.0.0.1', () => r((echo.address() as { port: number }).port)));
-    // Minimal no-auth SOCKS5 upstream.
-    const upstream = createServer((client) => {
-      let stage = 0;
-      let data = Buffer.alloc(0);
-      client.on('data', (chunk: Buffer) => {
-        data = Buffer.concat([data, chunk]);
-        if (stage === 0) {
-          if (data.length < 2 + data[1]) return;
-          data = data.subarray(2 + data[1]);
-          client.write(Buffer.from([0x05, 0x00]));
-          stage = 1;
-          if (data.length === 0) return;
-        }
-        if (stage === 1) {
-          if (data.length < 4) return;
-          const atyp = data[3];
-          let host: string; let off: number;
-          if (atyp === 0x01) { host = [...data.subarray(4, 8)].join('.'); off = 8; }
-          else { const len = data[4]; host = data.subarray(5, 5 + len).toString(); off = 5 + len; }
-          if (data.length < off + 2) return;
-          const port = data.readUInt16BE(off);
-          stage = 2;
-          const up = connect(port, host, () => {
-            client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
-            const rest = data.subarray(off + 2);
-            if (rest.length > 0) up.write(rest);
-            client.pipe(up);
-            up.pipe(client);
-          });
-          up.on('error', () => client.destroy());
-        }
+  it('profil utama dan khusus terenkripsi, rotasi, pencabutan, isolasi, dan hapus slot', async () => {
+    const owner = await api<AuthPayload>('POST', '/api/auth/login', undefined, { passphrase: 'uji-pass' });
+    const token = owner.json.token;
+    const slot = await api<{ account: { id: string } }>('POST', '/api/muse-accounts', token, { label: 'VPN' });
+    const id = slot.json.account.id;
+    const path = `/${id}/network`;
+    const key = Buffer.alloc(32, 42).toString('base64');
+    const config = ['[Interface]', 'Address=10.0.0.1/32', 'DNS=10.0.0.2', 'PrivateKey=' + key,
+      '[Peer]', 'PublicKey=' + Buffer.alloc(32, 8).toString('base64'), 'AllowedIPs=0.0.0.0/0', 'Endpoint=127.0.0.1:51820'].join('\n');
+    const request = async (suffix: string, body: unknown, origin = base) => {
+      const res = await fetch(base + '/api/muse-accounts' + suffix, {
+        method: suffix.endsWith('/network') ? 'PATCH' : 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', origin },
+        body: JSON.stringify(body),
       });
-      client.on('error', () => client.destroy());
-    });
-    const upPort = await new Promise<number>((r) => upstream.listen(0, '127.0.0.1', () => r((upstream.address() as { port: number }).port)));
+      const data = await res.text();
+      expect(data).not.toContain(key);
+      return { status: res.status, ...JSON.parse(data) };
+    };
+    const enabled = vi.spyOn(built.muse, 'manualLoginEnabled').mockReturnValue(true);
     try {
-      vi.stubEnv('ASTAMESH_PROXY_EGRESS_URL', `http://127.0.0.1:${echoPort}/`);
-      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
-        { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: upPort, username: '', clearPassword: true });
-      const ok = await api<{ mode: string; egressIp: string }>('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, ani.token, {});
-      expect(ok.status).toBe(200);
-      expect(ok.json).toMatchObject({ mode: 'proxy', egressIp: '203.0.113.77' });
-      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
-        { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1 });
-      const dead = await api('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, ani.token, {});
-      expect(dead.status).toBe(400);
-    } finally {
-      vi.unstubAllEnvs();
-      await new Promise<void>((r) => upstream.close(() => r()));
-      await new Promise<void>((r) => echo.close(() => r()));
-      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token, { mode: 'direct' });
-    }
+      expect((await request('/vpn', { config }, 'https://remote.invalid')).status).toBe(403);
+      expect((await request(path, { mode: 'proxy', host: 'localhost' })).status).toBe(400);
+      expect((await request(path, { mode: 'vpn', config: key })).status).toBe(400);
+      expect((await request('/vpn', { config })).hasDefaultVpn).toBe(true);
+      expect((await request('/vpn', { config })).status).toBe(200);
+      expect(built.muse.getAccount(id)?.network.profile).toBe('default');
+      expect(built.muse.getAccount(aniAccountId)?.network.profile).toBeNull();
+      expect((await request(path, { mode: 'vpn', config })).account.network.profile).toBe('slot');
+      const rows = () => built.db.prepare("SELECT * FROM secrets WHERE agent_id = 'muse-vpn'").all();
+      expect(rows()).toHaveLength(2);
+      expect(JSON.stringify(rows())).not.toContain(key);
+      expect((await request('/vpn', { config: null })).hasDefaultVpn).toBe(false);
+      expect((await request(path, { mode: 'direct' })).account.network.mode).toBe('direct');
+      expect((await request(path, { mode: 'vpn', useDefault: true })).account.network.profile).toBeNull();
+      expect((await request(path + '/test', {})).status).toBe(400);
+      const userId = built.muse.accountOwnerId(id)!;
+      const test = built.muse.testNetwork(id, userId);
+      expect(() => built.muse.updateNetwork(id, userId, { mode: 'direct' })).toThrow('Tunggu tes');
+      expect(() => built.muse.setDefaultVpn(userId, config)).toThrow('Tunggu tes');
+      await expect(test).rejects.toThrow('Impor file');
+      expect(rows()).toHaveLength(0);
+      await request(path, { mode: 'vpn', config });
+      expect((await api('DELETE', '/api/muse-accounts/' + id, token)).status).toBe(200);
+      expect(rows()).toHaveLength(0);
+    } finally { enabled.mockRestore(); }
   });
 });
 
@@ -402,6 +376,11 @@ describe('migrasi muse_accounts lama', () => {
       const db1 = openDb(path, { ownerPassphrase: 'uji-pass' });
       const ownerId = bootstrapOwnerId(db1);
       expect(ownerId).toBeTruthy();
+      db1.exec("ALTER TABLE muse_accounts DROP COLUMN network_mode");
+      db1.exec("ALTER TABLE muse_accounts ADD COLUMN proxy_mode TEXT DEFAULT 'proxy'");
+      db1.exec(`INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at, proxy_mode)
+        VALUES ('other', 'user2', 'Other', 'disconnected', 'p2', '2025', 'direct'),
+               ('proxied', 'user2', 'Proxy', 'disconnected', 'p3', '2025', 'proxy')`);
       // Simulasikan baris era engine-owner: user_id kosong.
       db1.prepare(
         "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at) VALUES (?, NULL, 'Lama', 'disconnected', ?, ?)",
@@ -411,6 +390,10 @@ describe('migrasi muse_accounts lama', () => {
       const db2 = openDb(path, { ownerPassphrase: 'uji-pass' });
       const row = db2.prepare('SELECT user_id FROM muse_accounts WHERE id = ?').get('legacy-acc-1') as { user_id: string };
       expect(row.user_id).toBe(ownerId);
+      const mode = db2.prepare('SELECT network_mode FROM muse_accounts WHERE id = ?');
+      expect(mode.get('legacy-acc-1')).toMatchObject({ network_mode: 'vpn' });
+      expect(mode.get('proxied')).toMatchObject({ network_mode: 'vpn' });
+      expect(mode.get('other')).toMatchObject({ network_mode: 'direct' });
       db2.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

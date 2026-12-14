@@ -238,16 +238,12 @@ export interface MuseAccount {
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;
-  proxy: MuseProxyInfo;
+  network: MuseNetworkInfo;
 }
 
-export interface MuseProxyInfo {
-  mode: 'direct' | 'proxy';
-  scheme: 'socks5' | 'http' | null;
-  host: string | null;
-  port: number | null;
-  username: string | null;
-  hasPassword: boolean;
+export interface MuseNetworkInfo {
+  mode: 'vpn' | 'direct';
+  profile: 'default' | 'slot' | null;
 }
 
 export interface MuseUsageWindow {
@@ -263,15 +259,10 @@ export interface MuseUsage {
   lastActiveAt: string | null;
 }
 
-export interface MuseProxyUpdate {
-  mode: 'direct' | 'proxy';
-  scheme?: 'socks5' | 'http';
-  host?: string;
-  port?: number;
-  username?: string;
-  password?: string;
-  clearPassword?: boolean;
-}
+export type MuseNetworkUpdate =
+  | { mode: 'direct' }
+  | { mode: 'vpn'; config: string }
+  | { mode: 'vpn'; useDefault?: true };
 
 export interface GeminiCliStatus {
   installed: boolean;

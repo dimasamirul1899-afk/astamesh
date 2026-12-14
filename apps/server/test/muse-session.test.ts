@@ -343,6 +343,7 @@ describe('E2E fixture muse-session', () => {
     const ownerId = bootstrapOwnerId(built.db);
     expect(ownerId).toBeTruthy();
     accountId = built.muse.createAccount('Fixture Utama', ownerId!).id;
+    built.muse.updateNetwork(accountId, ownerId!, { mode: 'direct' });
     profileDir = join(tmp, 'profiles', accountId);
 
     const cookies = JSON.stringify([
@@ -405,6 +406,7 @@ describe('E2E fixture muse-session', () => {
 
   it('sesi kedaluwarsa fixture → status expired', async () => {
     const id = built.muse.createAccount('Fixture Kedaluwarsa', bootstrapOwnerId(built.db)!).id;
+    built.muse.updateNetwork(id, bootstrapOwnerId(built.db)!, { mode: 'direct' });
     const imported = await built.muse.importCookies(id, JSON.stringify([
       { name: 'hatch_sess', value: 'expired', domain: '127.0.0.1', path: '/' },
     ]));

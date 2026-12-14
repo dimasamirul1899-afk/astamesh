@@ -123,7 +123,7 @@ Antarmuka `Brain`: `run(ctx) → AsyncIterable<StreamEvent>`, `capabilities()`, 
 - **anthropic**: Messages API native, streaming.
 - **gemini**: generateContent native, streaming.
 - **cli**: menjalankan CLI lokal (mis. `codex exec`, `claude -p`) sebagai subprocess dengan timeout + parsing output; kontrak kapabilitas dinyatakan di card.
-- **muse-session** (desktop saja, fase 2): sesi muse.ai dalam partisi Electron terisolasi per akun (`persist:acc-<id>`, proxy fail-closed ala muse4ai), login manual oleh pengguna; eksekusi via bridge halaman. Dinyatakan eksplisit sebagai adapter eksperimental.
+- **muse-session** memakai profil Chromium terpisah per akun. [VPN per slot](MUSE-MANUAL-LOGIN.md) berlaku untuk login manual lokal dan adapter Playwright lama. Slot manual baru hanya membuka browser untuk pemilik engine.
 - **mock**: deterministik untuk tes (skrip balasan + tool trace palsu).
 - **external-a2a**: agent eksternal via protokol A2A (Agent Card + task lifecycle).
 

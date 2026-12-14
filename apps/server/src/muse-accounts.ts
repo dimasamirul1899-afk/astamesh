@@ -12,14 +12,11 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus } from '@astamesh/core';
-import type { Db } from './db.js';
+import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate } from '@astamesh/core';
+import { tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
-import { MuseManualBrowser } from './muse-manual-browser.js';
-import {
-  checkProxyReachable, fetchEgressIp, startProxyForwarder,
-  type MuseProxyConfig, type ProxyForwarder,
-} from './muse-proxy.js';
+import { MuseManualBrowser, vpnBrowserArgs } from './muse-manual-browser.js';
+import { MuseVpn, checkMuseRoute, fetchEgressIp, parseVpnProfile, type MuseRoute } from './muse-vpn.js';
 
 // ---------------------------------------------------------------- errors
 
@@ -369,7 +366,7 @@ export interface MuseSendOptions {
 interface LiveSession {
   context: BrowserContext;
   page: Page;
-  forwarder?: ProxyForwarder;
+  route?: MuseRoute;
 }
 
 interface AccountRow {
@@ -381,13 +378,14 @@ interface AccountRow {
   last_checked_at: string | null;
   last_error: string | null;
   created_at: string;
-  proxy_mode: string | null;
-  proxy_scheme: string | null;
-  proxy_host: string | null;
-  proxy_port: number | null;
-  proxy_username: string | null;
+  network_mode: string;
 }
 
+// Reserved, non-agent namespace. Generic brain API key lookups also read
+// global secrets, so WireGuard profiles must never be stored as globals.
+const VPN_SCOPE = 'muse-vpn';
+const slotVpn = (id: string) => 'muse_vpn_slot_' + id;
+const defaultVpn = (user: string) => 'muse_vpn_default_' + user;
 const COOKIE_SECRET_PREFIX = 'muse_cookies_';
 const PROXY_SECRET_PREFIX = 'muse_proxy_password_';
 const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
@@ -419,6 +417,8 @@ export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string |
 }
 
 export class MuseSessionManager {
+  private readonly vpn = new MuseVpn();
+  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct'; egressIp: string; elapsedMs: number }>>();
   private live = new Map<string, LiveSession>();
   private launching = new Map<string, Promise<LiveSession>>();
   private queue = new SerialQueue();
@@ -464,7 +464,7 @@ export class MuseSessionManager {
 
   async openManualProfile(id: string, userId: string): Promise<MuseAccountInfo> {
     const row = this.ownedRow(id, userId);
-    await this.manualBrowser.open(id, row.profile_dir, this.proxyConfigOf(row));
+    await this.manualBrowser.open(id, row.profile_dir, () => this.prepareRoute(row, 'https://muse.ai/'));
     return this.getAccount(id, userId)!;
   }
 
@@ -528,75 +528,88 @@ export class MuseSessionManager {
       lastCheckedAt: r.last_checked_at,
       lastError: r.last_error,
       createdAt: r.created_at,
-      proxy: {
-        mode: r.proxy_mode === 'proxy' ? 'proxy' : 'direct',
-        scheme: r.proxy_scheme === 'socks5' || r.proxy_scheme === 'http' ? r.proxy_scheme : null,
-        host: r.proxy_host,
-        port: r.proxy_port,
-        username: r.proxy_username,
-        hasPassword: this.vault.getSecret(this.db, null, `${PROXY_SECRET_PREFIX}${r.id}`) !== null,
+      network: {
+        mode: r.network_mode === 'direct' ? 'direct' : 'vpn',
+        profile: this.hasProfile(slotVpn(r.id)) ? 'slot'
+          : r.user_id && this.hasDefaultVpn(r.user_id) ? 'default' : null,
       },
     };
   }
 
-  /** Internal proxy config (includes the vault password). Never serialize. */
-  private proxyConfigOf(r: AccountRow): MuseProxyConfig | undefined {
-    if (r.proxy_mode !== 'proxy' || !r.proxy_host || !r.proxy_port) return undefined;
-    const password = this.vault.getSecret(this.db, null, `${PROXY_SECRET_PREFIX}${r.id}`) ?? undefined;
-    return {
-      scheme: r.proxy_scheme === 'http' ? 'http' : 'socks5',
-      host: r.proxy_host,
-      port: r.proxy_port,
-      ...(r.proxy_username ? { username: r.proxy_username } : {}),
-      ...(password ? { password } : {}),
-    };
+  private hasProfile(name: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM secrets WHERE agent_id = ? AND name = ?').get(VPN_SCOPE, name);
   }
 
-  updateProxy(
-    id: string,
-    userId: string,
-    input: {
-      mode: 'direct' | 'proxy';
-      scheme?: 'socks5' | 'http';
-      host?: string;
-      port?: number;
-      username?: string;
-      password?: string;
-      clearPassword?: boolean;
-    },
-  ): MuseAccountInfo {
-    const row = this.ownedRow(id, userId);
-    if (this.manualBrowser.isOpen(id) || this.live.has(id)) {
-      throw new MuseBrainError('busy', 'Tutup browser/sesi akun itu sebelum mengubah jaringan slot.');
+  hasDefaultVpn(userId: string): boolean {
+    return this.hasProfile(defaultVpn(userId));
+  }
+
+  private ensureIdle(id: string): void {
+    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id)) {
+      throw new MuseBrainError('busy', 'Tunggu tes selesai dan tutup browser slot sebelum mengubah jaringan.');
     }
-    if (input.mode === 'proxy' && (!input.scheme || !input.host || !input.port)) {
-      throw new MuseBrainError('unknown', 'Mode proxy butuh skema, host, dan port.');
+  }
+
+  private saveProfile(name: string, config: string | null): void {
+    if (config === null) this.vault.deleteSecret(this.db, VPN_SCOPE, name);
+    else this.vault.setSecret(this.db, VPN_SCOPE, name, JSON.stringify(parseVpnProfile(config)));
+  }
+
+  setDefaultVpn(userId: string, config: string | null): void {
+    for (const account of this.listAccounts(userId)) {
+      if (account.network.mode === 'vpn' && account.network.profile !== 'slot') this.ensureIdle(account.id);
     }
-    this.db.prepare(
-      'UPDATE muse_accounts SET proxy_mode = ?, proxy_scheme = ?, proxy_host = ?, proxy_port = ?, proxy_username = ? WHERE id = ?',
-    ).run(
-      input.mode,
-      input.mode === 'proxy' ? input.scheme! : row.proxy_scheme,
-      input.mode === 'proxy' ? input.host! : row.proxy_host,
-      input.mode === 'proxy' ? input.port! : row.proxy_port,
-      input.username !== undefined ? (input.username || null) : row.proxy_username,
-      id,
-    );
-    if (input.clearPassword) {
-      this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
-    } else if (input.password) {
-      this.vault.setSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`, input.password);
-    }
+    this.saveProfile(defaultVpn(userId), config);
+  }
+
+  updateNetwork(id: string, userId: string, input: MuseNetworkUpdate): MuseAccountInfo {
+    this.ownedRow(id, userId);
+    this.ensureIdle(id);
+    tx(this.db, () => {
+      if ('config' in input) this.saveProfile(slotVpn(id), input.config);
+      if ('useDefault' in input && input.useDefault) this.saveProfile(slotVpn(id), null);
+      this.db.prepare('UPDATE muse_accounts SET network_mode = ? WHERE id = ?').run(input.mode, id);
+    });
     return this.getAccount(id, userId)!;
   }
 
-  /** Egress IP check through the slot's route (proxy or direct). */
-  async testProxyEgress(id: string, userId: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }> {
+  private async prepareRoute(row: AccountRow, target: string): Promise<MuseRoute | undefined> {
+    if (row.network_mode === 'direct') return undefined;
+    if (!row.user_id) throw new Error('Profil VPN memerlukan pemilik slot.');
+    const name = this.hasProfile(slotVpn(row.id)) ? slotVpn(row.id) : defaultVpn(row.user_id);
+    const profile = this.vault.getSecret(this.db, VPN_SCOPE, name);
+    if (!profile) throw new Error('Profil VPN belum tersedia. Impor file WireGuard .conf di Slot login Muse.');
+    const route = await this.vpn.open(row.user_id, JSON.parse(profile));
+    try {
+      await checkMuseRoute(route, target);
+      if (this.closed) throw new Error('Engine dihentikan.');
+      return route;
+    } catch (err) {
+      await route.close();
+      throw err;
+    }
+  }
+
+  async testNetwork(id: string, userId: string) {
     const row = this.ownedRow(id, userId);
-    const cfg = this.proxyConfigOf(row);
-    const egressUrl = this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
-    const egressIp = await fetchEgressIp(cfg ?? null, egressUrl);
-    return { mode: cfg ? 'proxy' : 'direct', egressIp };
+    const pending = this.testing.get(id);
+    if (pending) return pending;
+    const test = this.measureRoute(row).finally(() => this.testing.delete(id));
+    this.testing.set(id, test);
+    return test;
+  }
+
+  private async measureRoute(row: AccountRow) {
+    const start = Date.now();
+    const target = existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER)) ? 'https://muse.ai/' : this.baseUrl();
+    const route = await this.prepareRoute(row, target);
+    try {
+      const url = this.env.ASTAMESH_MUSE_EGRESS_URL?.trim() || this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
+      const egressIp = await fetchEgressIp(route, url);
+      return { mode: route ? 'vpn' as const : 'direct' as const, egressIp, elapsedMs: Date.now() - start };
+    } finally {
+      await route?.close();
+    }
   }
 
   private setStatus(id: string, status: MuseAccountStatus, error: string | null = null): void {
@@ -614,7 +627,14 @@ export class MuseSessionManager {
     if (existing && !existing.page.isClosed()) return Promise.resolve(existing);
     const inFlight = this.launching.get(id);
     if (inFlight) return inFlight;
-    const promise = this.doLaunch(id).finally(() => {
+    const promise = (async () => {
+      if (existing) {
+        await existing.context.close().catch(() => {});
+        await existing.route?.close();
+        this.live.delete(id);
+      }
+      return this.doLaunch(id);
+    })().finally(() => {
       this.launching.delete(id);
     });
     this.launching.set(id, promise);
@@ -637,37 +657,33 @@ export class MuseSessionManager {
       throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
     }
     const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
-    // Per-slot proxy: fail-closed. The upstream must reach the Muse base
-    // host before any session starts; never fall back to direct.
-    const proxyCfg = this.proxyConfigOf(row);
-    let forwarder: ProxyForwarder | undefined;
-    if (proxyCfg) {
-      try {
-        const base = new URL(this.baseUrl());
-        await checkProxyReachable(proxyCfg, base.hostname, Number(base.port || (base.protocol === 'https:' ? 443 : 80)));
-        forwarder = await startProxyForwarder(proxyCfg);
-      } catch (err) {
-        throw new MuseBrainError('unknown', `Proxy slot Muse tidak bisa dipakai: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    const route = await this.prepareRoute(row, this.baseUrl());
     let context: BrowserContext;
     try {
       context = await chromium.launchPersistentContext(row.profile_dir, {
         headless: this.headless(),
         ...(executablePath ? { executablePath } : {}),
-        ...(forwarder ? { proxy: { server: `socks5://127.0.0.1:${forwarder.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
         viewport: { width: 1280, height: 900 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
       });
     } catch (err) {
-      await forwarder?.close();
+      await route?.close();
       throw new MuseBrainError(
         'unknown',
         `Chromium gagal diluncurkan (${String(err).slice(0, 200)}). Set ASTAMESH_CHROMIUM_PATH bila perlu.`,
       );
     }
-    const page = context.pages()[0] ?? (await context.newPage());
-    const session: LiveSession = { context, page, forwarder };
+    context.once('close', () => {
+      if (this.live.get(id)?.context === context) this.live.delete(id);
+      void route?.close();
+    });
+    const page = context.pages()[0] ?? (await context.newPage().catch(async err => {
+      await context.close().catch(() => {});
+      await route?.close();
+      throw err;
+    }));
+    const session: LiveSession = { context, page, route };
     this.live.set(id, session);
 
     // Restore the encrypted cookie backup when the profile lost its session.
@@ -1091,18 +1107,19 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = this.row(id, userId);
     if (!row) return false;
-    if (this.manualBrowser.isOpen(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
+    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
     const session = this.live.get(id);
     if (session) {
       await session.context.close().catch(() => {});
-      await session.forwarder?.close();
+      await session.route?.close();
       this.live.delete(id);
     }
     rmSync(row.profile_dir, { recursive: true, force: true });
     this.vault.deleteSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
     this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
+    this.vault.deleteSecret(this.db, VPN_SCOPE, slotVpn(id));
     this.db.prepare('DELETE FROM muse_usage_daily WHERE account_id = ?').run(id);
     this.db.prepare('DELETE FROM muse_accounts WHERE id = ?').run(id);
     return true;
@@ -1112,9 +1129,11 @@ export class MuseSessionManager {
     this.closed = true;
     for (const abort of this.connectAbort.values()) abort.abort();
     this.connectAbort.clear();
+    await this.manualBrowser.closeAll();
+    await Promise.allSettled([...this.testing.values(), ...this.launching.values()]);
     for (const session of this.live.values()) {
       await session.context.close().catch(() => {});
-      await session.forwarder?.close();
+      await session.route?.close();
     }
     this.live.clear();
   }
