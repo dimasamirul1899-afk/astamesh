@@ -22,7 +22,7 @@ Gateway `hatch` (WS + Noise XX + protobuf) adalah jalur ideal jangka panjang, te
 ## Integrasi AstaMesh
 
 - `BrainType` baru `muse-session`; config: `{ accountId, threadMode: 'side'|'main', selectors? }`; rahasia: tidak ada (sesi di profil Chromium; cookie cadangan terenkripsi di vault bila profil hilang).
-- API: `POST /api/muse-accounts` (mulai hubungkan), `GET /api/muse-accounts` (status), `POST /api/muse-accounts/:id/test`, `DELETE /api/muse-accounts/:id` (hapus profil + sesi). Owner-only.
+- API: `POST /api/muse-accounts` (mulai hubungkan), `GET /api/muse-accounts` (status), `POST /api/muse-accounts/:id/test`, `DELETE /api/muse-accounts/:id` (hapus profil + sesi). Per-user sejak 2026-12-14 (commit 2890502): setiap user mengelola akun Muse miliknya sendiri (kolom `user_id`, scope sesi user; token agent API ditolak); agent Sesi Muse hanya boleh memakai akun milik pembuatnya. Di workspace gabungan, member lain tetap bisa memicu run agent tersebut, tetapi tidak bisa melihat/mengelola akunnya. Ruang pribadi per agent tersedia dari kartu agent ("Ruang @handle").
 - UI Pengaturan → "Akun Muse": daftar akun, status (terhubung/kedaluwarsa/kuota), tombol Hubungkan/Login ulang/Putus; form agent memilih brain Sesi Muse + akun.
 - Anggaran: token tidak terukur dari DOM — catat `usageEstimated` dari panjang teks (karakter/4) dan tandai estimasi; budget guard memakai estimasi ini.
 
