@@ -404,8 +404,10 @@ export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string |
 
 export class MuseSessionManager {
   private live = new Map<string, LiveSession>();
+  private launching = new Map<string, Promise<LiveSession>>();
   private queue = new SerialQueue();
   private connectAbort = new Map<string, AbortController>();
+  private closed = false;
   private readonly env: NodeJS.ProcessEnv;
   private readonly log: (msg: string) => void;
 
@@ -458,6 +460,7 @@ export class MuseSessionManager {
   }
 
   private row(id: string): AccountRow | null {
+    if (this.closed) return null;
     const row = this.db.prepare('SELECT * FROM muse_accounts WHERE id = ?').get(id) as
       | AccountRow
       | undefined;
@@ -476,6 +479,7 @@ export class MuseSessionManager {
   }
 
   private setStatus(id: string, status: MuseAccountStatus, error: string | null = null): void {
+    if (this.closed) return;
     this.db
       .prepare('UPDATE muse_accounts SET status = ?, last_error = ?, last_checked_at = ? WHERE id = ?')
       .run(status, error ? error.slice(0, 500) : null, nowIso(), id);
@@ -483,9 +487,21 @@ export class MuseSessionManager {
 
   // ---- browser lifecycle ----
 
-  private async launch(id: string): Promise<LiveSession> {
+  /** Dedupe concurrent launches (connect poll + cookie import race). */
+  private launch(id: string): Promise<LiveSession> {
     const existing = this.live.get(id);
-    if (existing && !existing.page.isClosed()) return existing;
+    if (existing && !existing.page.isClosed()) return Promise.resolve(existing);
+    const inFlight = this.launching.get(id);
+    if (inFlight) return inFlight;
+    const promise = this.doLaunch(id).finally(() => {
+      this.launching.delete(id);
+    });
+    this.launching.set(id, promise);
+    return promise;
+  }
+
+  private async doLaunch(id: string): Promise<LiveSession> {
+    if (this.closed) throw new MuseBrainError('aborted', museErrorMessage('aborted'));
     const row = this.row(id);
     if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
     mkdirSync(row.profile_dir, { recursive: true });
@@ -893,6 +909,7 @@ export class MuseSessionManager {
   }
 
   async closeAll(): Promise<void> {
+    this.closed = true;
     for (const abort of this.connectAbort.values()) abort.abort();
     this.connectAbort.clear();
     for (const session of this.live.values()) {
