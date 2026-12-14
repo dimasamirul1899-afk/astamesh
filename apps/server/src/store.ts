@@ -12,6 +12,8 @@ import {
   type RoomMember,
 } from '@astamesh/core';
 import {
+  bootstrapOwnerId,
+  defaultWorkspaceId,
   rowToAgent,
   rowToMember,
   rowToMessage,
@@ -22,11 +24,14 @@ import {
 
 export const USER_AGENT_ID = 'user';
 
+/** The bootstrap owner's human agent in the ASTA workspace (created by migration). */
 export function ensureUserAgent(db: Db): Agent {
   const existing = getAgent(db, USER_AGENT_ID);
   if (existing) return existing;
   return createAgent(db, {
     id: USER_AGENT_ID,
+    workspaceId: defaultWorkspaceId(db),
+    userId: bootstrapOwnerId(db),
     handle: 'owner',
     displayName: 'Owner',
     avatarHue: 210,
@@ -39,6 +44,8 @@ export function ensureUserAgent(db: Db): Agent {
 
 export interface CreateAgentInput {
   id?: string;
+  workspaceId?: string;
+  userId?: string | null;
   handle: string;
   displayName: string;
   avatarHue?: number;
@@ -67,10 +74,12 @@ export function createAgent(db: Db, input: CreateAgentInput): Agent {
   const id = input.id ?? uuidv7();
   const card = buildCard(input);
   db.prepare(
-    `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+    `INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
   ).run(
     id,
+    input.workspaceId ?? defaultWorkspaceId(db),
+    input.userId ?? null,
     input.handle,
     input.displayName,
     input.avatarHue ?? Math.floor(Math.random() * 360),
@@ -89,17 +98,28 @@ export function getAgent(db: Db, id: string): Agent | null {
   return row ? rowToAgent(row) : null;
 }
 
-export function getAgentByHandle(db: Db, handle: string): Agent | null {
-  const row = db.prepare('SELECT * FROM agents WHERE handle = ?').get(handle) as
+/** Agent lookup scoped to a workspace; cross-workspace ids resolve to null. */
+export function getAgentInWorkspace(db: Db, workspaceId: string, id: string): Agent | null {
+  const row = db.prepare('SELECT * FROM agents WHERE id = ? AND workspace_id = ?').get(id, workspaceId) as
     | Record<string, unknown>
     | undefined;
   return row ? rowToAgent(row) : null;
 }
 
-export function listAgents(db: Db): Agent[] {
-  return (db.prepare('SELECT * FROM agents ORDER BY created_at').all() as Record<string, unknown>[]).map(
-    rowToAgent,
-  );
+export function getAgentByHandle(db: Db, workspaceId: string, handle: string): Agent | null {
+  const row = db.prepare('SELECT * FROM agents WHERE workspace_id = ? AND handle = ?').get(workspaceId, handle) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToAgent(row) : null;
+}
+
+export function listAgents(db: Db, workspaceId: string): Agent[] {
+  return (
+    db.prepare('SELECT * FROM agents WHERE workspace_id = ? ORDER BY created_at').all(workspaceId) as Record<
+      string,
+      unknown
+    >[]
+  ).map(rowToAgent);
 }
 
 export function updateAgent(
@@ -161,12 +181,28 @@ export function deleteAgent(db: Db, id: string): boolean {
 
 export function createRoom(
   db: Db,
-  input: { name: string; topic?: string; mode?: Room['mode']; groupMode?: Room['groupMode']; createdBy: string },
+  input: {
+    workspaceId?: string;
+    name: string;
+    topic?: string;
+    mode?: Room['mode'];
+    groupMode?: Room['groupMode'];
+    createdBy: string;
+  },
 ): Room {
   const id = uuidv7();
   db.prepare(
-    'INSERT INTO rooms (id, name, topic, mode, group_mode, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(id, input.name, input.topic ?? '', input.mode ?? 'open', input.groupMode ?? 'relay', input.createdBy, nowIso());
+    'INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    id,
+    input.workspaceId ?? defaultWorkspaceId(db),
+    input.name,
+    input.topic ?? '',
+    input.mode ?? 'open',
+    input.groupMode ?? 'relay',
+    input.createdBy,
+    nowIso(),
+  );
   return getRoom(db, id)!;
 }
 
@@ -175,8 +211,21 @@ export function getRoom(db: Db, id: string): Room | null {
   return row ? rowToRoom(row) : null;
 }
 
-export function listRooms(db: Db): Room[] {
-  return (db.prepare('SELECT * FROM rooms ORDER BY created_at').all() as Record<string, unknown>[]).map(rowToRoom);
+/** Room lookup scoped to a workspace; cross-workspace ids resolve to null. */
+export function getRoomInWorkspace(db: Db, workspaceId: string, id: string): Room | null {
+  const row = db.prepare('SELECT * FROM rooms WHERE id = ? AND workspace_id = ?').get(id, workspaceId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToRoom(row) : null;
+}
+
+export function listRooms(db: Db, workspaceId: string): Room[] {
+  return (
+    db.prepare('SELECT * FROM rooms WHERE workspace_id = ? ORDER BY created_at').all(workspaceId) as Record<
+      string,
+      unknown
+    >[]
+  ).map(rowToRoom);
 }
 
 export function addMember(

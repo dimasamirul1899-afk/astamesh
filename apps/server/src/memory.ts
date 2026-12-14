@@ -8,9 +8,10 @@ import {
   type ContextItem,
   type KnowledgeEntry,
 } from '@astamesh/core';
-import { rowToContextItem, rowToKnowledge, tx, type Db } from './db.js';
+import { defaultWorkspaceId, rowToContextItem, rowToKnowledge, tx, type Db } from './db.js';
 
 export interface WriteMemoryInput {
+  workspaceId?: string;
   scope: string;
   kind?: ContextItem['kind'];
   text: string;
@@ -29,10 +30,11 @@ export function writeContextItem(db: Db, input: WriteMemoryInput): ContextItem {
     const id = uuidv7();
     const keywords = input.keywords ?? [];
     db.prepare(
-      `INSERT INTO context_items (id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`,
+      `INSERT INTO context_items (id, workspace_id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`,
     ).run(
       id,
+      input.workspaceId ?? defaultWorkspaceId(db),
       input.scope,
       input.kind ?? 'observation',
       input.subject ?? null,
@@ -82,11 +84,13 @@ export interface ScoredItem {
 
 export function searchMemory(
   db: Db,
-  opts: { q?: string; scopes?: string[]; limit?: number; touch?: boolean },
+  opts: { workspaceId?: string; q?: string; scopes?: string[]; limit?: number; touch?: boolean },
 ): ScoredItem[] {
   const limit = opts.limit ?? 10;
   const scopes = opts.scopes ?? [];
-  const scopeClause = scopes.length > 0 ? `AND c.scope IN (${scopes.map(() => '?').join(',')})` : '';
+  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
+  const scopeClause = `AND c.workspace_id = ?${scopes.length > 0 ? ` AND c.scope IN (${scopes.map(() => '?').join(',')})` : ''}`;
+  const scopeParams: string[] = [workspaceId, ...scopes];
   const now = Date.now();
   let rows: Record<string, unknown>[] = [];
 
@@ -102,7 +106,7 @@ export function searchMemory(
              WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${scopeClause}
              ORDER BY rank LIMIT 100`,
           )
-          .all(match, ...scopes) as Record<string, unknown>[];
+          .all(match, ...scopeParams) as Record<string, unknown>[];
       } catch {
         rows = [];
       }
@@ -115,7 +119,7 @@ export function searchMemory(
          WHERE c.superseded_by_id IS NULL ${scopeClause}
          ORDER BY c.created_at DESC LIMIT 100`,
       )
-      .all(...scopes) as Record<string, unknown>[];
+      .all(...scopeParams) as Record<string, unknown>[];
   }
 
   const scored = rows.map((r) => {
@@ -139,15 +143,14 @@ export function searchMemory(
   return top;
 }
 
-export function listContextItems(db: Db, scope?: string, limit = 50): ContextItem[] {
+export function listContextItems(db: Db, workspaceId: string, scope?: string, limit = 50): ContextItem[] {
   const rows = scope
     ? (db
-        .prepare('SELECT * FROM context_items WHERE scope = ? ORDER BY created_at DESC LIMIT ?')
-        .all(scope, limit) as Record<string, unknown>[])
-    : (db.prepare('SELECT * FROM context_items ORDER BY created_at DESC LIMIT ?').all(limit) as Record<
-        string,
-        unknown
-      >[]);
+        .prepare('SELECT * FROM context_items WHERE workspace_id = ? AND scope = ? ORDER BY created_at DESC LIMIT ?')
+        .all(workspaceId, scope, limit) as Record<string, unknown>[])
+    : (db
+        .prepare('SELECT * FROM context_items WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?')
+        .all(workspaceId, limit) as Record<string, unknown>[]);
   return rows.map(rowToContextItem);
 }
 
@@ -155,13 +158,21 @@ export function listContextItems(db: Db, scope?: string, limit = 50): ContextIte
 
 export function proposeKnowledge(
   db: Db,
-  input: { title: string; body: string; proposedBy: string; revisionOf?: string | null },
+  input: { workspaceId?: string; title: string; body: string; proposedBy: string; revisionOf?: string | null },
 ): KnowledgeEntry {
   const id = uuidv7();
   db.prepare(
-    `INSERT INTO knowledge (id, title, body, status, proposed_by, reviewed_by, revision_of, created_at)
-     VALUES (?, ?, ?, 'proposed', ?, NULL, ?, ?)`,
-  ).run(id, input.title, input.body, input.proposedBy, input.revisionOf ?? null, nowIso());
+    `INSERT INTO knowledge (id, workspace_id, title, body, status, proposed_by, reviewed_by, revision_of, created_at)
+     VALUES (?, ?, ?, ?, 'proposed', ?, NULL, ?, ?)`,
+  ).run(
+    id,
+    input.workspaceId ?? defaultWorkspaceId(db),
+    input.title,
+    input.body,
+    input.proposedBy,
+    input.revisionOf ?? null,
+    nowIso(),
+  );
   return getKnowledge(db, id)!;
 }
 
@@ -170,13 +181,15 @@ export function getKnowledge(db: Db, id: string): KnowledgeEntry | null {
   return row ? rowToKnowledge(row) : null;
 }
 
-export function listKnowledge(db: Db, status?: string): KnowledgeEntry[] {
+export function listKnowledge(db: Db, workspaceId: string, status?: string): KnowledgeEntry[] {
   const rows = status
-    ? (db.prepare('SELECT * FROM knowledge WHERE status = ? ORDER BY created_at DESC').all(status) as Record<
+    ? (db
+        .prepare('SELECT * FROM knowledge WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC')
+        .all(workspaceId, status) as Record<string, unknown>[])
+    : (db.prepare('SELECT * FROM knowledge WHERE workspace_id = ? ORDER BY created_at DESC').all(workspaceId) as Record<
         string,
         unknown
-      >[])
-    : (db.prepare('SELECT * FROM knowledge ORDER BY created_at DESC').all() as Record<string, unknown>[]);
+      >[]);
   return rows.map(rowToKnowledge);
 }
 

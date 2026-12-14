@@ -1,29 +1,51 @@
-// REST API (DESIGN §7). Bearer auth on everything except health/login/card.
+// REST API (DESIGN §7 + SaaS tenancy). Bearer auth on everything except
+// health/login/register/card. Every tenant query is scoped to the
+// session's active workspace; cross-workspace access returns 404.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   addMemberSchema,
   approvalDecideSchema,
+  changePasswordSchema,
   createAgentSchema,
   createHandoffSchema,
   createRoomSchema,
   createTaskSchema,
+  createWorkspaceSchema,
+  emailLoginSchema,
   evidenceSchema,
+  inviteMemberSchema,
   knowledgeProposeSchema,
-  loginSchema,
   memoryWriteSchema,
   postMessageSchema,
   quotaSchema,
+  registerSchema,
+  renameWorkspaceSchema,
   secretSchema,
+  switchWorkspaceSchema,
   updateAgentSchema,
+  updateProfileSchema,
   verifySchema,
+  type Agent,
   type AgentCard,
   type Part,
+  type Room,
+  type Task,
+  type User,
 } from '@astamesh/core';
-import { authenticate, issueToken, type AuthContext } from './auth.js';
+import {
+  authenticate,
+  clearAuthFailures,
+  issueToken,
+  rateLimitExceeded,
+  recordAuthFailure,
+  type AuthContext,
+} from './auth.js';
 import { latestQuota, recordQuota, usageSummary } from './budget.js';
-import type { Db } from './db.js';
+import { bootstrapOwnerId, type Db } from './db.js';
 import type { Hub } from './hub.js';
 import {
+  getContextItem,
+  getKnowledge,
   listContextItems,
   listKnowledge,
   proposeKnowledge,
@@ -32,6 +54,7 @@ import {
   writeContextItem,
 } from './memory.js';
 import { decideApproval, getApproval, listApprovals } from './approvals.js';
+import { verifyPassword } from './passwords.js';
 import {
   addEvidence,
   cancelTask,
@@ -51,8 +74,9 @@ import {
   createRoom,
   deleteAgent,
   getAgent,
+  getAgentInWorkspace,
   getMember,
-  getRoom,
+  getRoomInWorkspace,
   listAgents,
   listMembers,
   listMessages,
@@ -60,8 +84,27 @@ import {
   removeMember,
   updateAgent,
   updateSeenSeq,
-  USER_AGENT_ID,
 } from './store.js';
+import {
+  addWorkspaceMember,
+  createSession,
+  createUser,
+  createWorkspace,
+  deleteOtherSessions,
+  deleteSession,
+  ensureHumanAgent,
+  getMembership,
+  getUserByEmail,
+  getUserById,
+  getWorkspace,
+  listWorkspaceMembers,
+  renameWorkspace,
+  seedWorkspace,
+  sessionInfo,
+  setSessionWorkspace,
+  setUserPassword,
+  updateUserDisplayName,
+} from './users.js';
 import { createBrain } from './brains/index.js';
 import type { Vault } from './vault.js';
 import { safeEqual } from './vault.js';
@@ -83,6 +126,10 @@ function fail(reply: FastifyReply, status: number, message: string): FastifyRepl
   return reply.code(status).send({ error: message });
 }
 
+function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; message: string }[]): FastifyReply {
+  return fail(reply, 400, issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+}
+
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { db, vault, hub } = deps;
 
@@ -99,42 +146,229 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!auth) return fail(reply, 401, 'token tidak valid');
     req.auth = auth;
   };
+  /** Workspace owner only (session owner or owner's human-agent token). */
   const ownerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
     await authGuard(req, reply);
     if (reply.sent) return;
-    if (!req.auth?.isOwner) return fail(reply, 403, 'hanya owner');
+    if (req.auth?.workspaceRole !== 'owner' || !req.auth?.isOwner) {
+      return fail(reply, 403, 'hanya owner workspace');
+    }
+  };
+  /** User session only (agent API tokens cannot manage accounts/workspaces). */
+  const sessionOnly = async (req: FastifyRequest, reply: FastifyReply) => {
+    await authGuard(req, reply);
+    if (reply.sent) return;
+    if (!req.auth?.sessionId) return fail(reply, 403, 'endpoint ini butuh sesi pengguna');
   };
 
+  // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
+  const roomInWs = (req: FastifyRequest, id: string): Room | null =>
+    getRoomInWorkspace(db, req.auth!.workspaceId, id);
+  const agentInWs = (req: FastifyRequest, id: string): Agent | null =>
+    getAgentInWorkspace(db, req.auth!.workspaceId, id);
+  const taskInWs = (req: FastifyRequest, id: string): Task | null => {
+    const task = getTask(db, id);
+    return task && task.workspaceId === req.auth!.workspaceId ? task : null;
+  };
+
+  function authPayload(user: User, activeWorkspaceId: string | null, token?: string) {
+    const info = sessionInfo(db, user, activeWorkspaceId);
+    if (!info) return null;
+    return {
+      ...(token ? { token } : {}),
+      user: info.user,
+      workspaces: info.workspaces,
+      activeWorkspaceId: info.activeWorkspaceId,
+      agentId: info.agentId,
+      role: info.role,
+    };
+  }
+
+  function startSession(reply: FastifyReply, user: User, status = 200) {
+    const info = sessionInfo(db, user, null);
+    if (!info) return fail(reply, 500, 'pengguna tidak punya workspace');
+    const { token } = createSession(db, user.id, info.activeWorkspaceId);
+    return reply.code(status).send(authPayload(user, info.activeWorkspaceId, token));
+  }
+
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.1.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.2.0' }));
+
+  app.post('/api/auth/register', async (req, reply) => {
+    const body = (req.body ?? {}) as { email?: unknown };
+    const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
+    if (rateLimitExceeded(rateKey)) {
+      return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+    }
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const { name, email, password } = parsed.data;
+    if (getUserByEmail(db, email)) {
+      recordAuthFailure(rateKey);
+      return fail(reply, 409, 'Email sudah terdaftar. Silakan masuk.');
+    }
+    const user = createUser(db, { email, password, displayName: name });
+    const workspace = createWorkspace(db, { name: `Workspace ${name}`, ownerUserId: user.id });
+    const human = ensureHumanAgent(db, user, workspace.id, 'owner');
+    seedWorkspace(db, workspace.id, human.id);
+    clearAuthFailures(rateKey);
+    return startSession(reply, user, 201);
+  });
 
   app.post('/api/auth/login', async (req, reply) => {
-    const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, 'passphrase wajib diisi');
-    if (!safeEqual(parsed.data.passphrase, deps.passphrase)) {
-      return fail(reply, 401, 'passphrase salah');
+    const body = (req.body ?? {}) as { email?: unknown; passphrase?: unknown };
+
+    // Legacy clients: { passphrase } → bootstrap owner session.
+    if (typeof body.passphrase === 'string') {
+      const rateKey = `${req.ip}:legacy`;
+      if (rateLimitExceeded(rateKey)) {
+        return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+      }
+      if (!safeEqual(body.passphrase, deps.passphrase)) {
+        recordAuthFailure(rateKey);
+        return fail(reply, 401, 'passphrase salah');
+      }
+      const ownerId = bootstrapOwnerId(db);
+      const owner = ownerId ? getUserById(db, ownerId) : null;
+      if (!owner) return fail(reply, 500, 'owner bootstrap tidak ditemukan');
+      clearAuthFailures(rateKey);
+      return startSession(reply, owner);
     }
-    const token = issueToken(db, USER_AGENT_ID, ['*']);
-    return { token, agentId: USER_AGENT_ID };
+
+    const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
+    if (rateLimitExceeded(rateKey)) {
+      return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+    }
+    const parsed = emailLoginSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const found = getUserByEmail(db, parsed.data.email);
+    if (!found || !verifyPassword(parsed.data.password, found.passwordHash)) {
+      recordAuthFailure(rateKey);
+      return fail(reply, 401, 'Email atau kata sandi salah.');
+    }
+    clearAuthFailures(rateKey);
+    const { passwordHash: _pw, ...user } = found;
+    return startSession(reply, user);
+  });
+
+  app.post('/api/auth/logout', { preHandler: authGuard }, async (req) => {
+    if (req.auth!.sessionId) deleteSession(db, req.auth!.sessionId);
+    return { ok: true };
+  });
+
+  app.get('/api/auth/me', { preHandler: sessionOnly }, async (req, reply) => {
+    const user = getUserById(db, req.auth!.userId);
+    if (!user) return fail(reply, 401, 'token tidak valid');
+    return authPayload(user, req.auth!.workspaceId);
+  });
+
+  app.patch('/api/auth/me', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = updateProfileSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    updateUserDisplayName(db, req.auth!.userId, parsed.data.displayName);
+    const user = getUserById(db, req.auth!.userId)!;
+    return authPayload(user, req.auth!.workspaceId);
+  });
+
+  app.post('/api/auth/switch-workspace', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = switchWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (!getMembership(db, parsed.data.workspaceId, req.auth!.userId)) {
+      return fail(reply, 404, 'Workspace tidak ditemukan');
+    }
+    setSessionWorkspace(db, req.auth!.sessionId!, parsed.data.workspaceId);
+    const user = getUserById(db, req.auth!.userId)!;
+    return authPayload(user, parsed.data.workspaceId);
+  });
+
+  app.post('/api/auth/change-password', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const found = getUserByEmail(db, req.auth!.email);
+    if (!found || !verifyPassword(parsed.data.currentPassword, found.passwordHash)) {
+      return fail(reply, 401, 'Kata sandi saat ini salah.');
+    }
+    setUserPassword(db, req.auth!.userId, parsed.data.newPassword);
+    deleteOtherSessions(db, req.auth!.userId, req.auth!.sessionId!);
+    return { ok: true };
+  });
+
+  // ---- workspaces ----
+  app.post('/api/workspaces', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = createWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const user = getUserById(db, req.auth!.userId)!;
+    const workspace = createWorkspace(db, { name: parsed.data.name, ownerUserId: user.id });
+    const human = ensureHumanAgent(db, user, workspace.id, 'owner');
+    seedWorkspace(db, workspace.id, human.id);
+    setSessionWorkspace(db, req.auth!.sessionId!, workspace.id);
+    return reply.code(201).send({ workspace, ...authPayload(user, workspace.id) });
+  });
+
+  app.patch('/api/workspaces/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = renameWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const id = (req.params as { id: string }).id;
+    const membership = getMembership(db, id, req.auth!.userId);
+    if (!membership) return fail(reply, 404, 'Workspace tidak ditemukan');
+    if (membership.role !== 'owner') return fail(reply, 403, 'hanya owner workspace');
+    renameWorkspace(db, id, parsed.data.name);
+    return { workspace: getWorkspace(db, id) };
+  });
+
+  app.get('/api/workspaces/:id/members', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!getMembership(db, id, req.auth!.userId)) return fail(reply, 404, 'Workspace tidak ditemukan');
+    return { members: listWorkspaceMembers(db, id) };
+  });
+
+  app.post('/api/workspaces/:id/members', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = inviteMemberSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const id = (req.params as { id: string }).id;
+    const membership = getMembership(db, id, req.auth!.userId);
+    if (!membership) return fail(reply, 404, 'Workspace tidak ditemukan');
+    if (membership.role !== 'owner') return fail(reply, 403, 'hanya owner workspace');
+    const found = getUserByEmail(db, parsed.data.email);
+    if (!found) return fail(reply, 404, 'Pengguna dengan email itu belum terdaftar.');
+    if (getMembership(db, id, found.id)) {
+      return fail(reply, 409, 'Pengguna sudah menjadi member workspace ini.');
+    }
+    const { passwordHash: _pw, ...invitee } = found;
+    const agent = addWorkspaceMember(db, id, invitee, 'member');
+    return reply.code(201).send({
+      member: {
+        userId: invitee.id,
+        email: invitee.email,
+        displayName: invitee.displayName,
+        role: 'member',
+        agentId: agent.id,
+        handle: agent.handle,
+      },
+    });
   });
 
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.1.0',
+    version: '0.2.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
-    agents: listAgents(db).map((a) => ({ handle: a.handle, card: `/api/agents/${a.id}/card` })),
   }));
 
   // ---- agents ----
-  app.get('/api/agents', { preHandler: authGuard }, async () => ({ agents: listAgents(db) }));
+  app.get('/api/agents', { preHandler: authGuard }, async (req) => ({
+    agents: listAgents(db, req.auth!.workspaceId),
+  }));
 
   app.post('/api/agents', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = createAgentSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (parsed.data.kind === 'human') {
+      return fail(reply, 400, 'agent manusia dibuat otomatis dari akun pengguna');
+    }
     try {
-      const agent = createAgent(db, parsed.data);
+      const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
       return reply.code(201).send({ agent });
     } catch (err) {
       return fail(reply, 409, `gagal membuat agent: ${String(err)}`);
@@ -142,16 +376,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   app.get('/api/agents/:id', { preHandler: authGuard }, async (req, reply) => {
-    const agent = getAgent(db, (req.params as { id: string }).id);
+    const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     return { agent, quota: latestQuota(db, agent.id) };
   });
 
   app.patch('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = updateAgentSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const id = (req.params as { id: string }).id;
-    const current = getAgent(db, id);
+    const current = agentInWs(req, id);
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
     const card: AgentCard = {
       ...current.card,
@@ -173,19 +407,21 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.delete('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (id === USER_AGENT_ID) return fail(reply, 400, 'owner tidak bisa dihapus');
+    const agent = agentInWs(req, id);
+    if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
+    if (agent.kind === 'human') return fail(reply, 400, 'agent manusia tidak bisa dihapus');
     if (!deleteAgent(db, id)) return fail(reply, 404, 'agent tidak ditemukan');
     return { ok: true };
   });
 
   app.get('/api/agents/:id/card', { preHandler: authGuard }, async (req, reply) => {
-    const agent = getAgent(db, (req.params as { id: string }).id);
+    const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     return { card: agent.card };
   });
 
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
-    const agent = getAgent(db, (req.params as { id: string }).id);
+    const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     const brain = createBrain(agent, { db, vault });
     const caps = brain.capabilities();
@@ -197,7 +433,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   app.post('/api/agents/:id/token', { preHandler: ownerOnly }, async (req, reply) => {
-    const agent = getAgent(db, (req.params as { id: string }).id);
+    const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     const token = issueToken(db, agent.id, ['agent']);
     return reply.code(201).send({ token, agentId: agent.id });
@@ -206,7 +442,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/agents/:id/quota', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = quotaSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload kuota tidak valid');
-    const agent = getAgent(db, (req.params as { id: string }).id);
+    const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     const snapshot = recordQuota(db, agent.id, parsed.data.remaining, parsed.data.resetAt ?? null, parsed.data.source);
     return { quota: snapshot };
@@ -215,28 +451,40 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/secrets', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = secretSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload secret tidak valid');
-    vault.setSecret(db, parsed.data.agentId ?? null, parsed.data.name, parsed.data.value);
+    const agentId = parsed.data.agentId ?? null;
+    if (agentId !== null && !agentInWs(req, agentId)) return fail(reply, 404, 'agent tidak ditemukan');
+    if (agentId === null && !req.auth!.isEngineOwner) {
+      return fail(reply, 403, 'secret global hanya untuk owner engine');
+    }
+    vault.setSecret(db, agentId, parsed.data.name, parsed.data.value);
     return reply.code(201).send({ ok: true });
   });
 
   // ---- rooms ----
-  app.get('/api/rooms', { preHandler: authGuard }, async () => ({
-    rooms: listRooms(db).map((r) => ({ ...r, members: listMembers(db, r.id) })),
+  app.get('/api/rooms', { preHandler: authGuard }, async (req) => ({
+    rooms: listRooms(db, req.auth!.workspaceId).map((r) => ({ ...r, members: listMembers(db, r.id) })),
   }));
 
   app.post('/api/rooms', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createRoomSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
-    const room = createRoom(db, { ...parsed.data, createdBy: req.auth!.agentId });
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const room = createRoom(db, {
+      workspaceId: req.auth!.workspaceId,
+      name: parsed.data.name,
+      topic: parsed.data.topic,
+      mode: parsed.data.mode,
+      groupMode: parsed.data.groupMode,
+      createdBy: req.auth!.agentId,
+    });
     addMember(db, room.id, req.auth!.agentId, 'lead', false);
     for (const id of parsed.data.memberIds) {
-      if (getAgent(db, id)) addMember(db, room.id, id, 'member', true);
+      if (agentInWs(req, id)) addMember(db, room.id, id, 'member', true);
     }
     return reply.code(201).send({ room, members: listMembers(db, room.id) });
   });
 
   app.get('/api/rooms/:id', { preHandler: authGuard }, async (req, reply) => {
-    const room = getRoom(db, (req.params as { id: string }).id);
+    const room = roomInWs(req, (req.params as { id: string }).id);
     if (!room) return fail(reply, 404, 'room tidak ditemukan');
     return { room, members: listMembers(db, room.id) };
   });
@@ -245,21 +493,22 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const parsed = addMemberSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload member tidak valid');
     const roomId = (req.params as { id: string }).id;
-    if (!getRoom(db, roomId)) return fail(reply, 404, 'room tidak ditemukan');
-    if (!getAgent(db, parsed.data.agentId)) return fail(reply, 404, 'agent tidak ditemukan');
+    if (!roomInWs(req, roomId)) return fail(reply, 404, 'room tidak ditemukan');
+    if (!agentInWs(req, parsed.data.agentId)) return fail(reply, 404, 'agent tidak ditemukan');
     const member = addMember(db, roomId, parsed.data.agentId, parsed.data.role, parsed.data.autoReply);
     return reply.code(201).send({ member });
   });
 
   app.delete('/api/rooms/:id/members/:agentId', { preHandler: authGuard }, async (req, reply) => {
     const { id, agentId } = req.params as { id: string; agentId: string };
+    if (!roomInWs(req, id)) return fail(reply, 404, 'room tidak ditemukan');
     if (!removeMember(db, id, agentId)) return fail(reply, 404, 'member tidak ditemukan');
     return { ok: true };
   });
 
   app.get('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     const roomId = (req.params as { id: string }).id;
-    if (!getRoom(db, roomId)) return fail(reply, 404, 'room tidak ditemukan');
+    if (!roomInWs(req, roomId)) return fail(reply, 404, 'room tidak ditemukan');
     const q = req.query as { after_seq?: string; limit?: string };
     const afterSeq = Number(q.after_seq ?? 0) || 0;
     const limit = Math.min(500, Number(q.limit ?? 100) || 100);
@@ -272,17 +521,21 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post('/api/rooms/:id/stop', { preHandler: authGuard }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (!roomInWs(req, id)) return fail(reply, 404, 'room tidak ditemukan');
     hub.stopRoom(id);
     return { ok: true };
   });
 
   app.post('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     const parsed = postMessageSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const roomId = (req.params as { id: string }).id;
-    if (!getRoom(db, roomId)) return fail(reply, 404, 'room tidak ditemukan');
-    if (!req.auth!.isOwner && !getMember(db, roomId, req.auth!.agentId)) {
+    if (!roomInWs(req, roomId)) return fail(reply, 404, 'room tidak ditemukan');
+    if (req.auth!.workspaceRole !== 'owner' && !getMember(db, roomId, req.auth!.agentId)) {
       return fail(reply, 403, 'bukan member room');
+    }
+    if (parsed.data.taskId && !taskInWs(req, parsed.data.taskId)) {
+      return fail(reply, 404, 'tugas tidak ditemukan');
     }
     const message = await hub.postMessage(roomId, req.auth!.agentId, {
       kind: parsed.data.kind,
@@ -299,23 +552,28 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // ---- tasks ----
   app.get('/api/tasks', { preHandler: authGuard }, async (req) => {
     const q = req.query as { roomId?: string };
-    return { tasks: listTasks(db, q.roomId) };
+    return { tasks: listTasks(db, req.auth!.workspaceId, q.roomId) };
   });
 
   app.post('/api/tasks', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createTaskSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
-    const task = createTask(db, parsed.data);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (!roomInWs(req, parsed.data.roomId)) return fail(reply, 404, 'room tidak ditemukan');
+    for (const agentId of [parsed.data.ownerAgent, parsed.data.verifierAgent]) {
+      if (agentId && !agentInWs(req, agentId)) return fail(reply, 404, 'agent tidak ditemukan');
+    }
+    const task = createTask(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
     return reply.code(201).send({ task });
   });
 
   app.get('/api/tasks/:id', { preHandler: authGuard }, async (req, reply) => {
-    const task = getTask(db, (req.params as { id: string }).id);
+    const task = taskInWs(req, (req.params as { id: string }).id);
     if (!task) return fail(reply, 404, 'tugas tidak ditemukan');
     return { task, evidence: listEvidence(db, task.id) };
   });
 
-  app.post('/api/tasks/:id/start', { preHandler: authGuard }, async (req) => {
+  app.post('/api/tasks/:id/start', { preHandler: authGuard }, async (req, reply) => {
+    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
     const task = startTask(db, (req.params as { id: string }).id, req.auth!.agentId);
     return { task };
   });
@@ -323,11 +581,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/tasks/:id/evidence', { preHandler: authGuard }, async (req, reply) => {
     const parsed = evidenceSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload evidence tidak valid');
+    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
     const evidence = addEvidence(db, (req.params as { id: string }).id, req.auth!.agentId, parsed.data.kind, parsed.data.payload);
     return reply.code(201).send({ evidence });
   });
 
-  app.post('/api/tasks/:id/submit', { preHandler: authGuard }, async (req) => {
+  app.post('/api/tasks/:id/submit', { preHandler: authGuard }, async (req, reply) => {
+    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
     const task = submitTask(db, (req.params as { id: string }).id, req.auth!.agentId);
     return { task };
   });
@@ -335,11 +595,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/tasks/:id/verify', { preHandler: authGuard }, async (req, reply) => {
     const parsed = verifySchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload verify tidak valid');
+    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
     const task = verifyTask(db, (req.params as { id: string }).id, req.auth!.agentId, parsed.data.decision);
     return { task };
   });
 
-  app.post('/api/tasks/:id/cancel', { preHandler: authGuard }, async (req) => {
+  app.post('/api/tasks/:id/cancel', { preHandler: authGuard }, async (req, reply) => {
+    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
     const task = cancelTask(db, (req.params as { id: string }).id);
     return { task };
   });
@@ -347,57 +609,96 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // ---- handoffs ----
   app.get('/api/handoffs', { preHandler: authGuard }, async (req) => {
     const q = req.query as { roomId?: string };
-    return { handoffs: listHandoffs(db, q.roomId) };
+    return { handoffs: listHandoffs(db, req.auth!.workspaceId, q.roomId) };
   });
 
   app.post('/api/handoffs', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createHandoffSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const body = req.body as { roomId?: string };
     if (!body.roomId) return fail(reply, 400, 'roomId wajib diisi');
+    if (!roomInWs(req, body.roomId)) return fail(reply, 404, 'room tidak ditemukan');
+    if (!agentInWs(req, parsed.data.fromAgent) || !agentInWs(req, parsed.data.toAgent)) {
+      return fail(reply, 404, 'agent tidak ditemukan');
+    }
+    if (parsed.data.taskId && !taskInWs(req, parsed.data.taskId)) {
+      return fail(reply, 404, 'tugas tidak ditemukan');
+    }
     const res = await hub.createHandoff({ roomId: body.roomId, ...parsed.data });
     if (res.approval) return reply.code(202).send({ approval: res.approval });
     return reply.code(201).send({ handoff: res.handoff });
   });
 
   // ---- memory & knowledge ----
+  function scopeInWs(req: FastifyRequest, scope: string): boolean {
+    if (scope === '/global') return true;
+    if (scope.startsWith('/room/')) return !!roomInWs(req, scope.slice('/room/'.length));
+    if (scope.startsWith('/agent/')) return !!agentInWs(req, scope.slice('/agent/'.length));
+    if (scope.startsWith('/user/')) return !!agentInWs(req, scope.slice('/user/'.length));
+    return false;
+  }
+
   app.get('/api/memory/search', { preHandler: authGuard }, async (req) => {
     const q = req.query as { q?: string; scope?: string; limit?: string };
     const scopes = q.scope ? [q.scope] : undefined;
-    const results = searchMemory(db, { q: q.q ?? '', scopes, limit: Number(q.limit ?? 10) || 10 });
+    const results = searchMemory(db, {
+      workspaceId: req.auth!.workspaceId,
+      q: q.q ?? '',
+      scopes,
+      limit: Number(q.limit ?? 10) || 10,
+    });
     return { results: results.map((r) => ({ ...r.item, score: Number(r.score.toFixed(3)) })) };
   });
 
   app.get('/api/memory', { preHandler: authGuard }, async (req) => {
     const q = req.query as { scope?: string; limit?: string };
-    return { items: listContextItems(db, q.scope, Number(q.limit ?? 50) || 50) };
+    return { items: listContextItems(db, req.auth!.workspaceId, q.scope, Number(q.limit ?? 50) || 50) };
   });
 
   app.post('/api/memory', { preHandler: authGuard }, async (req, reply) => {
     const parsed = memoryWriteSchema.safeParse(req.body);
-    if (!parsed.success) return fail(reply, 400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (!scopeInWs(req, parsed.data.scope)) return fail(reply, 404, 'scope tidak ditemukan');
+    if (parsed.data.supersedesId) {
+      const prev = getContextItem(db, parsed.data.supersedesId);
+      if (!prev || prev.workspaceId !== req.auth!.workspaceId) return fail(reply, 404, 'memori tidak ditemukan');
+    }
+    const actor = getAgent(db, req.auth!.agentId);
     const item = writeContextItem(db, {
       ...parsed.data,
-      evidenceRank: req.auth!.isOwner ? 'human' : parsed.data.evidenceRank,
+      workspaceId: req.auth!.workspaceId,
+      evidenceRank: actor?.kind === 'human' ? 'human' : parsed.data.evidenceRank,
     });
     return reply.code(201).send({ item });
   });
 
   app.get('/api/knowledge', { preHandler: authGuard }, async (req) => {
     const q = req.query as { status?: string };
-    return { knowledge: listKnowledge(db, q.status) };
+    return { knowledge: listKnowledge(db, req.auth!.workspaceId, q.status) };
   });
 
   app.post('/api/knowledge', { preHandler: authGuard }, async (req, reply) => {
     const parsed = knowledgeProposeSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload knowledge tidak valid');
-    const entry = proposeKnowledge(db, { ...parsed.data, proposedBy: req.auth!.agentId });
+    if (parsed.data.revisionOf) {
+      const prev = getKnowledge(db, parsed.data.revisionOf);
+      if (!prev || prev.workspaceId !== req.auth!.workspaceId) return fail(reply, 404, 'knowledge tidak ditemukan');
+    }
+    const entry = proposeKnowledge(db, {
+      ...parsed.data,
+      workspaceId: req.auth!.workspaceId,
+      proposedBy: req.auth!.agentId,
+    });
     return reply.code(201).send({ knowledge: entry });
   });
 
   app.post('/api/knowledge/:id/review', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = approvalDecideSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload review tidak valid');
+    const existing = getKnowledge(db, (req.params as { id: string }).id);
+    if (!existing || existing.workspaceId !== req.auth!.workspaceId) {
+      return fail(reply, 404, 'knowledge tidak ditemukan atau sudah direview');
+    }
     const entry = reviewKnowledge(db, (req.params as { id: string }).id, parsed.data.decision, req.auth!.agentId);
     if (!entry) return fail(reply, 404, 'knowledge tidak ditemukan atau sudah direview');
     return { knowledge: entry };
@@ -406,13 +707,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // ---- approvals ----
   app.get('/api/approvals', { preHandler: authGuard }, async (req) => {
     const q = req.query as { status?: string };
-    return { approvals: listApprovals(db, q.status) };
+    return { approvals: listApprovals(db, req.auth!.workspaceId, q.status) };
   });
 
   app.post('/api/approvals/:id/decide', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = approvalDecideSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload decide tidak valid');
     const id = (req.params as { id: string }).id;
+    const existing = getApproval(db, id);
+    if (!existing || existing.workspaceId !== req.auth!.workspaceId) {
+      return fail(reply, 404, 'approval tidak ditemukan atau sudah diputuskan');
+    }
     const approval = decideApproval(db, id, parsed.data.decision, req.auth!.agentId);
     if (!approval) return fail(reply, 404, 'approval tidak ditemukan atau sudah diputuskan');
     if (parsed.data.decision === 'approve') {
@@ -425,5 +730,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // ---- usage ----
-  app.get('/api/usage/summary', { preHandler: authGuard }, async () => ({ usage: usageSummary(db) }));
+  app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => ({
+    usage: usageSummary(db, req.auth!.workspaceId),
+  }));
 }

@@ -1,11 +1,13 @@
 // WebSocket hub: clients subscribe to rooms; server pushes StreamEvents.
+// Tenancy: a connection is bound to the session's active workspace —
+// events never cross workspace boundaries.
 import type { IncomingMessage, Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { ClientEvent } from '@astamesh/core';
 import { authenticate, type AuthContext } from './auth.js';
 import type { Db } from './db.js';
 import type { Hub } from './hub.js';
-import { listAgents } from './store.js';
+import { getAgent, getMember, getRoom, listAgents } from './store.js';
 
 interface Client {
   ws: WebSocket;
@@ -16,6 +18,8 @@ interface Client {
 export class WsHub {
   private clients = new Set<Client>();
   private wss: WebSocketServer;
+  private roomWsCache = new Map<string, string>();
+  private agentWsCache = new Map<string, string>();
 
   constructor(
     server: Server,
@@ -47,7 +51,7 @@ export class WsHub {
     this.clients.add(client);
     this.send(ws, {
       type: 'presence',
-      agents: listAgents(this.db).map((a) => ({ agentId: a.id, status: a.status })),
+      agents: listAgents(this.db, auth.workspaceId).map((a) => ({ agentId: a.id, status: a.status })),
     });
     ws.on('message', (data) => {
       void this.onClientMessage(client, String(data));
@@ -65,10 +69,16 @@ export class WsHub {
     }
     const type = String(msg.type ?? '');
     if (type === 'room.subscribe' && typeof msg.roomId === 'string') {
+      const room = getRoom(this.db, msg.roomId);
+      if (!room || room.workspaceId !== client.auth.workspaceId) {
+        this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' });
+        return;
+      }
       client.rooms.add(msg.roomId);
     } else if (type === 'room.unsubscribe' && typeof msg.roomId === 'string') {
       client.rooms.delete(msg.roomId);
     } else if (type === 'room.typing' && typeof msg.roomId === 'string') {
+      if (!client.rooms.has(msg.roomId)) return;
       this.broadcast({
         type: 'room.typing',
         roomId: msg.roomId,
@@ -76,6 +86,15 @@ export class WsHub {
         typing: msg.typing === true,
       });
     } else if (type === 'message.send' && typeof msg.roomId === 'string' && typeof msg.text === 'string') {
+      const room = getRoom(this.db, msg.roomId);
+      if (!room || room.workspaceId !== client.auth.workspaceId) {
+        this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' });
+        return;
+      }
+      if (client.auth.workspaceRole !== 'owner' && !getMember(this.db, msg.roomId, client.auth.agentId)) {
+        this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'bukan member room' });
+        return;
+      }
       try {
         await this.hub.postMessage(msg.roomId, client.auth.agentId, {
           kind: 'chat',
@@ -92,10 +111,46 @@ export class WsHub {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(ev));
   }
 
+  private roomWorkspace(roomId: string): string | null {
+    const cached = this.roomWsCache.get(roomId);
+    if (cached) return cached;
+    const room = getRoom(this.db, roomId);
+    if (!room) return null;
+    this.roomWsCache.set(roomId, room.workspaceId);
+    return room.workspaceId;
+  }
+
+  private agentWorkspace(agentId: string): string | null {
+    const cached = this.agentWsCache.get(agentId);
+    if (cached) return cached;
+    const agent = getAgent(this.db, agentId);
+    if (!agent) return null;
+    this.agentWsCache.set(agentId, agent.workspaceId);
+    return agent.workspaceId;
+  }
+
+  /** Workspace an event belongs to (null = not tenant-scoped). */
+  private eventWorkspace(ev: ClientEvent): string | null {
+    if (ev.type === 'memory.written') return ev.item.workspaceId;
+    if (ev.type === 'agent.status') return this.agentWorkspace(ev.agentId);
+    if (ev.type === 'approval.requested' || ev.type === 'approval.decided') return ev.approval.workspaceId;
+    if ('roomId' in ev && ev.roomId) return this.roomWorkspace(ev.roomId);
+    return null;
+  }
+
   broadcast(ev: ClientEvent): void {
+    const evWs = this.eventWorkspace(ev);
     const roomId = 'roomId' in ev ? ev.roomId : null;
+    const roomScoped =
+      ev.type === 'message.created' ||
+      ev.type === 'message.delta' ||
+      ev.type === 'routing.decided' ||
+      ev.type === 'task.updated' ||
+      ev.type === 'room.typing' ||
+      ev.type === 'error';
     for (const client of this.clients) {
-      if (roomId && !client.rooms.has(roomId) && ev.type !== 'approval.requested') continue;
+      if (evWs && client.auth.workspaceId !== evWs) continue;
+      if (roomScoped && roomId && !client.rooms.has(roomId)) continue;
       this.send(client.ws, ev);
     }
   }

@@ -9,7 +9,7 @@ import {
   type TaskContract,
   type TaskEvidence,
 } from '@astamesh/core';
-import { rowToEvidence, rowToHandoff, rowToTask, tx, type Db } from './db.js';
+import { defaultWorkspaceId, rowToEvidence, rowToHandoff, rowToTask, tx, type Db } from './db.js';
 
 export const MAX_HANDOFFS_PER_TASK = 3;
 
@@ -25,6 +25,7 @@ export class DomainError extends Error {
 export function createTask(
   db: Db,
   input: {
+    workspaceId?: string;
     roomId: string;
     title: string;
     contract?: Partial<TaskContract>;
@@ -41,10 +42,25 @@ export function createTask(
     requiredCommands: input.contract?.requiredCommands ?? [],
   };
   const now = nowIso();
+  const workspaceId =
+    input.workspaceId ??
+    (db.prepare('SELECT workspace_id FROM rooms WHERE id = ?').get(input.roomId) as { workspace_id: string } | undefined)
+      ?.workspace_id ??
+    defaultWorkspaceId(db);
   db.prepare(
-    `INSERT INTO tasks (id, room_id, title, contract, status, owner_agent, verifier_agent, execution_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'submitted', ?, ?, NULL, ?, ?)`,
-  ).run(id, input.roomId, input.title, JSON.stringify(contract), input.ownerAgent ?? null, input.verifierAgent ?? null, now, now);
+    `INSERT INTO tasks (id, workspace_id, room_id, title, contract, status, owner_agent, verifier_agent, execution_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'submitted', ?, ?, NULL, ?, ?)`,
+  ).run(
+    id,
+    workspaceId,
+    input.roomId,
+    input.title,
+    JSON.stringify(contract),
+    input.ownerAgent ?? null,
+    input.verifierAgent ?? null,
+    now,
+    now,
+  );
   return getTask(db, id)!;
 }
 
@@ -53,13 +69,15 @@ export function getTask(db: Db, id: string): Task | null {
   return row ? rowToTask(row) : null;
 }
 
-export function listTasks(db: Db, roomId?: string): Task[] {
+export function listTasks(db: Db, workspaceId: string, roomId?: string): Task[] {
   const rows = roomId
-    ? (db.prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC').all(roomId) as Record<
+    ? (db
+        .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND room_id = ? ORDER BY created_at DESC')
+        .all(workspaceId, roomId) as Record<string, unknown>[])
+    : (db.prepare('SELECT * FROM tasks WHERE workspace_id = ? ORDER BY created_at DESC').all(workspaceId) as Record<
         string,
         unknown
-      >[])
-    : (db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Record<string, unknown>[]);
+      >[]);
   return rows.map(rowToTask);
 }
 
@@ -160,6 +178,7 @@ export function countHandoffsForTask(db: Db, taskId: string): number {
 export function createHandoffRow(
   db: Db,
   input: {
+    workspaceId?: string;
     fromAgent: string;
     toAgent: string;
     intent: Handoff['intent'];
@@ -168,10 +187,18 @@ export function createHandoffRow(
   },
 ): Handoff {
   const id = uuidv7();
+  const workspaceId =
+    input.workspaceId ??
+    (
+      db
+        .prepare('SELECT r.workspace_id AS ws FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.id = ?')
+        .get(input.messageId) as { ws: string } | undefined
+    )?.ws ??
+    defaultWorkspaceId(db);
   db.prepare(
-    `INSERT INTO handoffs (id, from_agent, to_agent, intent, task_id, message_id, status, result_message_id, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'stored', NULL, ?, NULL)`,
-  ).run(id, input.fromAgent, input.toAgent, input.intent, input.taskId ?? null, input.messageId, nowIso());
+    `INSERT INTO handoffs (id, workspace_id, from_agent, to_agent, intent, task_id, message_id, status, result_message_id, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'stored', NULL, ?, NULL)`,
+  ).run(id, workspaceId, input.fromAgent, input.toAgent, input.intent, input.taskId ?? null, input.messageId, nowIso());
   return getHandoff(db, id)!;
 }
 
@@ -187,15 +214,18 @@ export function getHandoffByMessage(db: Db, messageId: string): Handoff | null {
   return row ? rowToHandoff(row) : null;
 }
 
-export function listHandoffs(db: Db, roomId?: string): Handoff[] {
+export function listHandoffs(db: Db, workspaceId: string, roomId?: string): Handoff[] {
   const rows = roomId
     ? (db
         .prepare(
           `SELECT h.* FROM handoffs h JOIN messages m ON m.id = h.message_id
-           WHERE m.room_id = ? ORDER BY h.created_at DESC`,
+           WHERE h.workspace_id = ? AND m.room_id = ? ORDER BY h.created_at DESC`,
         )
-        .all(roomId) as Record<string, unknown>[])
-    : (db.prepare('SELECT * FROM handoffs ORDER BY created_at DESC').all() as Record<string, unknown>[]);
+        .all(workspaceId, roomId) as Record<string, unknown>[])
+    : (db.prepare('SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC').all(workspaceId) as Record<
+        string,
+        unknown
+      >[]);
   return rows.map(rowToHandoff);
 }
 

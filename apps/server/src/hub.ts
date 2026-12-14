@@ -28,6 +28,7 @@ import {
   completeHandoff,
   countHandoffsForTask,
   createHandoffRow,
+  DomainError,
   failHandoff,
   getHandoffByMessage,
   MAX_HANDOFFS_PER_TASK,
@@ -215,6 +216,7 @@ export class Hub implements ToolHost {
     if (r.paused) return;
     if (r.stretchRuns >= STRETCH_MAX_RUNS) {
       const approval = requestApproval(this.db, {
+        workspaceId: room.workspaceId,
         roomId: msg.roomId,
         requestedBy: 'system',
         action: {
@@ -350,8 +352,9 @@ export class Hub implements ToolHost {
           args: Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : [],
         },
       };
-      if (!hasStandingApproval(this.db, action)) {
+      if (!hasStandingApproval(this.db, room.workspaceId, action)) {
         const approval = requestApproval(this.db, {
+          workspaceId: room.workspaceId,
           roomId: room.id,
           requestedBy: agent.id,
           action,
@@ -366,6 +369,7 @@ export class Hub implements ToolHost {
 
     const history = roomHistory(this.db, room.id, 30);
     const memory = searchMemory(this.db, {
+      workspaceId: room.workspaceId,
       q: messageText(trigger),
       scopes: [`/room/${room.id}`, `/agent/${agent.id}`, '/global'],
       limit: 5,
@@ -532,8 +536,14 @@ export class Hub implements ToolHost {
     taskId?: string | null;
     text: string;
   }): Promise<{ handoff?: Handoff; approval?: Approval }> {
+    const room = getRoom(this.db, input.roomId);
+    const target = getAgent(this.db, input.toAgent);
+    if (!room || !target || target.workspaceId !== room.workspaceId) {
+      throw new DomainError('agent tujuan tidak ditemukan', 404);
+    }
     if (input.taskId && countHandoffsForTask(this.db, input.taskId) >= MAX_HANDOFFS_PER_TASK) {
       const approval = requestApproval(this.db, {
+        workspaceId: room.workspaceId,
         roomId: input.roomId,
         requestedBy: input.fromAgent,
         action: {
@@ -557,6 +567,7 @@ export class Hub implements ToolHost {
       audience: [input.toAgent],
     });
     const handoff = createHandoffRow(this.db, {
+      workspaceId: room.workspaceId,
       fromAgent: input.fromAgent,
       toAgent: input.toAgent,
       intent: input.intent,
@@ -578,6 +589,7 @@ export class Hub implements ToolHost {
     this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
     if (type === 'memory.write') {
       const item = writeContextItem(this.db, {
+        workspaceId: approval.workspaceId,
         scope: String(params.scope ?? '/global'),
         kind: (params.kind as never) ?? 'observation',
         text: String(params.text ?? ''),

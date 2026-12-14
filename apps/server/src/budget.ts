@@ -1,10 +1,17 @@
 // Budget: worst-case reserve before a run, settle to actual after.
 // Quota snapshots feed the pre-send guard (run rejected before burn).
 import { nowIso, uuidv7, type QuotaSnapshot } from '@astamesh/core';
-import type { Db } from './db.js';
+import { defaultWorkspaceId, type Db } from './db.js';
 
 export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function agentWorkspaceId(db: Db, agentId: string): string {
+  const row = db.prepare('SELECT workspace_id FROM agents WHERE id = ?').get(agentId) as
+    | { workspace_id: string }
+    | undefined;
+  return row?.workspace_id ?? defaultWorkspaceId(db);
 }
 
 export function reserve(
@@ -17,9 +24,9 @@ export function reserve(
 ): string {
   const id = uuidv7();
   db.prepare(
-    `INSERT INTO usage_ledger (id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, ?, 'reserve', ?, ?, 0, NULL, ?)`,
-  ).run(id, agentId, roomId, taskId, estIn, estOut, nowIso());
+    `INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
+     VALUES (?, ?, ?, ?, ?, 'reserve', ?, ?, 0, NULL, ?)`,
+  ).run(id, agentWorkspaceId(db, agentId), agentId, roomId, taskId, estIn, estOut, nowIso());
   return id;
 }
 
@@ -33,16 +40,16 @@ export function settle(
   actualOut: number,
 ): void {
   db.prepare(
-    `INSERT INTO usage_ledger (id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, ?, 'settle', ?, ?, 0, ?, ?)`,
-  ).run(uuidv7(), agentId, roomId, taskId, actualIn, actualOut, reserveId, nowIso());
+    `INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
+     VALUES (?, ?, ?, ?, ?, 'settle', ?, ?, 0, ?, ?)`,
+  ).run(uuidv7(), agentWorkspaceId(db, agentId), agentId, roomId, taskId, actualIn, actualOut, reserveId, nowIso());
 }
 
 export function release(db: Db, reserveId: string, agentId: string, roomId: string | null): void {
   db.prepare(
-    `INSERT INTO usage_ledger (id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, NULL, 'release', 0, 0, 0, ?, ?)`,
-  ).run(uuidv7(), agentId, roomId, reserveId, nowIso());
+    `INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
+     VALUES (?, ?, ?, ?, NULL, 'release', 0, 0, 0, ?, ?)`,
+  ).run(uuidv7(), agentWorkspaceId(db, agentId), agentId, roomId, reserveId, nowIso());
 }
 
 export function recordQuota(
@@ -53,10 +60,11 @@ export function recordQuota(
   source: string,
 ): QuotaSnapshot {
   const takenAt = nowIso();
+  const workspaceId = agentWorkspaceId(db, agentId);
   db.prepare(
-    'INSERT INTO quota_snapshots (id, agent_id, remaining, reset_at, source, taken_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(uuidv7(), agentId, remaining, resetAt, source, takenAt);
-  return { agentId, remaining, resetAt, source, takenAt };
+    'INSERT INTO quota_snapshots (id, workspace_id, agent_id, remaining, reset_at, source, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(uuidv7(), workspaceId, agentId, remaining, resetAt, source, takenAt);
+  return { workspaceId, agentId, remaining, resetAt, source, takenAt };
 }
 
 export function latestQuota(db: Db, agentId: string): QuotaSnapshot | null {
@@ -65,6 +73,7 @@ export function latestQuota(db: Db, agentId: string): QuotaSnapshot | null {
     .get(agentId) as Record<string, unknown> | undefined;
   if (!row) return null;
   return {
+    workspaceId: String(row.workspace_id ?? ''),
     agentId: String(row.agent_id),
     remaining: row.remaining === null ? null : Number(row.remaining),
     resetAt: row.reset_at === null ? null : String(row.reset_at),
@@ -88,13 +97,13 @@ export interface UsageSummaryRow {
   runs: number;
 }
 
-export function usageSummary(db: Db): UsageSummaryRow[] {
+export function usageSummary(db: Db, workspaceId: string): UsageSummaryRow[] {
   const rows = db
     .prepare(
       `SELECT agent_id, COALESCE(SUM(tokens_in),0) AS ti, COALESCE(SUM(tokens_out),0) AS to_, COUNT(*) AS runs
-       FROM usage_ledger WHERE kind = 'settle' GROUP BY agent_id`,
+       FROM usage_ledger WHERE workspace_id = ? AND kind = 'settle' GROUP BY agent_id`,
     )
-    .all() as Record<string, unknown>[];
+    .all(workspaceId) as Record<string, unknown>[];
   return rows.map((r) => ({
     agentId: String(r.agent_id),
     tokensIn: Number(r.ti),

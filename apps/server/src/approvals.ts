@@ -1,7 +1,20 @@
 // Approvals: bound to a hash of action+params, executed exactly once.
 import { createHash } from 'node:crypto';
 import { nowIso, uuidv7, type Approval, type ApprovalAction } from '@astamesh/core';
-import { rowToApproval, type Db } from './db.js';
+import { defaultWorkspaceId, rowToApproval, type Db } from './db.js';
+
+function deriveWorkspaceId(db: Db, roomId: string | null | undefined, agentId: string): string {
+  if (roomId) {
+    const row = db.prepare('SELECT workspace_id FROM rooms WHERE id = ?').get(roomId) as
+      | { workspace_id: string }
+      | undefined;
+    if (row?.workspace_id) return row.workspace_id;
+  }
+  const agent = db.prepare('SELECT workspace_id FROM agents WHERE id = ?').get(agentId) as
+    | { workspace_id: string }
+    | undefined;
+  return agent?.workspace_id ?? defaultWorkspaceId(db);
+}
 
 // Volatile routing context (which message triggered the request) is not part
 // of the approved action itself — excluding it keeps standing approvals stable.
@@ -28,12 +41,21 @@ function sortKeys(value: unknown): unknown {
 
 export function requestApproval(
   db: Db,
-  input: { roomId?: string | null; requestedBy: string; action: ApprovalAction; expiresAt?: string | null },
+  input: {
+    workspaceId?: string;
+    roomId?: string | null;
+    requestedBy: string;
+    action: ApprovalAction;
+    expiresAt?: string | null;
+  },
 ): Approval {
+  const workspaceId = input.workspaceId ?? deriveWorkspaceId(db, input.roomId, input.requestedBy);
   const hash = hashAction(input.action);
   const existing = db
-    .prepare("SELECT * FROM approvals WHERE action_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
-    .get(hash) as Record<string, unknown> | undefined;
+    .prepare(
+      "SELECT * FROM approvals WHERE workspace_id = ? AND action_hash = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
+    )
+    .get(workspaceId, hash) as Record<string, unknown> | undefined;
   if (existing) {
     // Same action already pending: refresh volatile context (latest trigger).
     db.prepare('UPDATE approvals SET action = ? WHERE id = ?').run(JSON.stringify(input.action), String(existing.id));
@@ -41,9 +63,18 @@ export function requestApproval(
   }
   const id = uuidv7();
   db.prepare(
-    `INSERT INTO approvals (id, room_id, requested_by, action_hash, action, status, decided_by, created_at, expires_at, executed_at)
-     VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL)`,
-  ).run(id, input.roomId ?? null, input.requestedBy, hash, JSON.stringify(input.action), nowIso(), input.expiresAt ?? null);
+    `INSERT INTO approvals (id, workspace_id, room_id, requested_by, action_hash, action, status, decided_by, created_at, expires_at, executed_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL)`,
+  ).run(
+    id,
+    workspaceId,
+    input.roomId ?? null,
+    input.requestedBy,
+    hash,
+    JSON.stringify(input.action),
+    nowIso(),
+    input.expiresAt ?? null,
+  );
   return getApproval(db, id)!;
 }
 
@@ -52,13 +83,15 @@ export function getApproval(db: Db, id: string): Approval | null {
   return row ? rowToApproval(row) : null;
 }
 
-export function listApprovals(db: Db, status?: string): Approval[] {
+export function listApprovals(db: Db, workspaceId: string, status?: string): Approval[] {
   const rows = status
-    ? (db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC').all(status) as Record<
+    ? (db
+        .prepare('SELECT * FROM approvals WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC')
+        .all(workspaceId, status) as Record<string, unknown>[])
+    : (db.prepare('SELECT * FROM approvals WHERE workspace_id = ? ORDER BY created_at DESC').all(workspaceId) as Record<
         string,
         unknown
-      >[])
-    : (db.prepare('SELECT * FROM approvals ORDER BY created_at DESC').all() as Record<string, unknown>[]);
+      >[]);
   return rows.map(rowToApproval);
 }
 
@@ -87,9 +120,9 @@ export function markExecuted(db: Db, id: string): boolean {
  * Standing approval lookup (used for CLI brains: an approved approval for
  * the exact agent+command hash permits runs until the command changes).
  */
-export function hasStandingApproval(db: Db, action: ApprovalAction): boolean {
+export function hasStandingApproval(db: Db, workspaceId: string, action: ApprovalAction): boolean {
   const row = db
-    .prepare("SELECT id FROM approvals WHERE action_hash = ? AND status = 'approved' LIMIT 1")
-    .get(hashAction(action)) as { id: string } | undefined;
+    .prepare("SELECT id FROM approvals WHERE workspace_id = ? AND action_hash = ? AND status = 'approved' LIMIT 1")
+    .get(workspaceId, hashAction(action)) as { id: string } | undefined;
   return !!row;
 }

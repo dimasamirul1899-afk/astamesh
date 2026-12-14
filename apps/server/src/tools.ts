@@ -16,7 +16,7 @@ import type { Db } from './db.js';
 import { writeContextItem, searchMemory } from './memory.js';
 import { requestApproval } from './approvals.js';
 import { createTask, DomainError } from './tasks.js';
-import { getAgentByHandle, getMember, insertMessage } from './store.js';
+import { getAgentByHandle, getAgentInWorkspace, getMember, insertMessage } from './store.js';
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
@@ -189,7 +189,7 @@ export class ToolGateway {
     const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
     const scopes = requested ? (allowed.includes(requested) ? [requested] : []) : allowed;
     if (scopes.length === 0) throw new DomainError('scope di luar izin agent');
-    return searchMemory(this.db, { q, scopes, limit: 5 }).map((s) => ({
+    return searchMemory(this.db, { workspaceId: room.workspaceId, q, scopes, limit: 5 }).map((s) => ({
       id: s.item.id,
       scope: s.item.scope,
       kind: s.item.kind,
@@ -205,6 +205,7 @@ export class ToolGateway {
     const allowed = [`/room/${room.id}`, `/agent/${agent.id}`, '/global'];
     if (!allowed.includes(scope)) return { ok: false, error: 'scope di luar izin agent' };
     const input = {
+      workspaceId: room.workspaceId,
       scope,
       kind: (typeof args.kind === 'string' ? args.kind : 'observation') as never,
       text,
@@ -214,6 +215,7 @@ export class ToolGateway {
     };
     if (scope === '/global' && agent.permissionLevel < 5) {
       const approval = requestApproval(this.db, {
+        workspaceId: room.workspaceId,
         roomId: room.id,
         requestedBy: agent.id,
         action: {
@@ -233,7 +235,14 @@ export class ToolGateway {
   private taskCreate(agent: Agent, room: Room, args: Record<string, unknown>) {
     const title = String(args.title ?? '');
     if (!title) throw new DomainError('title kosong');
+    for (const key of ['ownerAgentId', 'verifierAgentId'] as const) {
+      const id = args[key];
+      if (typeof id === 'string' && id && !getAgentInWorkspace(this.db, room.workspaceId, id)) {
+        throw new DomainError('agent tidak ditemukan');
+      }
+    }
     const task = createTask(this.db, {
+      workspaceId: room.workspaceId,
       roomId: room.id,
       title,
       contract: {
@@ -269,7 +278,7 @@ export class ToolGateway {
     if (!text) return { ok: false, error: 'text kosong' };
     let toAgent = typeof args.toAgentId === 'string' ? args.toAgentId : null;
     if (!toAgent && typeof args.toHandle === 'string') {
-      toAgent = getAgentByHandle(this.db, args.toHandle.replace(/^@/, ''))?.id ?? null;
+      toAgent = getAgentByHandle(this.db, room.workspaceId, args.toHandle.replace(/^@/, ''))?.id ?? null;
     }
     if (!toAgent) return { ok: false, error: 'agent tujuan tidak ditemukan' };
     const res = await this.host.createHandoff({
