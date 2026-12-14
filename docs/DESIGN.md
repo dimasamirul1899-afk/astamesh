@@ -177,3 +177,14 @@ Fase 2 (setelah rilis awal): adapter muse-session, A2A eksternal penuh, embeddin
 ## 11. Lisensi & atribusi
 
 Kode AstaMesh ditulis clean-room. Pola dari repo MIT/Apache diadopsi dengan atribusi di `NOTICE.md`. Repo AGPL (agentes-chat, bitdance-agenthub): hanya pola yang ditiru, tidak ada kode disalin. AstaMesh dirilis MIT.
+
+## 12. SaaS multi-user (v0.2.0, 2026-12-14)
+
+AstaMesh menjadi SaaS: siapa pun bisa mendaftar dengan emailnya sendiri dan mendapat workspace pribadi. Domain publik: **https://mesh.astastore.id** (astamesh.astastore.id tetap alias).
+
+- **Akun & sesi:** `users` (email unik lowercase, password scrypt), `sessions` (token `ams_…` 32 byte, tersimpan SHA-256, kedaluwarsa 30 hari, `active_workspace_id`). Register langsung aktif (verifikasi email/SMTP menyusul). Rate limit login/register 10 gagal/15 menit per IP+email.
+- **Workspace (tenant):** `workspaces` + `workspace_members` (owner/member). Semua entitas (agents, rooms, tasks, handoffs, memory, knowledge, approvals, usage, quota, api_tokens) membawa `workspace_id`; handle agent unik per workspace. Setiap user punya agent `kind='human'` di tiap workspace tempat ia member.
+- **Scoping:** semua route dan event WS terikat workspace aktif sesi; akses lintas workspace membalas 404. Scope memori `/global` berarti global di dalam workspace. Handoff lintas workspace ditolak. Approval hanya diputuskan owner workspace.
+- **Bootstrap & migrasi:** DB lama diadopsi ke workspace "ASTA" milik owner (`ASTAMESH_OWNER_EMAIL`, default dimasamirul1899@gmail.com; password = passphrase engine lama). Login `{passphrase}` lama tetap bekerja sebagai sesi owner. Workspace baru (register/buat baru) di-seed trio mock Planner/Builder/Reviewer + room "Ruang Uji".
+- **API auth:** `POST /api/auth/register|login|logout`, `GET|PATCH /api/auth/me`, `POST /api/auth/switch-workspace|change-password`, `POST /api/workspaces`, `PATCH /api/workspaces/:id`, `GET|POST /api/workspaces/:id/members` (owner; undang user terdaftar via email).
+- **Belum:** verifikasi email + reset password via SMTP, hapus member, billing/kuota berbayar, Google OAuth.
