@@ -7,7 +7,7 @@ import { initials } from '../lib/format';
 import { createClient } from '../lib/api';
 import type { WorkspaceMember } from '../lib/types';
 
-const sectionCls = 'rounded-md border border-outline-variant bg-surface p-5';
+const sectionCls = 'glass-card rounded-lg p-5';
 
 function ProfileSection() {
   const s = useStore();
@@ -220,7 +220,7 @@ export function SettingsView() {
   ];
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[720px] space-y-6 px-4 py-5 sm:px-6">
         <ProfileSection />
         <WorkspaceSection />

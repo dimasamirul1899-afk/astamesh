@@ -97,7 +97,7 @@ function Shell() {
   }
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-background text-on-background">
+    <div className="flex h-dvh overflow-hidden text-on-background">
       <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col pb-14 md:pb-0">
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} />

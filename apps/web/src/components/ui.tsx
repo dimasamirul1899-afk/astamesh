@@ -41,7 +41,7 @@ export function agentColor(agent?: Agent): string {
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-sm bg-primary text-on-primary"
+      className="logo-grad inline-flex shrink-0 items-center justify-center rounded-md shadow-sm"
       style={{ width: size, height: size }}
       aria-hidden
     >
@@ -63,12 +63,12 @@ interface BtnProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
   { variant = 'secondary', size = 'md', className, type = 'button', ...rest }, ref,
 ) {
-  const base = 'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-sm font-label whitespace-nowrap transition-[background-color,color,opacity] duration-[var(--motion-state)] ease-[var(--ease-state)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50';
+  const base = 'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md font-label whitespace-nowrap transition-[background-color,color,opacity,filter] duration-[var(--motion-state)] ease-[var(--ease-state)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50';
   const sizes = size === 'sm' ? 'h-8 px-3 text-label-lg max-md:min-h-10' : 'h-10 px-4 text-label-lg';
   const variants: Record<BtnVariant, string> = {
-    primary: 'bg-primary text-on-primary hover:opacity-90',
-    secondary: 'border border-outline-variant bg-surface text-on-surface hover:bg-surface-container',
-    ghost: 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
+    primary: 'btn-primary-grad',
+    secondary: 'glass-soft text-on-surface hover:border-primary/40',
+    ghost: 'text-on-surface-variant hover:bg-surface-container/60 hover:text-on-surface',
     danger: 'bg-error text-on-error hover:opacity-90 focus-visible:ring-error',
   };
   return <button ref={ref} type={type} className={cx(base, sizes, variants[variant], className)} {...rest} />;
@@ -232,4 +232,4 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   );
 }
 
-export const inputCls = 'h-10 w-full rounded-sm border border-outline-variant bg-surface px-3 font-body text-body-md text-on-surface placeholder:text-on-surface-variant outline-none transition-colors duration-[var(--motion-state)] focus:border-primary focus:ring-2 focus:ring-primary/25';
+export const inputCls = 'h-10 w-full glass-soft rounded-md px-3 font-body text-body-md text-on-surface placeholder:text-on-surface-variant outline-none transition-colors duration-[var(--motion-state)] focus:border-primary focus:ring-2 focus:ring-primary/25';

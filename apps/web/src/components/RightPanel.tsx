@@ -24,7 +24,7 @@ function AgentTab() {
       {members.map((a) => {
         const working = a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking';
         return (
-          <section key={a.id} className="rounded-md border border-outline-variant bg-surface p-3" aria-label={`Agent ${a.displayName}`}>
+          <section key={a.id} className="glass-card rounded-lg p-3" aria-label={`Agent ${a.displayName}`}>
             <div className="flex items-start gap-3">
               <Avatar agent={a} size={44} />
               <div className="min-w-0 flex-1">
@@ -38,7 +38,7 @@ function AgentTab() {
               </div>
             </div>
 
-            <dl className="mt-3 space-y-2 rounded-md border border-outline-variant bg-surface p-3">
+            <dl className="mt-3 space-y-2 glass-card rounded-lg p-3">
               <div className="flex items-center justify-between gap-2">
                 <dt className="font-label text-label-sm text-on-surface-variant">Otak / Model</dt>
                 <dd className="truncate font-mono text-mono-sm text-on-surface">{a.model ?? '—'}</dd>
@@ -58,7 +58,7 @@ function AgentTab() {
             </dl>
 
             {a.quotaRemaining != null && (
-              <div className="mt-3 rounded-md border border-outline-variant bg-surface p-3">
+              <div className="mt-3 glass-card rounded-lg p-3">
                 <div className="flex items-center justify-between">
                   <span className="font-label text-label-lg text-on-surface">Kuota Token Harian</span>
                   <span className="font-mono text-mono-sm text-on-surface-variant tnum">{100 - a.quotaRemaining}% terpakai</span>
@@ -75,7 +75,7 @@ function AgentTab() {
                 <span className="font-label text-label-sm text-on-surface-variant">Keahlian Aktif</span>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {a.card.skills.map((sk) => (
-                    <span key={sk} className="rounded-sm border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
+                    <span key={sk} className="glass-soft rounded-md px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
                   ))}
                 </div>
               </div>
@@ -114,7 +114,7 @@ function TasksTab() {
             <button
               type="button"
               onClick={() => { s.setSelectedTaskId(t.id); s.setView('tasks'); }}
-              className="w-full cursor-pointer rounded-md border border-outline-variant bg-surface p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
+              className="w-full cursor-pointer glass-card rounded-lg p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
             >
               <span className="flex items-center gap-2">
                 <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: STATUS_DOT[t.status] }} aria-hidden />
@@ -154,12 +154,12 @@ function MemoryTab() {
           value={q}
           onChange={(e) => { setQ(e.target.value); void s.refreshMemory(e.target.value, 'all'); }}
           placeholder="Cari memori bersama…"
-          className="h-10 w-full rounded-sm border border-outline-variant bg-surface pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
+          className="h-10 w-full glass-soft rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
         />
       </div>
       <ul className="mt-3 space-y-2">
         {items.map((m) => (
-          <li key={m.id} className="rounded-md border border-outline-variant bg-surface p-3">
+          <li key={m.id} className="glass-card rounded-lg p-3">
             <p className="flex items-center gap-2">
               <span className="font-mono text-mono-sm text-on-surface-variant">{m.scopeLabel}</span>
               <span className="ml-auto font-label text-label-sm text-on-surface-variant">bukti: {m.evidenceRank === 'outcome' ? 'hasil' : m.evidenceRank === 'human' ? 'manusia' : 'agent'}</span>
@@ -188,7 +188,7 @@ export function RightPanel() {
     <aside
       aria-label="Panel konteks"
       className={cx(
-        'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col border-l border-outline-variant bg-surface-container-low shadow-overlay transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
+        'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col glass-panel transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
         'xl:static xl:w-[340px] xl:shadow-none',
         s.rightOpen ? 'translate-x-0' : 'translate-x-full xl:hidden',
       )}
@@ -204,7 +204,7 @@ export function RightPanel() {
             className={cx(
               'flex-1 cursor-pointer rounded-sm px-2 py-1.5 transition-colors duration-[var(--motion-state)]',
               s.rightTab === id
-                ? 'border border-outline-variant bg-surface font-label text-label-lg text-on-surface'
+                ? 'bg-surface-container-lowest font-label text-label-lg text-on-surface shadow-sm'
                 : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
             )}
           >

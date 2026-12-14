@@ -1,9 +1,13 @@
 @import "tailwindcss";
 
 /* ============================================================
-   AstaMesh design tokens — sistem Stitch (Material-style roles)
-   Sumber: stitch-redesign/code.html (Google Stitch, 2026-12-14)
-   Primary ASTA #00435C, dark lift #5FB3CC. Palet agent 8 hue.
+   AstaMesh design tokens — GLASSMORPHISM biru-putih (Stitch)
+   Sumber: glass-redesign/stitch_modern_blue_white_redesign/
+   (7 layar: masuk, daftar, dashboard, papan tugas, memori,
+   agents, pengaturan). Kaca: surface-container-lowest
+   semi-transparan + backdrop-blur + border putih + bayangan
+   biru rgba(0,85,144). Latar ambient: gradien biru + blob blur.
+   Palet agent 8 hue dipertahankan.
    ============================================================ */
 
 /* ---------- Palet agent + motion + radius + font ---------- */
@@ -18,70 +22,71 @@
   --agent-slate: #475569;
 
   --motion-state: 120ms;
-  --motion-enter: 200ms;
+  --motion-enter: 220ms;
   --motion-exit: 150ms;
   --ease-state: ease-out;
   --ease-enter: cubic-bezier(0.2, 0, 0, 1);
   --ease-exit: cubic-bezier(0.3, 0, 1, 1);
-  /* Alias lama agar kelas transisi yang sudah ada tetap jalan */
   --motion-fast: var(--motion-state);
   --motion-base: var(--motion-enter);
   --motion-medium: 280ms;
   --ease-out: var(--ease-enter);
 
+  /* Radius Stitch glass: sm 6 / DEFAULT 8 / md 12 / lg 16 / xl 24 */
   --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --radius-input: var(--radius-sm);
-  --radius-button: var(--radius-sm);
-  --radius-card: var(--radius-md);
-  --radius-popover: var(--radius-md);
-  --radius-modal: var(--radius-lg);
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-input: var(--radius-md);
+  --radius-button: var(--radius-md);
+  --radius-card: var(--radius-lg);
+  --radius-popover: var(--radius-lg);
+  --radius-modal: var(--radius-xl);
 
-  --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display-stack: "Sora", "Geist Sans", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
-/* ---------- Peran warna: terang ---------- */
+/* ---------- Peran warna: terang (biru-putih) ---------- */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  --primary: #00435c;
+  --primary: #005590;
   --on-primary: #ffffff;
-  --primary-container: #d6eef7;
-  --on-primary-container: #002c3e;
-  --secondary: #3e6371;
+  --primary-container: #006eb8;
+  --on-primary-container: #e2edff;
+  --secondary: #386472;
   --on-secondary: #ffffff;
-  --secondary-container: #bfe6f6;
-  --on-secondary-container: #1e3a45;
-  --tertiary: #005870;
+  --secondary-container: #bceafa;
+  --on-secondary-container: #3e6a78;
+  --tertiary: #834000;
   --on-tertiary: #ffffff;
-  --tertiary-container: #def4ff;
-  --on-tertiary-container: #003544;
+  --tertiary-container: #a75401;
+  --on-tertiary-container: #ffe8da;
   --error: #ba1a1a;
   --on-error: #ffffff;
   --error-container: #ffdad6;
   --on-error-container: #93000a;
-  --background: #f5fafc;
-  --on-background: #101d22;
-  --surface: #ffffff;
-  --surface-dim: #dce8ee;
-  --surface-bright: #ffffff;
+  --background: #f8f9ff;
+  --on-background: #181c21;
+  --surface: #f8f9ff;
+  --surface-dim: #d8dae0;
+  --surface-bright: #f8f9ff;
   --surface-container-lowest: #ffffff;
-  --surface-container-low: #eff6f9;
-  --surface-container: #e6f0f4;
-  --surface-container-high: #dce8ee;
-  --surface-container-highest: #d1e0e7;
-  --on-surface: #101d22;
-  --surface-variant: #dde5e9;
-  --on-surface-variant: #414c52;
-  --outline: #6e7b82;
-  --outline-variant: #c9d5dc;
-  --inverse-surface: #1c2930;
-  --inverse-on-surface: #e4f3fa;
-  --inverse-primary: #5fb3cc;
+  --surface-container-low: #f1f3fa;
+  --surface-container: #eceef4;
+  --surface-container-high: #e6e8ef;
+  --surface-container-highest: #e0e2e9;
+  --on-surface: #181c21;
+  --surface-variant: #dce3ef;
+  --on-surface-variant: #404751;
+  --outline: #717782;
+  --outline-variant: #c0c7d3;
+  --inverse-surface: #2d3136;
+  --inverse-on-surface: #eff0f7;
+  --inverse-primary: #9ecaff;
   --success: #15803d;
   --on-success: #ffffff;
   --success-container: #dcfce7;
@@ -91,48 +96,66 @@
   --warning-container: #fef3c7;
   --on-warning-container: #78350f;
 
-  --shadow-card: 0 1px 2px rgb(16 29 34 / 0.05);
-  --shadow-overlay: 0 8px 24px rgb(16 29 34 / 0.14);
+  /* Kaca terang: putih 72-85% + border putih + bayangan biru */
+  --glass-bg: color-mix(in srgb, var(--surface-container-lowest) 72%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--surface-container-lowest) 82%, transparent);
+  --glass-bg-soft: color-mix(in srgb, var(--surface-container-lowest) 60%, transparent);
+  --glass-bg-flat: color-mix(in srgb, var(--surface-container-lowest) 78%, transparent);
+  --glass-border: color-mix(in srgb, var(--surface-container-lowest) 88%, var(--outline-variant));
+  --glass-ring: color-mix(in srgb, var(--primary) 10%, transparent);
+  --glass-shadow-panel: 0 12px 32px -8px rgb(0 85 144 / 0.14);
+  --glass-shadow-card: 0 8px 24px -12px rgb(0 85 144 / 0.10);
+  --glass-shadow-auth: 0 28px 64px -16px rgb(0 85 144 / 0.18);
+  --shadow-card: 0 8px 24px -12px rgb(0 85 144 / 0.10);
+  --shadow-overlay: 0 18px 40px -14px rgb(0 85 144 / 0.18);
+  --shadow-primary: 0 10px 24px -6px rgb(0 85 144 / 0.45);
   --skeleton: color-mix(in srgb, var(--on-surface) 7%, transparent);
+
+  /* Latar ambient: gradien biru-putih + blob lembut */
+  --ambient:
+    radial-gradient(680px 420px at 25% -8%, color-mix(in srgb, var(--primary-container) 18%, transparent), transparent 70%),
+    radial-gradient(540px 540px at 108% 30%, color-mix(in srgb, var(--secondary-container) 55%, transparent), transparent 70%),
+    radial-gradient(620px 460px at -8% 108%, color-mix(in srgb, var(--surface-variant) 60%, transparent), transparent 70%),
+    linear-gradient(135deg, color-mix(in srgb, var(--secondary-container) 70%, var(--surface)) 0%, var(--surface) 45%, var(--surface-container-lowest) 100%);
 }
 
-/* ---------- Peran warna: gelap ---------- */
+/* ---------- Peran warna: gelap (token dark Stitch + kaca gelap) ---------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --primary: #5fb3cc;
-  --on-primary: #001e2c;
-  --primary-container: #00435c;
-  --on-primary-container: #d6eef7;
-  --secondary: #9bc2d1;
-  --on-secondary: #0a2a35;
-  --secondary-container: #21414d;
-  --on-secondary-container: #cbe8f4;
-  --tertiary: #81d1f0;
-  --on-tertiary: #00303e;
-  --tertiary-container: #004456;
-  --on-tertiary-container: #b9eaff;
+  --primary: #9ecaff;
+  --on-primary: #003258;
+  --primary-container: #006eb8;
+  --on-primary-container: #e2edff;
+  --secondary: #a1cddd;
+  --on-secondary: #003642;
+  --secondary-container: #1e4c5a;
+  --on-secondary-container: #8fbccc;
+  --tertiary: #ffb785;
+  --on-tertiary: #502500;
+  --tertiary-container: #a75401;
+  --on-tertiary-container: #ffe8da;
   --error: #ffb4ab;
   --on-error: #690005;
   --error-container: #93000a;
   --on-error-container: #ffdad6;
-  --background: #091318;
-  --on-background: #e1edf2;
-  --surface: #0d191f;
-  --surface-dim: #071014;
-  --surface-bright: #25343b;
-  --surface-container-lowest: #071014;
-  --surface-container-low: #112027;
-  --surface-container: #16262e;
-  --surface-container-high: #1e3039;
-  --surface-container-highest: #263b45;
-  --on-surface: #e1edf2;
-  --surface-variant: #334249;
-  --on-surface-variant: #b4c3ca;
-  --outline: #7d8d95;
-  --outline-variant: #283942;
-  --inverse-surface: #e1edf2;
-  --inverse-on-surface: #101d22;
-  --inverse-primary: #00435c;
+  --background: #101418;
+  --on-background: #e0e2e9;
+  --surface: #101418;
+  --surface-dim: #101418;
+  --surface-bright: #36393f;
+  --surface-container-lowest: #0b0e13;
+  --surface-container-low: #181c21;
+  --surface-container: #1c2025;
+  --surface-container-high: #272a2f;
+  --surface-container-highest: #32353a;
+  --on-surface: #e0e2e9;
+  --surface-variant: #404751;
+  --on-surface-variant: #c0c7d3;
+  --outline: #8a919c;
+  --outline-variant: #404751;
+  --inverse-surface: #e0e2e9;
+  --inverse-on-surface: #2d3136;
+  --inverse-primary: #0061a4;
   --success: #4ade80;
   --on-success: #052e16;
   --success-container: #14532d;
@@ -142,9 +165,26 @@
   --warning-container: #78350f;
   --on-warning-container: #fef3c7;
 
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
-  --shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.5);
+  /* Kaca gelap: container-low semi-transparan + border putih tipis */
+  --glass-bg: color-mix(in srgb, var(--surface-container-low) 72%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--surface-container-low) 82%, transparent);
+  --glass-bg-soft: color-mix(in srgb, var(--surface-container-low) 60%, transparent);
+  --glass-bg-flat: color-mix(in srgb, var(--surface-container-low) 78%, transparent);
+  --glass-border: color-mix(in srgb, #ffffff 14%, transparent);
+  --glass-ring: color-mix(in srgb, var(--primary) 14%, transparent);
+  --glass-shadow-panel: 0 12px 32px -8px rgb(0 0 0 / 0.45);
+  --glass-shadow-card: 0 8px 24px -12px rgb(0 0 0 / 0.4);
+  --glass-shadow-auth: 0 28px 64px -16px rgb(0 0 0 / 0.55);
+  --shadow-card: 0 8px 24px -12px rgb(0 0 0 / 0.4);
+  --shadow-overlay: 0 18px 40px -14px rgb(0 0 0 / 0.55);
+  --shadow-primary: 0 10px 24px -6px rgb(0 110 184 / 0.45);
   --skeleton: color-mix(in srgb, var(--on-surface) 7%, transparent);
+
+  --ambient:
+    radial-gradient(680px 420px at 25% -8%, color-mix(in srgb, var(--primary-container) 20%, transparent), transparent 70%),
+    radial-gradient(540px 540px at 108% 30%, color-mix(in srgb, var(--secondary-container) 40%, transparent), transparent 70%),
+    radial-gradient(620px 460px at -8% 108%, color-mix(in srgb, var(--surface-variant) 35%, transparent), transparent 70%),
+    linear-gradient(135deg, color-mix(in srgb, var(--secondary-container) 35%, var(--background)) 0%, var(--background) 50%, var(--surface-container-lowest) 100%);
 }
 
 /* ---------- Pemetaan ke Tailwind ---------- */
@@ -200,14 +240,14 @@
   --color-agent-orange: var(--agent-orange);
   --color-agent-slate: var(--agent-slate);
 
-  /* Alias semantik lama → peran Stitch (komponen lama tetap konsisten) */
+  /* Alias semantik lama → peran kaca (komponen lama tetap konsisten) */
   --color-canvas: var(--background);
-  --color-raised: var(--surface);
-  --color-overlay: var(--surface);
+  --color-raised: var(--surface-container-lowest);
+  --color-overlay: var(--surface-container-lowest);
   --color-sunken: var(--surface-container);
-  --color-sidebar: var(--surface-container-low);
-  --color-hover: var(--surface-container);
-  --color-pressed: var(--surface-container-high);
+  --color-sidebar: var(--surface-container-lowest);
+  --color-hover: color-mix(in srgb, var(--primary) 7%, transparent);
+  --color-pressed: color-mix(in srgb, var(--primary) 12%, transparent);
   --color-ink: var(--on-surface);
   --color-ink-2: var(--on-surface-variant);
   --color-ink-3: color-mix(in srgb, var(--on-surface-variant) 82%, var(--background));
@@ -215,48 +255,50 @@
   --color-line-strong: var(--outline);
   --color-accent: var(--primary);
   --color-accent-hover: color-mix(in srgb, var(--primary) 86%, var(--on-surface));
-  --color-accent-tint: var(--primary-container);
+  --color-accent-tint: color-mix(in srgb, var(--primary-container) 16%, var(--surface-container-lowest));
   --color-on-accent: var(--on-primary);
   --color-danger: var(--error);
-  --color-info: var(--tertiary);
+  --color-info: var(--secondary);
   --color-skeleton: var(--skeleton);
 
   --font-sans: var(--font-ui);
-  --font-display: var(--font-ui);
-  --font-headline: var(--font-ui);
+  --font-display: var(--font-display-stack);
+  --font-headline: var(--font-display-stack);
   --font-title: var(--font-ui);
   --font-body: var(--font-ui);
   --font-label: var(--font-ui);
   --font-mono: var(--font-mono);
 
+  /* Skala tipografi Stitch glass */
   --text-display-sm: 28px;
-  --text-display-sm--line-height: 34px;
-  --text-display-sm--letter-spacing: -0.5px;
-  --text-display-sm--font-weight: 700;
-  --text-headline-md: 20px;
-  --text-headline-md--line-height: 26px;
-  --text-headline-md--letter-spacing: -0.3px;
+  --text-display-sm--line-height: 36px;
+  --text-display-sm--letter-spacing: -0.25px;
+  --text-display-sm--font-weight: 600;
+  --text-headline-md: 22px;
+  --text-headline-md--line-height: 28px;
+  --text-headline-md--letter-spacing: -0.15px;
   --text-headline-md--font-weight: 600;
   --text-title-md: 16px;
   --text-title-md--line-height: 22px;
-  --text-title-md--letter-spacing: -0.15px;
+  --text-title-md--letter-spacing: 0px;
   --text-title-md--font-weight: 600;
   --text-body-md: 14px;
-  --text-body-md--line-height: 21px;
+  --text-body-md--line-height: 20px;
   --text-body-md--font-weight: 400;
-  --text-body-sm: 13px;
-  --text-body-sm--line-height: 19px;
+  --text-body-sm: 12px;
+  --text-body-sm--line-height: 16px;
+  --text-body-sm--letter-spacing: 0.1px;
   --text-body-sm--font-weight: 400;
-  --text-label-lg: 13px;
-  --text-label-lg--line-height: 18px;
-  --text-label-lg--font-weight: 600;
+  --text-label-lg: 14px;
+  --text-label-lg--line-height: 20px;
+  --text-label-lg--font-weight: 500;
   --text-label-sm: 12px;
   --text-label-sm--line-height: 16px;
   --text-label-sm--letter-spacing: 0.1px;
   --text-label-sm--font-weight: 500;
-  --text-mono-md: 13px;
-  --text-mono-md--line-height: 18px;
-  --text-mono-md--font-weight: 500;
+  --text-mono-md: 14px;
+  --text-mono-md--line-height: 20px;
+  --text-mono-md--font-weight: 400;
   --text-mono-sm: 12px;
   --text-mono-sm--line-height: 16px;
   --text-mono-sm--font-weight: 400;
@@ -280,14 +322,83 @@ html, body, #root { height: 100%; }
 body {
   font-family: var(--font-ui);
   font-synthesis: none;
-  background: var(--background);
+  background: var(--ambient);
+  background-attachment: fixed;
   color: var(--on-background);
   font-size: 14px;
-  line-height: 21px;
+  line-height: 20px;
   -webkit-font-smoothing: antialiased;
 }
 .tnum { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
+
+/* ---------- Utilitas kaca ---------- */
+/* Panel besar: sidebar, topbar, panel kanan, modal, kartu auth */
+.glass-panel {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-panel), inset 0 0 0 1px var(--glass-ring);
+}
+/* Kartu: tugas, agent, memori, pengaturan, persetujuan */
+.glass-card {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-card);
+}
+/* Lembut: chip, input, kolom papan, popover kecil */
+.glass-soft {
+  background: var(--glass-bg-soft);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  border: 1px solid var(--glass-border);
+}
+/* Datar (tanpa backdrop-filter): baris pesan — murah saat scroll */
+.glass-flat {
+  background: var(--glass-bg-flat);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-card);
+}
+.glass-auth {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(32px) saturate(1.4);
+  backdrop-filter: blur(32px) saturate(1.4);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-auth), inset 0 0 0 1px var(--glass-ring);
+}
+/* Tombol primary Stitch: gradien primary-container → primary */
+.btn-primary-grad {
+  background: linear-gradient(to bottom, var(--primary-container), var(--primary));
+  color: var(--on-primary);
+  box-shadow: var(--shadow-primary);
+}
+.btn-primary-grad:hover { filter: brightness(1.06); }
+:root[data-theme="dark"] .btn-primary-grad {
+  background: linear-gradient(to bottom, var(--primary-container), color-mix(in srgb, var(--primary-container) 70%, var(--primary)));
+  color: var(--on-primary-container);
+}
+/* Logo: kotak gradien primary (motif jaringan tetap SVG) */
+.logo-grad {
+  background: linear-gradient(to bottom, var(--primary-container), var(--primary));
+  color: var(--on-primary);
+}
+:root[data-theme="dark"] .logo-grad { color: var(--on-primary-container); }
+
+/* Fallback: tanpa backdrop-filter, kaca menjadi opak agar teks terbaca */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-panel, .glass-card, .glass-soft, .glass-auth {
+    background: var(--surface-container-lowest);
+  }
+  :root[data-theme="dark"] .glass-panel,
+  :root[data-theme="dark"] .glass-card,
+  :root[data-theme="dark"] .glass-soft,
+  :root[data-theme="dark"] .glass-auth {
+    background: var(--surface-container-low);
+  }
+}
 
 :focus-visible {
   outline: 2px solid var(--primary);
@@ -307,7 +418,7 @@ body {
 }
 .scroll-area::-webkit-scrollbar-track { background: transparent; }
 
-/* Streaming caret Stitch: bilah 2px berkedip steps(1) */
+/* Streaming caret: bilah 2px berkedip steps(1) */
 .stream-caret {
   display: inline-block;
   width: 2px;
@@ -334,7 +445,7 @@ body {
 }
 @keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 
-/* Overlay masuk: surface-enter 200ms; pop 200ms */
+/* Overlay masuk: surface-enter 220ms */
 .overlay-enter { animation: overlay-in var(--motion-enter) var(--ease-enter); }
 @keyframes overlay-in {
   from { opacity: 0; transform: translateY(6px) scale(0.99); }

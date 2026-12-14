@@ -27,7 +27,7 @@ export function MemoryBrowser() {
   };
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[960px] px-4 py-5 sm:px-6">
         <div className="relative max-w-xl">
           <label className="sr-only" htmlFor="memory-q">Cari memori bersama</label>
@@ -37,7 +37,7 @@ export function MemoryBrowser() {
             value={q}
             onChange={(e) => runSearch(e.target.value, scope)}
             placeholder="Cari keputusan, pelajaran, fakta…"
-            className="h-11 w-full rounded-sm border border-outline-variant bg-surface pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
+            className="h-11 w-full glass-soft rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
           />
         </div>
 
@@ -71,7 +71,7 @@ export function MemoryBrowser() {
             ) : (
               <ul className="space-y-2">
                 {s.memory.map((m) => (
-                  <li key={m.id} className="rounded-md border border-outline-variant bg-surface p-4">
+                  <li key={m.id} className="glass-card rounded-lg p-4">
                     <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="font-mono text-mono-sm text-on-surface-variant">{m.scopeLabel}</span>
                       <span className="font-label text-label-sm text-on-surface-variant">{m.kind}</span>
@@ -92,7 +92,7 @@ export function MemoryBrowser() {
                     {m.keywords.length > 0 && (
                       <p className="mt-2 flex flex-wrap gap-1.5">
                         {m.keywords.map((k) => (
-                          <span key={k} className="rounded-sm border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface">{k}</span>
+                          <span key={k} className="glass-soft rounded-md px-2 py-1 font-label text-label-sm text-on-surface">{k}</span>
                         ))}
                       </p>
                     )}
@@ -108,7 +108,7 @@ export function MemoryBrowser() {
             </h2>
             <p className="font-body text-body-sm text-on-surface-variant">Knowledge masuk ke memori bersama hanya setelah ditinjau owner.</p>
             {s.knowledge.map((k) => (
-              <article key={k.id} className="rounded-md border border-outline-variant bg-surface p-3.5">
+              <article key={k.id} className="glass-card rounded-lg p-3.5">
                 <p className="font-label text-label-lg text-on-surface">{k.title}</p>
                 <p className="mt-1 font-body text-body-sm text-on-surface-variant">{k.body}</p>
                 <p className="mt-2 flex flex-wrap items-center gap-2 font-label text-label-sm text-on-surface-variant">
@@ -129,7 +129,7 @@ export function MemoryBrowser() {
             ))}
 
             <form
-              className="space-y-2 rounded-md border border-outline-variant bg-surface-container-low p-3.5"
+              className="space-y-2 glass-soft rounded-lg p-3.5"
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!proposeTitle.trim() || !proposeBody.trim()) return;
@@ -141,11 +141,11 @@ export function MemoryBrowser() {
               <h3 className="font-label text-label-lg text-on-surface">Usulkan knowledge</h3>
               <label className="block">
                 <span className="mb-1 block font-label text-label-lg text-on-surface">Judul</span>
-                <input value={proposeTitle} onChange={(e) => setProposeTitle(e.target.value)} className="h-10 w-full rounded-sm border border-outline-variant bg-surface px-3 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Contoh: Runbook deploy bot" />
+                <input value={proposeTitle} onChange={(e) => setProposeTitle(e.target.value)} className="h-10 w-full glass-soft rounded-md px-3 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Contoh: Runbook deploy bot" />
               </label>
               <label className="block">
                 <span className="mb-1 block font-label text-label-lg text-on-surface">Isi</span>
-                <textarea value={proposeBody} onChange={(e) => setProposeBody(e.target.value)} rows={3} className="w-full rounded-sm border border-outline-variant bg-surface px-3 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Tulis ringkas dan bisa diverifikasi." />
+                <textarea value={proposeBody} onChange={(e) => setProposeBody(e.target.value)} rows={3} className="w-full glass-soft rounded-md px-3 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Tulis ringkas dan bisa diverifikasi." />
               </label>
               <Button type="submit" variant="secondary" size="sm" disabled={!proposeTitle.trim() || !proposeBody.trim()}>Kirim usulan</Button>
             </form>

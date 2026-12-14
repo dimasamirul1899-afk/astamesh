@@ -65,7 +65,7 @@ export function CommandPalette() {
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-4 pt-[12dvh]" role="dialog" aria-modal="true" aria-label="Palet perintah" onClick={() => setOpen(false)}>
-      <div className="overlay-enter w-full max-w-xl rounded-lg border border-outline-variant bg-surface shadow-overlay" onClick={(e) => e.stopPropagation()}>
+      <div className="overlay-enter w-full max-w-xl glass-panel rounded-xl" onClick={(e) => e.stopPropagation()}>
         <div className="relative border-b border-outline-variant">
           <Search size={16} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-on-surface-variant" aria-hidden />
           <label className="sr-only" htmlFor="palette-q">Cari ruang, agent, tugas, atau aksi</label>

@@ -35,7 +35,7 @@ function TaskCard({ task }: { task: Task }) {
     <button
       type="button"
       onClick={() => s.setSelectedTaskId(task.id)}
-      className="w-full cursor-pointer rounded-md border border-outline-variant bg-surface p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
+      className="w-full cursor-pointer glass-card rounded-lg p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
       aria-label={`Tugas: ${task.title}, status ${TASK_STATUS_LABEL[task.status]}`}
     >
       <span className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</span>
@@ -96,8 +96,8 @@ function TaskDetail({ task }: { task: Task }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true" aria-label={`Detail tugas ${task.title}`}>
-      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-lg border border-outline-variant bg-surface shadow-overlay sm:rounded-lg">
-        <div className="sticky top-0 flex items-start gap-3 border-b border-outline-variant bg-surface px-5 py-4">
+      <div className="overlay-enter max-h-[92dvh] w-full max-w-2xl overflow-y-auto glass-panel rounded-t-xl sm:rounded-xl">
+        <div className="sticky top-0 flex items-start gap-3 glass-panel px-5 py-4">
           <div className="min-w-0 flex-1">
             <p className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</p>
             <h2 className="font-headline text-headline-md text-on-surface">{task.title}</h2>
@@ -145,7 +145,7 @@ function TaskDetail({ task }: { task: Task }) {
             ) : (
               <ul className="mt-2 space-y-2">
                 {task.evidence.map((ev) => (
-                  <li key={ev.id} className="rounded-md border border-outline-variant bg-surface-container-low p-3">
+                  <li key={ev.id} className="glass-soft rounded-lg p-3">
                     <p className="flex items-center gap-2 font-label text-label-sm text-on-surface-variant">
                       <FileText size={13} aria-hidden /> {ev.kind} · {s.agentById(ev.agentId)?.displayName} · {fmtRelative(ev.createdAt)}
                     </p>
@@ -177,7 +177,7 @@ function TaskDetail({ task }: { task: Task }) {
             </Button>
           </section>
 
-          <section aria-label="Verifikasi" className="rounded-md border border-outline-variant bg-surface-container-low p-3.5">
+          <section aria-label="Verifikasi" className="glass-soft rounded-lg p-3.5">
             {task.status === 'completed' ? (
               <p className="flex items-center gap-2 font-label text-label-lg text-success">
                 <CheckCircle2 size={16} aria-hidden /> Terverifikasi oleh {s.agentById(task.verifiedBy ?? '')?.displayName ?? 'verifier'}
@@ -209,7 +209,7 @@ export function TaskBoard() {
   const doneToday = s.tasks.filter((t) => t.status === 'completed').length;
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
         <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
           <div>
@@ -225,7 +225,7 @@ export function TaskBoard() {
           {COLUMNS.map((col) => {
             const items = s.tasks.filter((t) => t.status === col.status);
             return (
-              <section key={col.status} aria-label={`Kolom ${col.label}`} className="rounded-md border border-outline-variant bg-surface-container-low p-2.5">
+              <section key={col.status} aria-label={`Kolom ${col.label}`} className="glass-soft rounded-lg p-2.5">
                 <h2 className="flex items-center gap-2 px-1 pb-2 font-label text-label-lg text-on-surface">
                   <span className="inline-block h-2 w-2 rounded-full" style={{ background: DOT[col.status] }} aria-hidden />
                   {col.label}

@@ -17,7 +17,7 @@ export function MobileNav({ onOpenRooms }: { onOpenRooms: () => void }) {
   return (
     <nav
       aria-label="Navigasi utama"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-outline-variant bg-surface-container-low pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 glass-panel pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       <ul className="grid grid-cols-5">
         {TABS.map((t) => {

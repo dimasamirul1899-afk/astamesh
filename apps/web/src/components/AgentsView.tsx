@@ -42,7 +42,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
 
   return (
     <form
-      className="space-y-4 rounded-md border border-outline-variant bg-surface p-5"
+      className="space-y-4 glass-card rounded-lg p-5"
       onSubmit={(e) => { e.preventDefault(); void submit(); }}
       aria-label="Form tambah agent"
     >
@@ -117,7 +117,7 @@ export function AgentsView() {
   };
 
   return (
-    <div className="scroll-area min-w-0 flex-1 overflow-y-auto bg-background">
+    <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[1080px] px-4 py-5 sm:px-6">
         <div className="flex flex-wrap items-center gap-3">
           <p className="font-body text-body-sm text-on-surface-variant tnum">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
@@ -133,7 +133,7 @@ export function AgentsView() {
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             {agents.map((a) => (
-              <article key={a.id} className="rounded-md border border-outline-variant bg-surface p-4" aria-label={`Kartu agent ${a.displayName}`}>
+              <article key={a.id} className="glass-card rounded-lg p-4" aria-label={`Kartu agent ${a.displayName}`}>
                 <div className="flex items-start gap-3">
                   <Avatar agent={a} size={44} />
                   <div className="min-w-0 flex-1">
@@ -148,13 +148,13 @@ export function AgentsView() {
                   <p className="font-label text-label-sm text-on-surface-variant">Keahlian Aktif</p>
                   <p className="mt-1.5 flex flex-wrap gap-1.5">
                     {a.card.skills.length ? a.card.skills.map((sk) => (
-                      <span key={sk} className="rounded-sm border border-outline-variant bg-surface px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
+                      <span key={sk} className="glass-soft rounded-md px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
                     )) : <span className="font-body text-body-sm text-on-surface-variant">Belum diisi</span>}
                   </p>
                   <p className="mt-2 font-body text-body-sm text-on-surface-variant">Kapabilitas: {a.card.capabilities.join(', ') || '—'}</p>
                 </div>
 
-                <dl className="mt-3 space-y-2 rounded-md border border-outline-variant bg-surface p-3">
+                <dl className="mt-3 space-y-2 glass-card rounded-lg p-3">
                   <div className="flex items-center justify-between gap-2">
                     <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
                     <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>

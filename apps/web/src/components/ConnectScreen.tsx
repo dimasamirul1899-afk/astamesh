@@ -99,7 +99,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
       className={cx(
         'min-h-10 flex-1 cursor-pointer rounded-sm px-3 transition-colors duration-[var(--motion-state)]',
         tab === id
-          ? 'border border-outline-variant bg-surface font-label text-label-lg text-on-surface'
+          ? 'bg-surface-container-lowest font-label text-label-lg text-on-surface shadow-sm'
           : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
       )}
     >
@@ -110,12 +110,12 @@ export function ConnectScreen({ notice }: { notice?: string }) {
   const submitDisabled = busy || (needsTurnstile && !turnstileToken);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
         <AuthHeader />
 
         {mode === 'forgot-sent' ? (
-          <div className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card">
+          <div className="mt-5 space-y-4 glass-auth rounded-xl p-6">
             <p className="flex items-start gap-2 font-body text-body-sm text-on-surface-variant">
               <MailCheck size={17} className="mt-0.5 shrink-0 text-success" aria-hidden />
               Bila email terdaftar, tautan reset sudah dikirim. Periksa kotak masuk (dan folder spam), lalu buka tautannya untuk membuat kata sandi baru. Tautan berlaku 1 jam.
@@ -125,9 +125,9 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             </Button>
           </div>
         ) : (
-          <form className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <form className="mt-5 space-y-4 glass-auth rounded-xl p-6" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             {mode === 'auth' && !showPassphrase && (
-              <div className="flex gap-1 rounded-sm bg-surface-container p-1" role="tablist" aria-label="Masuk atau daftar">
+              <div className="glass-soft flex gap-1 rounded-md p-1" role="tablist" aria-label="Masuk atau daftar">
                 {tabBtn('masuk', 'Masuk')}
                 {tabBtn('daftar', 'Daftar')}
               </div>
@@ -282,10 +282,10 @@ export function AuthLinkScreen({
   }, [baseUrl, token, newPassword, confirmPassword, s, onDone]);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
         <AuthHeader />
-        <div className="mt-5 space-y-4 rounded-lg border border-outline-variant bg-surface p-5 shadow-card">
+        <div className="mt-5 space-y-4 glass-auth rounded-xl p-6">
           {kind === 'verify' && state === 'working' && (
             <p className="font-body text-body-sm text-on-surface-variant" role="status">Memverifikasi email…</p>
           )}

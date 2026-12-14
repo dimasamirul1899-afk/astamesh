@@ -32,7 +32,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-md border border-warning bg-surface-container-low p-4"
+      className="flex flex-col gap-3 glass-card rounded-xl border-tertiary/35 p-4"
       aria-label={`Permintaan persetujuan: ${approval.actionTitle}`}
     >
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -46,7 +46,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
       </header>
 
       <div className="flex flex-col gap-2">
-        <code className="scroll-area block overflow-x-auto rounded-sm border border-outline-variant bg-surface px-3 py-2 font-mono text-mono-sm whitespace-nowrap text-on-surface">
+        <code className="scroll-area block overflow-x-auto glass-flat rounded-md px-3 py-2 font-mono text-mono-sm whitespace-nowrap text-on-surface">
           {approval.detail}
         </code>
         <p className="font-body text-body-sm text-on-surface-variant">

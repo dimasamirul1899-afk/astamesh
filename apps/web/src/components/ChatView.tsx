@@ -63,7 +63,7 @@ export function ChatView() {
 
   if (s.loading) {
     return (
-      <div className="flex min-w-0 flex-1 flex-col bg-surface">
+      <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex-1 px-4 py-6"><div className="mx-auto max-w-[72ch]"><SkeletonRows rows={6} /></div></div>
         <Composer />
       </div>
@@ -71,7 +71,7 @@ export function ChatView() {
   }
 
   return (
-    <div className="relative flex min-w-0 flex-1 flex-col bg-surface">
+    <div className="relative flex min-w-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-area flex-1 overflow-y-auto" role="log" aria-label="Riwayat pesan room">
         <div className="mx-auto flex max-w-[72ch] flex-col gap-5 px-4 py-5 sm:px-6">
           {roomMessages.length === 0 ? (

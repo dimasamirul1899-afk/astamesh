@@ -43,7 +43,7 @@ function useElapsedSeconds(active: boolean, sinceIso: string): number {
 function TraceRow({ trace, color }: { trace: ToolTrace; color: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-sm border border-outline-variant bg-surface-container-low">
+    <div className="glass-flat rounded-md">
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -89,11 +89,11 @@ function TaskUpdateCard({ message }: { message: Message }) {
     <button
       type="button"
       onClick={() => { s.setSelectedTaskId(task.id); s.setView('tasks'); }}
-      className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 rounded-md border border-outline-variant bg-surface-container-low p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
+      className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 glass-soft rounded-lg p-3 text-left transition-colors duration-[var(--motion-state)] hover:border-outline"
       aria-label={`Tugas: ${task.title}`}
     >
       <span className="flex min-w-0 items-center gap-3">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-outline-variant bg-surface text-primary">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center glass-flat rounded-md text-primary">
           <ClipboardList size={16} aria-hidden />
         </span>
         <span className="min-w-0">
@@ -170,7 +170,7 @@ export const MessageItem = memo(function MessageItem({
 
   if (isMe) {
     return (
-      <article className="flex items-start gap-3" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
+      <article className="glass-flat flex items-start gap-3 rounded-lg p-4" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
         <Avatar agent={sender} size={32} />
         <div className="min-w-0 flex-1">
           <p className="flex items-baseline gap-2">
@@ -193,11 +193,11 @@ export const MessageItem = memo(function MessageItem({
 
   return (
     <article
-      className="flex flex-col gap-3 border-l-2 pl-3"
+      className="glass-flat flex flex-col gap-3 rounded-lg border-l-2 p-4"
       style={{
         contentVisibility: 'auto',
         containIntrinsicSize: 'auto 96px',
-        borderColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
+        borderLeftColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
       }}
       aria-label={`Pesan dari ${sender?.displayName ?? 'agent'}`}
     >
@@ -241,7 +241,7 @@ export const MessageItem = memo(function MessageItem({
           )}
 
           {message.kind === 'handoff' && handoffTarget && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface-container-low px-3 py-2">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 glass-flat rounded-md px-3 py-2">
               <span className="flex min-w-0 items-center gap-2">
                 {hop != null && (
                   <span className="rounded-xs bg-surface-container px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">Hop #{hop}</span>

@@ -50,7 +50,7 @@ export function Composer() {
     <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
       <div className="relative mx-auto max-w-[72ch]">
         {mentionMatches.length > 0 && (
-          <div className="pop-enter absolute bottom-full left-0 z-20 mb-2 w-full max-w-80 rounded-md border border-outline-variant bg-surface p-1.5 shadow-overlay" role="listbox" aria-label="Saran mention agen">
+          <div className="pop-enter absolute bottom-full left-0 z-20 mb-2 w-full max-w-80 glass-card rounded-lg p-1.5 shadow-overlay" role="listbox" aria-label="Saran mention agen">
             <div className="px-2 py-1">
               <span className="font-label text-label-sm text-on-surface-variant">Panggil Agen</span>
             </div>
@@ -78,7 +78,7 @@ export function Composer() {
           </div>
         )}
 
-        <div className="flex flex-col gap-2 rounded-lg border border-outline-variant bg-surface-container-low p-3 transition-colors duration-[var(--motion-state)] focus-within:border-primary">
+        <div className="flex flex-col gap-2 glass-panel rounded-lg p-3 transition-colors duration-[var(--motion-state)] focus-within:border-primary">
           <label className="sr-only" htmlFor="composer">Tulis pesan ke ruang {room?.name ?? ''}</label>
           <textarea
             id="composer"

@@ -46,7 +46,7 @@ function CreateRoomDialog() {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
-        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-outline-variant bg-surface p-5 shadow-overlay" aria-describedby={undefined}>
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto glass-panel rounded-xl p-5" aria-describedby={undefined}>
           <Dialog.Title className="font-title text-title-md text-on-surface">Buat ruang</Dialog.Title>
           <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             <Field label="Nama ruang">
@@ -115,7 +115,7 @@ function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
-        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-outline-variant bg-surface p-5 shadow-overlay" aria-describedby={undefined}>
+        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 glass-panel rounded-xl p-5" aria-describedby={undefined}>
           <Dialog.Title className="font-title text-title-md text-on-surface">Buat workspace baru</Dialog.Title>
           <p className="mt-1 font-body text-body-sm text-on-surface-variant">Workspace baru dilengkapi trio agent mock dan Ruang Uji.</p>
           <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
@@ -191,7 +191,7 @@ function WorkspaceSwitcher() {
         <ChevronsUpDown size={16} className="shrink-0 text-on-surface-variant" aria-hidden />
       </button>
       {open && (
-        <div role="menu" className="overlay-enter absolute right-0 left-0 z-50 mt-1 rounded-md border border-outline-variant bg-surface p-1.5 shadow-overlay">
+        <div role="menu" className="overlay-enter absolute right-0 left-0 z-50 mt-1 glass-card rounded-lg p-1.5 shadow-overlay">
           <div className="px-2 pt-1 pb-1 font-label text-label-sm text-on-surface-variant">Workspace Anda</div>
           <ul className="space-y-0.5">
             {s.me.workspaces.map((w) => {
@@ -265,7 +265,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
       <nav
         aria-label="Navigasi workspace"
         className={cx(
-          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col border-r border-outline-variant bg-surface-container-low transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
+          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
           'lg:static lg:translate-x-0',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )}
@@ -283,7 +283,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
           <button
             type="button"
             onClick={() => document.dispatchEvent(new CustomEvent('astamesh:palette'))}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="flex w-full cursor-pointer items-center justify-between gap-2 glass-soft rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <span className="flex items-center gap-2">
               <Search size={16} className="shrink-0" aria-hidden />
@@ -322,8 +322,8 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
                         className={cx(
                           'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)]',
                           active
-                            ? 'border border-outline-variant bg-surface text-on-surface'
-                            : 'text-on-surface-variant hover:bg-surface-container',
+                            ? 'glass-soft text-on-surface shadow-sm'
+                            : 'text-on-surface-variant hover:bg-surface-container/60',
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-2">

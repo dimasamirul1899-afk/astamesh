@@ -13,7 +13,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
   const working = s.agents.filter((a) => a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking');
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-outline-variant bg-surface px-3 sm:px-5">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 glass-panel px-3 sm:px-5">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className="lg:hidden">
           <IconButton label="Buka navigasi" onClick={onOpenSidebar}><Menu size={18} /></IconButton>
@@ -53,7 +53,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         )}
         {s.view === 'chat' && room && (
           <span
-            className="hidden items-center gap-1.5 rounded-sm border border-outline-variant bg-surface-container-low px-2.5 py-1.5 text-on-surface sm:inline-flex"
+            className="glass-soft hidden items-center gap-1.5 rounded-md px-2.5 py-1.5 text-on-surface sm:inline-flex"
             aria-label={`Mode giliran: ${MODE_LABEL[room.mode]}`}
           >
             <ArrowLeftRight size={14} className="text-primary" aria-hidden />
