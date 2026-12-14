@@ -61,6 +61,28 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
     });
   }
 
+  // Local Resend relay (tools/resend-relay.py): the Resend API key lives in
+  // Muse's Secure Vault, so the engine sends through a localhost relay that
+  // holds the credential exchange. Relay wins over SMTP when configured.
+  const relayUrl = env.ASTAMESH_MAIL_RELAY_URL?.trim().replace(/\/$/, '') || null;
+  const relayToken = env.ASTAMESH_MAIL_RELAY_TOKEN?.trim() || null;
+
+  async function deliverViaRelay(input: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+  }): Promise<void> {
+    const res = await fetch(`${relayUrl}/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-relay-token': relayToken ?? '' },
+      body: JSON.stringify({ from, to: input.to, subject: input.subject, text: input.text, html: input.html }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || body.ok !== true) throw new Error(body.error ?? `relay HTTP ${res.status}`);
+  }
+
   async function deliver(input: {
     to: string;
     subject: string;
@@ -73,12 +95,13 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
     db.prepare(
       'INSERT INTO mail_outbox (id, to_email, subject, body_text, body_html, purpose, created_at, sent_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)',
     ).run(id, input.to, input.subject, input.text, input.html, input.purpose, nowIso());
-    if (!transport) {
-      log(`[astamesh] email ${input.purpose} untuk ${input.to} (mode outbox, SMTP belum diset): ${input.link}`);
+    if (!relayUrl && !transport) {
+      log(`[astamesh] email ${input.purpose} untuk ${input.to} (mode outbox, pengiriman belum diset): ${input.link}`);
       return;
     }
     try {
-      await transport.sendMail({ from, to: input.to, subject: input.subject, text: input.text, html: input.html });
+      if (relayUrl) await deliverViaRelay(input);
+      else await transport!.sendMail({ from, to: input.to, subject: input.subject, text: input.text, html: input.html });
       db.prepare('UPDATE mail_outbox SET sent_at = ? WHERE id = ?').run(nowIso(), id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -88,7 +111,7 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
   }
 
   return {
-    smtpConfigured: transport !== null,
+    smtpConfigured: relayUrl !== null || transport !== null,
 
     async sendVerificationEmail(user: User, token: string): Promise<void> {
       const link = `${publicUrl}/?verify=${encodeURIComponent(token)}`;

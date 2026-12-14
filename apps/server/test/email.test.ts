@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type BuiltApp } from '../src/app.js';
 import { createTurnstile } from '../src/turnstile.js';
+import { createMailer } from '../src/mailer.js';
+import { openDb } from '../src/db.js';
+import { createServer } from 'node:http';
 
 let built: BuiltApp;
 let base: string;
@@ -332,6 +335,71 @@ describe('turnstile', () => {
       expect(res.status).toBe(400);
     } finally {
       await guarded.close();
+    }
+  });
+});
+
+describe('transport relay Resend', () => {
+  async function fakeRelay(status: number, body: unknown) {
+    const seen: { token: string | undefined; payload: Record<string, unknown> }[] = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        seen.push({ token: req.headers['x-relay-token'] as string | undefined, payload: JSON.parse(raw || '{}') });
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  it('relay 200 → email terkirim (sent_at terisi, token relay diteruskan)', async () => {
+    const relay = await fakeRelay(200, { ok: true, id: 'email-1' });
+    const db = openDb(':memory:', { ownerPassphrase: 'uji-pass' });
+    try {
+      const mailer = createMailer(db, {
+        env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
+        log: () => {},
+      });
+      expect(mailer.smtpConfigured).toBe(true);
+      await mailer.sendVerificationEmail(
+        { id: 'u1', email: 'relay@example.com', displayName: 'Relay Uji', createdAt: '', emailVerifiedAt: null } as never,
+        'token-verifikasi',
+      );
+      expect(relay.seen).toHaveLength(1);
+      expect(relay.seen[0].token).toBe('token-relay-uji');
+      expect(relay.seen[0].payload.to).toBe('relay@example.com');
+      expect(String(relay.seen[0].payload.text)).toContain('?verify=token-verifikasi');
+      const row = db.prepare('SELECT sent_at, error FROM mail_outbox').get() as { sent_at: string | null; error: string | null };
+      expect(row.sent_at).not.toBeNull();
+      expect(row.error).toBeNull();
+    } finally {
+      db.close();
+      await relay.close();
+    }
+  });
+
+  it('relay gagal → error tercatat di outbox, tidak melempar', async () => {
+    const relay = await fakeRelay(502, { ok: false, error: 'resend 403: domain belum terverifikasi' });
+    const db = openDb(':memory:', { ownerPassphrase: 'uji-pass' });
+    try {
+      const mailer = createMailer(db, {
+        env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
+        log: () => {},
+      });
+      await mailer.sendResetEmail(
+        { id: 'u2', email: 'gagal@example.com', displayName: 'Gagal Uji', createdAt: '', emailVerifiedAt: null } as never,
+        'token-reset',
+      );
+      const row = db.prepare('SELECT sent_at, error FROM mail_outbox').get() as { sent_at: string | null; error: string | null };
+      expect(row.sent_at).toBeNull();
+      expect(row.error).toContain('403');
+    } finally {
+      db.close();
+      await relay.close();
     }
   });
 });
