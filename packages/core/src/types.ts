@@ -50,6 +50,10 @@ export interface AgentCard {
 
 export interface Agent {
   id: string;
+  /** Tenant the agent belongs to. Handles are unique per workspace. */
+  workspaceId: string;
+  /** Owning user for human agents; null for AI agents. */
+  userId: string | null;
   handle: string; // without leading @
   displayName: string;
   avatarHue: number;
@@ -73,6 +77,7 @@ export type GroupMode = (typeof GROUP_MODES)[number];
 
 export interface Room {
   id: string;
+  workspaceId: string;
   name: string;
   topic: string;
   mode: RoomMode;
@@ -160,6 +165,7 @@ export interface TaskContract {
 
 export interface Task {
   id: string;
+  workspaceId: string;
   roomId: string;
   title: string;
   contract: TaskContract;
@@ -197,6 +203,7 @@ export type HandoffStatus = (typeof HANDOFF_STATUSES)[number];
 
 export interface Handoff {
   id: string;
+  workspaceId: string;
   fromAgent: string;
   toAgent: string;
   intent: HandoffIntent;
@@ -216,7 +223,8 @@ export type EvidenceRank = (typeof EVIDENCE_RANKS)[number];
 
 export interface ContextItem {
   id: string;
-  /** `/room/{id}` | `/agent/{id}` | `/user/{id}` | `/global` */
+  workspaceId: string;
+  /** `/room/{id}` | `/agent/{id}` | `/user/{id}` | `/global` (global = workspace-wide) */
   scope: string;
   kind: ContextKind;
   subject: string | null;
@@ -236,6 +244,7 @@ export interface ContextItem {
 
 export interface KnowledgeEntry {
   id: string;
+  workspaceId: string;
   title: string;
   body: string;
   status: 'proposed' | 'approved' | 'rejected';
@@ -253,6 +262,7 @@ export interface ApprovalAction {
 
 export interface Approval {
   id: string;
+  workspaceId: string;
   roomId: string | null;
   requestedBy: string;
   actionHash: string;
@@ -265,6 +275,7 @@ export interface Approval {
 
 export interface UsageEntry {
   id: string;
+  workspaceId: string;
   agentId: string;
   roomId: string | null;
   taskId: string | null;
@@ -276,6 +287,7 @@ export interface UsageEntry {
 }
 
 export interface QuotaSnapshot {
+  workspaceId: string;
   agentId: string;
   remaining: number | null;
   resetAt: string | null;
@@ -302,4 +314,60 @@ export interface RoutingDecision {
   chosen: string[];
   policyVersion: string;
   createdAt: string;
+}
+
+// ---------- SaaS: users & workspaces ----------
+
+export interface User {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+}
+
+export const WORKSPACE_ROLES = ['owner', 'member'] as const;
+export type WorkspaceRole = (typeof WORKSPACE_ROLES)[number];
+
+export interface Workspace {
+  id: string;
+  name: string;
+  ownerUserId: string;
+  createdAt: string;
+}
+
+export interface WorkspaceMembership {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+  joinedAt: string;
+}
+
+/** Workspace summary as returned to clients (with the caller's role). */
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  role: WorkspaceRole;
+  ownerUserId: string;
+  createdAt: string;
+}
+
+export interface WorkspaceMemberInfo {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: WorkspaceRole;
+  /** Human agent id of this user inside the workspace. */
+  agentId: string;
+  handle: string;
+  joinedAt: string;
+}
+
+/** Auth payload returned by register/login/me. */
+export interface AuthSessionInfo {
+  user: User;
+  workspaces: WorkspaceInfo[];
+  activeWorkspaceId: string;
+  /** Human agent id of the user in the active workspace. */
+  agentId: string;
+  role: WorkspaceRole;
 }

@@ -169,6 +169,56 @@ export const loginSchema = z.object({
   passphrase: z.string().min(1),
 });
 
+// ---------- SaaS auth & workspaces ----------
+
+export const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('format email tidak valid')
+  .max(254);
+
+export const passwordSchema = z
+  .string()
+  .min(8, 'kata sandi minimal 8 karakter')
+  .max(200, 'kata sandi terlalu panjang');
+
+export const registerSchema = z.object({
+  name: z.string().trim().min(1, 'nama wajib diisi').max(80),
+  email: emailSchema,
+  password: passwordSchema,
+});
+
+export const emailLoginSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(1, 'kata sandi wajib diisi'),
+});
+
+export const switchWorkspaceSchema = z.object({
+  workspaceId: z.string().min(1),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'kata sandi saat ini wajib diisi'),
+  newPassword: passwordSchema,
+});
+
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().min(1, 'nama tampilan wajib diisi').max(80),
+});
+
+export const createWorkspaceSchema = z.object({
+  name: z.string().trim().min(1, 'nama workspace wajib diisi').max(80),
+});
+
+export const renameWorkspaceSchema = z.object({
+  name: z.string().trim().min(1, 'nama workspace wajib diisi').max(80),
+});
+
+export const inviteMemberSchema = z.object({
+  email: emailSchema,
+});
+
 export const quotaSchema = z.object({
   remaining: z.number().nullable(),
   resetAt: z.string().nullable().optional(),
