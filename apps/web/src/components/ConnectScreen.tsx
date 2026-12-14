@@ -3,6 +3,7 @@ import { CheckCircle2, KeyRound, LogIn, MailCheck, UserPlus, XCircle } from 'luc
 import { useStore } from '../lib/store';
 import { Button, Field, Logo, cx, inputCls } from './ui';
 import {
+  SHOW_ENGINE_FIELD,
   fetchAuthConfig,
   loginEngine,
   loginWithEmail,
@@ -185,9 +186,11 @@ export function ConnectScreen({ notice }: { notice?: string }) {
               </>
             )}
 
-            <Field label="Alamat engine" hint="Kosongkan bila UI disajikan engine dari origin yang sama.">
-              <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="http://127.0.0.1:8787" />
-            </Field>
+            {SHOW_ENGINE_FIELD && (
+              <Field label="Alamat engine" hint="Engine AstaMesh yang melayani akun dan agent Anda.">
+                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="http://127.0.0.1:8787" />
+              </Field>
+            )}
 
             {needsTurnstile && siteKey && (
               <TurnstileWidget siteKey={siteKey} onToken={setTurnstileToken} handleRef={turnstileRef} />

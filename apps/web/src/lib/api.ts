@@ -10,15 +10,44 @@ export interface ConnectionConfig {
 }
 
 const LS_KEY = 'astamesh.connection';
-export const DEFAULT_ENGINE_URL =
-  (import.meta.env.VITE_ENGINE_URL as string | undefined) ?? 'http://127.0.0.1:8787';
+
+function isNativeShell(): boolean {
+  const w = window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } };
+  return w.Capacitor?.isNativePlatform?.() === true;
+}
+
+/** Engine bawaan: origin yang sama bila UI disajikan engine (web publik &
+ *  desktop), mesh.astastore.id di aplikasi native, lokal untuk pengembangan. */
+export const DEFAULT_ENGINE_URL: string = (() => {
+  const env = import.meta.env.VITE_ENGINE_URL as string | undefined;
+  if (env) return env;
+  if (typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) {
+    if (isNativeShell()) return 'https://mesh.astastore.id';
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:8787';
+})();
+
+/** True bila kolom "Alamat engine" perlu ditampilkan (hanya shell lokal/native). */
+export const SHOW_ENGINE_FIELD: boolean = (() => {
+  if (typeof window === 'undefined') return true;
+  if (isNativeShell()) return true;
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '';
+})();
 
 export function loadConnection(): ConnectionConfig {
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ConnectionConfig>;
-      return { baseUrl: parsed.baseUrl ?? DEFAULT_ENGINE_URL, token: parsed.token ?? '' };
+      let baseUrl = parsed.baseUrl ?? DEFAULT_ENGINE_URL;
+      // Migrasi: konfigurasi lama menunjuk engine lokal padahal UI kini
+      // disajikan dari origin publik — pakai origin yang sama.
+      if (!SHOW_ENGINE_FIELD && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(baseUrl)) {
+        baseUrl = window.location.origin;
+      }
+      return { baseUrl, token: parsed.token ?? '' };
     }
   } catch { /* abaikan */ }
   return { baseUrl: DEFAULT_ENGINE_URL, token: '' };
