@@ -184,6 +184,17 @@ export type StreamEvent =
   | { type: 'error'; message: string; errorId?: string }
   | { type: 'tool.trace'; messageId: string; roomId: string; trace: ToolTrace };
 
+export type MuseAccountStatus = 'disconnected' | 'connecting' | 'connected' | 'expired' | 'quota_exhausted' | 'error';
+
+export interface MuseAccount {
+  id: string;
+  label: string;
+  status: MuseAccountStatus;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
 export interface UsageSummary {
   tokensToday: number;
   costToday: number;

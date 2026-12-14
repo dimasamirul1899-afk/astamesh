@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
+import type { MuseAccount } from '../lib/types';
 
 function AddAgentForm({ onDone }: { onDone: () => void }) {
   const s = useStore();
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
-  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock'>('openai-compat');
+  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock' | 'muse-session'>('openai-compat');
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1');
   const [model, setModel] = useState('');
   const [command, setCommand] = useState('');
@@ -16,6 +17,22 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
   const [skills, setSkills] = useState('');
   const [busy, setBusy] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
+  const [museAccountId, setMuseAccountId] = useState('');
+  const [threadMode, setThreadMode] = useState<'side' | 'main'>('side');
+
+  useEffect(() => {
+    let alive = true;
+    s.client.listMuseAccounts()
+      .then((list) => {
+        if (!alive) return;
+        const connected = list.filter((a) => a.status === 'connected');
+        setMuseAccounts(connected);
+        if (connected.length > 0) setMuseAccountId(connected[0].id);
+      })
+      .catch(() => { if (alive) setMuseAccounts([]); });
+    return () => { alive = false; };
+  }, [s.client]);
 
   const submit = async () => {
     setBusy(true);
@@ -23,9 +40,11 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
       const agent = await s.client.createAgent({
         displayName: name.trim(),
         handle: handle.trim(),
-        kind: brain === 'cli' ? 'cli' : brain === 'mock' ? 'mock' : 'api',
+        kind: brain === 'cli' ? 'cli' : brain === 'mock' ? 'mock' : brain === 'muse-session' ? 'muse-session' : 'api',
         brainType: brain,
         endpoint, model: model.trim() || undefined, command: command.trim() || undefined,
+        museAccountId: brain === 'muse-session' ? museAccountId : undefined,
+        threadMode: brain === 'muse-session' ? threadMode : undefined,
         skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
         apiKey: apiKey || undefined,
       });
@@ -60,10 +79,28 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             <option value="anthropic">API Anthropic</option>
             <option value="gemini">API Gemini</option>
             <option value="cli">CLI lokal</option>
+            {museAccounts.length > 0 && <option value="muse-session">Sesi Muse (akun muse.ai)</option>}
             <option value="mock">Mock (untuk tes)</option>
           </select>
         </Field>
-        {brain !== 'cli' && brain !== 'mock' && (
+        {brain === 'muse-session' && (
+          <>
+            <Field label="Akun Muse" hint="Satu akun Muse melayani satu agent pada satu waktu (antrean per akun).">
+              <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
+                {museAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.label}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
+              <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
+                <option value="side">Thread sampingan (disarankan)</option>
+                <option value="main">Thread utama</option>
+              </select>
+            </Field>
+          </>
+        )}
+        {brain !== 'cli' && brain !== 'mock' && brain !== 'muse-session' && (
           <Field label="Model">
             <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
           </Field>
@@ -89,7 +126,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
       )}
       {testResult && <p className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
       <div className="flex gap-2">
-        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim()}>
+        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && !museAccountId)}>
           <Plus size={15} aria-hidden /> Simpan agent
         </Button>
         <Button variant="ghost" onClick={onDone}>Batalkan</Button>
@@ -139,7 +176,7 @@ export function AgentsView() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-title text-title-md text-on-surface">{a.displayName}</p>
                     <p className="font-mono text-mono-sm" style={{ color: agentColor(a) }}>{a.handle}</p>
-                    <p className="truncate font-body text-body-sm text-on-surface-variant">{a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind} · {a.model ?? '—'}</p>
+                    <p className="truncate font-body text-body-sm text-on-surface-variant">{a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind === 'muse-session' ? 'Sesi Muse' : a.kind} · {a.model ?? '—'}</p>
                   </div>
                   <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
                 </div>
@@ -160,9 +197,9 @@ export function AgentsView() {
                     <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="font-label text-label-sm text-on-surface-variant">Kunci API</dt>
+                    <dt className="font-label text-label-sm text-on-surface-variant">{a.kind === 'muse-session' ? 'Sesi' : 'Kunci API'}</dt>
                     <dd className="flex items-center gap-1 font-label text-label-sm text-on-surface">
-                      <KeyRound size={13} aria-hidden /> {a.secretStored === true ? 'Tersimpan di vault' : a.secretStored === false ? 'Belum ada' : 'Di vault engine'}
+                      <KeyRound size={13} aria-hidden /> {a.kind === 'muse-session' ? 'Profil browser engine' : a.secretStored === true ? 'Tersimpan di vault' : a.secretStored === false ? 'Belum ada' : 'Di vault engine'}
                     </dd>
                   </div>
                 </dl>

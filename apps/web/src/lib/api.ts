@@ -2,7 +2,7 @@
 // server terverifikasi (packages/core events/types, apps/server routes).
 // Mode mock (VITE_MOCK=1 atau dipilih di layar koneksi): engine simulasi lokal.
 import type {
-  Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, ToolTrace, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, ToolTrace, UsageSummary, WorkspaceMember,
 } from './types';
 import { mockAgents, mockApprovals, mockKnowledge, mockMemory, mockMessages, mockReplies, mockRooms, mockTasks, mockUsage, ME_ID } from './mock';
 
@@ -135,11 +135,13 @@ type Listener = (e: StreamEvent) => void;
 export interface CreateAgentInput {
   displayName: string;
   handle: string;
-  kind: 'api' | 'cli' | 'mock';
-  brainType: 'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock';
+  kind: 'api' | 'cli' | 'mock' | 'muse-session';
+  brainType: 'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'mock' | 'muse-session';
   endpoint?: string;
   model?: string;
   command?: string;
+  museAccountId?: string;
+  threadMode?: 'side' | 'main';
   skills: string[];
   apiKey?: string;
 }
@@ -174,6 +176,12 @@ export interface AstaClient {
   usage(): Promise<UsageSummary>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
+  listMuseAccounts(): Promise<MuseAccount[]>;
+  createMuseAccount(label: string): Promise<MuseAccount>;
+  connectMuseAccount(id: string): Promise<MuseAccount>;
+  importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
+  testMuseAccount(id: string): Promise<MuseAccount>;
+  deleteMuseAccount(id: string): Promise<void>;
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
@@ -416,7 +424,7 @@ class MockClient implements AstaClient {
       kind: input.kind === 'mock' ? 'api' : input.kind,
       status: 'online',
       aiState: 'idle',
-      model: input.model ?? input.brainType,
+      model: input.brainType === 'muse-session' ? 'Sesi Muse' : input.model ?? input.brainType,
       card: { skills: input.skills, tags: [], capabilities: ['memory.search'] },
       tokensToday: 0,
       secretStored: Boolean(input.apiKey),
@@ -431,6 +439,55 @@ class MockClient implements AstaClient {
     if (!a) return { ok: false, detail: 'Agent tidak ditemukan.' };
     if (a.status === 'offline') return { ok: false, detail: 'Agent offline — endpoint tidak menjawab dalam 5 detik.' };
     return { ok: true, detail: `Terhubung ke ${a.model ?? a.kind} · latensi 182 ms` };
+  }
+
+  private museAccounts: MuseAccount[] = [
+    {
+      id: 'mock-muse-1',
+      label: 'Akun Muse (mock)',
+      status: 'connected',
+      lastCheckedAt: new Date().toISOString(),
+      lastError: null,
+      createdAt: new Date().toISOString(),
+    },
+  ];
+  async listMuseAccounts() { await delay(120); return structuredClone(this.museAccounts); }
+  async createMuseAccount(label: string): Promise<MuseAccount> {
+    await delay(200);
+    const acc: MuseAccount = {
+      id: nextId('muse'), label, status: 'connecting',
+      lastCheckedAt: null, lastError: null, createdAt: new Date().toISOString(),
+    };
+    this.museAccounts.push(acc);
+    return structuredClone(acc);
+  }
+  async connectMuseAccount(id: string): Promise<MuseAccount> {
+    await delay(200);
+    const acc = this.museAccounts.find((a) => a.id === id);
+    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
+    acc.status = 'connecting';
+    return structuredClone(acc);
+  }
+  async importMuseCookies(id: string, cookies: string): Promise<MuseAccount> {
+    await delay(300);
+    const acc = this.museAccounts.find((a) => a.id === id);
+    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
+    if (!cookies.includes('hatch_sess')) throw new ApiError('Cookie sesi hatch_sess untuk muse.ai tidak ditemukan di impor.');
+    acc.status = 'connected';
+    acc.lastCheckedAt = new Date().toISOString();
+    acc.lastError = null;
+    return structuredClone(acc);
+  }
+  async testMuseAccount(id: string): Promise<MuseAccount> {
+    await delay(300);
+    const acc = this.museAccounts.find((a) => a.id === id);
+    if (!acc) throw new ApiError('Akun Muse tidak ditemukan.');
+    acc.lastCheckedAt = new Date().toISOString();
+    return structuredClone(acc);
+  }
+  async deleteMuseAccount(id: string): Promise<void> {
+    await delay(150);
+    this.museAccounts = this.museAccounts.filter((a) => a.id !== id);
   }
 }
 
@@ -454,7 +511,7 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
     kind: str(raw.kind, 'api') as Agent['kind'],
     status,
     aiState: status === 'busy' ? 'thinking' : 'idle',
-    model: str(brainConfig.model) || str(raw.brainType),
+    model: str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(brainConfig.model) || str(raw.brainType),
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
       tags: arr(card.tags).map((t) => str(t)),
@@ -893,7 +950,10 @@ class EngineClient implements AstaClient {
     const handle = input.handle.replace(/^@/, '');
     const brainConfig: Record<string, unknown> = {};
     if (input.brainType === 'cli') brainConfig.command = input.command ?? '';
-    else if (input.brainType !== 'mock') {
+    else if (input.brainType === 'muse-session') {
+      brainConfig.accountId = input.museAccountId ?? '';
+      brainConfig.threadMode = input.threadMode ?? 'side';
+    } else if (input.brainType !== 'mock') {
       brainConfig.baseUrl = input.endpoint || 'https://api.openai.com/v1';
       brainConfig.model = input.model || 'gpt-4o-mini';
     }
@@ -934,6 +994,52 @@ class EngineClient implements AstaClient {
 
   async stopRun(roomId: string): Promise<void> {
     await this.req(`/api/rooms/${roomId}/stop`, { method: 'POST', body: '{}' });
+  }
+
+  private mapMuseAccount(raw: Raw): MuseAccount {
+    return {
+      id: str(raw.id),
+      label: str(raw.label),
+      status: str(raw.status, 'disconnected') as MuseAccount['status'],
+      lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
+      lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+      createdAt: str(raw.createdAt),
+    };
+  }
+
+  async listMuseAccounts(): Promise<MuseAccount[]> {
+    const r = await this.req<{ accounts: Raw[] }>('/api/muse-accounts');
+    return r.accounts.map((a) => this.mapMuseAccount(a));
+  }
+
+  async createMuseAccount(label: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>('/api/muse-accounts', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async connectMuseAccount(id: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/connect`, { method: 'POST', body: '{}' });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async importMuseCookies(id: string, cookies: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/cookies`, {
+      method: 'POST',
+      body: JSON.stringify({ cookies }),
+    });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async testMuseAccount(id: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/test`, { method: 'POST', body: '{}' });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async deleteMuseAccount(id: string): Promise<void> {
+    await this.req(`/api/muse-accounts/${id}`, { method: 'DELETE' });
   }
 }
 
