@@ -283,7 +283,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
           <button
             type="button"
             onClick={() => document.dispatchEvent(new CustomEvent('astamesh:palette'))}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 glass-soft rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="flex w-full cursor-pointer items-center justify-between gap-2 glass-input rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <span className="flex items-center gap-2">
               <Search size={16} className="shrink-0" aria-hidden />

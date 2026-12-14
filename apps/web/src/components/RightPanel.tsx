@@ -154,7 +154,7 @@ function MemoryTab() {
           value={q}
           onChange={(e) => { setQ(e.target.value); void s.refreshMemory(e.target.value, 'all'); }}
           placeholder="Cari memori bersama…"
-          className="h-10 w-full glass-soft rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
+          className="h-10 w-full glass-input rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
         />
       </div>
       <ul className="mt-3 space-y-2">

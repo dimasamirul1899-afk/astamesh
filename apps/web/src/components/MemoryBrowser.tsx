@@ -37,7 +37,7 @@ export function MemoryBrowser() {
             value={q}
             onChange={(e) => runSearch(e.target.value, scope)}
             placeholder="Cari keputusan, pelajaran, fakta…"
-            className="h-11 w-full glass-soft rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
+            className="h-11 w-full glass-input rounded-md pr-3 pl-9 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25"
           />
         </div>
 
@@ -145,7 +145,7 @@ export function MemoryBrowser() {
               </label>
               <label className="block">
                 <span className="mb-1 block font-label text-label-lg text-on-surface">Isi</span>
-                <textarea value={proposeBody} onChange={(e) => setProposeBody(e.target.value)} rows={3} className="w-full glass-soft rounded-md px-3 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Tulis ringkas dan bisa diverifikasi." />
+                <textarea value={proposeBody} onChange={(e) => setProposeBody(e.target.value)} rows={3} className="w-full glass-input rounded-md px-3 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-primary focus:ring-2 focus:ring-primary/25" placeholder="Tulis ringkas dan bisa diverifikasi." />
               </label>
               <Button type="submit" variant="secondary" size="sm" disabled={!proposeTitle.trim() || !proposeBody.trim()}>Kirim usulan</Button>
             </form>

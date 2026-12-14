@@ -356,6 +356,13 @@ body {
   backdrop-filter: blur(12px) saturate(1.25);
   border: 1px solid var(--glass-border);
 }
+/* Input kaca: border outline-variant agar bidang terbaca di atas kartu */
+.glass-input {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(8px) saturate(1.2);
+  backdrop-filter: blur(8px) saturate(1.2);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 70%, transparent);
+}
 /* Datar (tanpa backdrop-filter): baris pesan — murah saat scroll */
 .glass-flat {
   background: var(--glass-bg-flat);
