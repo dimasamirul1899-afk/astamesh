@@ -45,6 +45,10 @@ export interface Agent {
   status: AgentStatus;
   aiState: AiState;
   model?: string;
+  /** Brain mentah dari server (mis. 'muse-session', 'gemini-cli'). */
+  brainType?: string;
+  /** Akun Muse (brainConfig.accountId) untuk agent Sesi Muse. */
+  museAccountId?: string;
   card: AgentCard;
   quotaRemaining?: number; // persen 0-100 bila diketahui
   quotaResetAt?: string;

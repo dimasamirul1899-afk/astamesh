@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, MessageCircle, PlugZap, Plus } from 'lucide-react';
+import { KeyRound, ListChecks, MessageCircle, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -177,7 +177,16 @@ export function AgentsView() {
   const [testing, setTesting] = useState<string | null>(null);
   const [openingRoom, setOpeningRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
+  const [hasConnectedMuse, setHasConnectedMuse] = useState<boolean | null>(null);
   const agents = s.agents.filter((a) => a.kind !== 'human');
+
+  useEffect(() => {
+    let alive = true;
+    s.client.listMuseAccounts()
+      .then((list) => { if (alive) setHasConnectedMuse(list.some((a) => a.status === 'connected')); })
+      .catch(() => { if (alive) setHasConnectedMuse(null); });
+    return () => { alive = false; };
+  }, [s.client, agents.length]);
 
   /**
    * Ruang pribadi: room 1:1 dengan satu agent (member non-human hanya
@@ -229,9 +238,49 @@ export function AgentsView() {
         </div>
 
         <div className="mt-4 grid gap-4 xl:grid-cols-2">
-          <MuseAccountsSection />
+          <div id="akun-muse"><MuseAccountsSection /></div>
           <GeminiCliSection />
         </div>
+
+        {hasConnectedMuse === false && (
+          <section aria-label="Panduan memulai dengan Muse" className="glass-card mt-4 rounded-lg p-5">
+            <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface">
+              <ListChecks size={16} aria-hidden /> Mulai dengan Muse dalam 3 langkah
+            </h2>
+            <ol className="mt-3 space-y-3">
+              <li className="flex flex-wrap items-start gap-3">
+                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">1</span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-label text-label-lg text-on-surface">Hubungkan akun Muse milikmu</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Di panel Akun Muse di atas: impor cookie muse.ai atau login di jendela browser engine, lalu tunggu status Terhubung.</p>
+                  <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => document.getElementById('akun-muse')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+                    Ke panel Akun Muse
+                  </Button>
+                </div>
+              </li>
+              <li className="flex flex-wrap items-start gap-3">
+                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">2</span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-label text-label-lg text-on-surface">Buat agent Sesi Muse</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent, pilih jenis otak Sesi Muse, lalu pilih akun yang sudah terhubung.</p>
+                  <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => setAdding(true)}>
+                    <Plus size={13} aria-hidden /> Tambah agent
+                  </Button>
+                </div>
+              </li>
+              <li className="flex flex-wrap items-start gap-3">
+                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">3</span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-label text-label-lg text-on-surface">Bicara dengan Muse-mu</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">
+                    Buka Ruang pribadi dari kartu agent untuk obrolan 1:1 yang terisolasi, atau buat ruang Diskusi Muse
+                    (tombol buat ruang di sidebar) agar beberapa Muse bisa berdiskusi dalam satu ruang gabungan.
+                  </p>
+                </div>
+              </li>
+            </ol>
+          </section>
+        )}
 
         {adding && <div className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
 

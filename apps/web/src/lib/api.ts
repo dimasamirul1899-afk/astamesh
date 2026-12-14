@@ -282,6 +282,8 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
     status,
     aiState: status === 'busy' ? 'thinking' : 'idle',
     model: str(raw.kind) === 'human' ? undefined : str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(raw.brainType) === 'gemini-cli' ? str(brainConfig.model) || 'Gemini CLI' : str(brainConfig.model) || str(raw.brainType),
+    brainType: str(raw.brainType) || undefined,
+    museAccountId: str(raw.brainType) === 'muse-session' ? str(brainConfig.accountId) || undefined : undefined,
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
       tags: arr(card.tags).map((t) => str(t)),
