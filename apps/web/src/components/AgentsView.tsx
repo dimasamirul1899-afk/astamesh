@@ -253,14 +253,14 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
         {hasConnectedMuse === false && (
           <section aria-label="Panduan memulai dengan Muse" className="glass-card mt-4 rounded-lg p-5">
             <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface">
-              <ListChecks size={16} aria-hidden /> Mulai dengan Muse dalam 3 langkah
+              <ListChecks size={16} aria-hidden /> Mulai menggunakan agent
             </h2>
             <ol className="mt-3 space-y-3">
               <li className="flex flex-wrap items-start gap-3">
                 <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">1</span>
                 <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Hubungkan akun Muse milikmu</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Di panel Akun Muse di atas: impor cookie muse.ai atau login di jendela browser engine, lalu tunggu status Terhubung.</p>
+                  <p className="font-label text-label-lg text-on-surface">Kenali slot Muse dan agent AI</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Slot Muse menyimpan profil login browser lokal. Slot manual tidak menjadi agent otomatis, dan impor cookie tidak tersedia.</p>
                   <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => document.getElementById('akun-muse')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
                     Ke panel Akun Muse
                   </Button>
@@ -269,8 +269,8 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
               <li className="flex flex-wrap items-start gap-3">
                 <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">2</span>
                 <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Buat agent Sesi Muse</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent, pilih jenis otak Sesi Muse, lalu pilih akun yang sudah terhubung.</p>
+                  <p className="font-label text-label-lg text-on-surface">Buat agent yang siap digunakan</p>
+                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent dengan API model dan kunci API milikmu, atau pilih akun Gemini CLI yang sudah terhubung pada engine.</p>
                   <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => setAdding(true)}>
                     <Plus size={13} aria-hidden /> Tambah agent
                   </Button>
@@ -279,10 +279,9 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
               <li className="flex flex-wrap items-start gap-3">
                 <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">3</span>
                 <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Bicara dengan Muse-mu</p>
+                  <p className="font-label text-label-lg text-on-surface">Mulai percakapan</p>
                   <p className="font-body text-body-sm text-on-surface-variant">
-                    Buka Ruang pribadi dari kartu agent untuk obrolan 1:1 yang terisolasi, atau buat ruang Diskusi Muse
-                    (tombol buat ruang di sidebar) agar beberapa Muse bisa berdiskusi dalam satu ruang gabungan.
+                    Buka Ruang pribadi dari kartu agent, atau tambahkan agent ke ruang bersama dan sebut dengan @handle.
                   </p>
                 </div>
               </li>

@@ -712,6 +712,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return fail(reply, 400, err instanceof Error ? err.message : String(err));
   };
 
+  const manualLoginAvailable = (req: FastifyRequest): boolean => {
+    const address = app.server.address();
+    const forwarded = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip'].some((header) => req.headers[header] !== undefined);
+    return Boolean(req.auth?.isEngineOwner && muse.manualLoginEnabled() && address && typeof address !== 'string' &&
+      isMuseLoopback(address.address) && isMuseLoopback(req.raw.socket.remoteAddress) &&
+      isMuseLoopback(req.hostname) && isMuseLocalOrigin(req.headers.origin) && !forwarded);
+  };
+  app.get('/api/muse-accounts/config', { preHandler: sessionOnly }, async (req) => ({
+    manualLoginAvailable: manualLoginAvailable(req),
+  }));
+
   app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
     accounts: muse.listAccounts(req.auth!.userId),
   }));
@@ -729,11 +740,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const id = (req.params as { id: string }).id;
       const user = req.auth!;
       if (!muse.getAccount(id, user.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-      const address = app.server.address();
-      const forwarded = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip'].some((header) => req.headers[header] !== undefined);
-      if (!user.isEngineOwner || !muse.manualLoginEnabled() || !address || typeof address === 'string' ||
-        !isMuseLoopback(address.address) || !isMuseLoopback(req.raw.socket.remoteAddress) ||
-        !isMuseLoopback(req.hostname) || !isMuseLocalOrigin(req.headers.origin) || forwarded) {
+      if (!manualLoginAvailable(req)) {
         return fail(reply, 403, 'Login Muse hanya tersedia pada engine desktop lokal yang diaktifkan pemilik.');
       }
       const account = await muse.openManualProfile(id, user.userId);

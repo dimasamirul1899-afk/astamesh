@@ -51,9 +51,13 @@ function PairingPanel({ onDone }: { onDone: () => void }) {
   const [pairing, setPairing] = useState<{ code: string; expiresAt: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [agentPath, setAgentPath] = useState('');
+  const [shell, setShell] = useState<'powershell' | 'sh'>(() => /Win/i.test(navigator.platform) ? 'powershell' : 'sh');
+  const [now, setNow] = useState(Date.now());
 
   const create = async () => {
     setBusy(true);
+    setCopied(false);
     try {
       setPairing(await s.client.createDevicePairing());
     } catch (err) {
@@ -64,10 +68,20 @@ function PairingPanel({ onDone }: { onDone: () => void }) {
   };
 
   useEffect(() => { void create(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const engineUrl = s.connection.baseUrl || window.location.origin;
-  const command = pairing
-    ? `node agent.mjs --engine ${engineUrl} --pair ${pairing.code}`
+  const expired = pairing !== null && now >= Date.parse(pairing.expiresAt);
+  const path = agentPath.trim();
+  const validPath = /^(?:[a-z]:[\\/]|\/)/i.test(path) && /agent\.mjs$/i.test(path) && !/[\r\n]/.test(path);
+  const quote = (value: string) => shell === 'powershell'
+    ? "'" + value.replace(/'/g, "''") + "'"
+    : "'" + value.replace(/'/g, "'\\''") + "'";
+  const command = pairing && validPath && !expired
+    ? `node ${quote(path)} --engine ${quote(engineUrl)} --pair ${quote(pairing.code)}`
     : '';
 
   const copyCommand = async () => {
@@ -94,7 +108,7 @@ function PairingPanel({ onDone }: { onDone: () => void }) {
               {pairing.code}
             </span>
             <span className="font-body text-body-sm text-on-surface-variant">
-              Berlaku sampai {new Date(pairing.expiresAt).toLocaleTimeString('id-ID')}
+              {expired ? 'Kode kedaluwarsa — buat kode baru.' : `Berlaku sampai ${new Date(pairing.expiresAt).toLocaleTimeString('id-ID')}`}
             </span>
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void create()}>
               <RefreshCw size={14} aria-hidden /> Kode baru
@@ -102,13 +116,24 @@ function PairingPanel({ onDone }: { onDone: () => void }) {
           </div>
           <div className="flex flex-col gap-2">
             <span className="font-body text-body-sm text-on-surface-variant">
-              Perintah di perangkat (folder <span className="font-mono">apps/device-agent</span>, setelah <span className="font-mono">npm install</span>):
+              Siapkan source AstaMesh di perangkat tujuan dan jalankan npm install dari folder proyek.
+              Masukkan lokasi lengkap file apps/device-agent/agent.mjs di perangkat tersebut.
+              Installer aplikasi desktop tidak otomatis memasang device agent.
             </span>
+            <label className="font-body text-body-sm">Terminal perangkat tujuan
+              <select className={inputCls} value={shell} onChange={e => setShell(e.target.value as 'powershell' | 'sh')}>
+                <option value="powershell">Windows PowerShell</option><option value="sh">Linux / macOS shell</option>
+              </select>
+            </label>
+            <label className="font-body text-body-sm">Lokasi lengkap agent.mjs
+              <input className={inputCls} value={agentPath} onChange={e => { setAgentPath(e.target.value); setCopied(false); }} placeholder={shell === 'powershell' ? 'C:\\lokasi\\astamesh\\apps\\device-agent\\agent.mjs' : '/lokasi/astamesh/apps/device-agent/agent.mjs'} />
+            </label>
+            <p className="font-body text-body-sm text-on-surface-variant">Dengan lokasi lengkap, perintah bisa dijalankan dari folder mana pun. Perangkat harus tetap menyala dan agent tetap berjalan.</p>
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 overflow-x-auto rounded-md bg-surface-container px-3 py-2 font-mono text-mono-sm text-on-surface">
-                {command}
+                {command || (expired ? 'Buat kode baru untuk melanjutkan.' : 'Isi lokasi lengkap agent.mjs terlebih dahulu.')}
               </code>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void copyCommand()}>
+              <Button type="button" variant="secondary" size="sm" disabled={!command || busy} onClick={() => void copyCommand()}>
                 {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
                 {copied ? 'Tersalin' : 'Salin'}
               </Button>
@@ -121,7 +146,9 @@ function PairingPanel({ onDone }: { onDone: () => void }) {
           </div>
         </div>
       ) : (
-        <p className="mt-3 font-body text-body-sm text-on-surface-variant">Membuat kode pairing…</p>
+        <div className="mt-3 font-body text-body-sm text-on-surface-variant">
+          {busy ? 'Membuat kode pairing…' : <Button onClick={() => void create()}>Coba buat kode lagi</Button>}
+        </div>
       )}
     </section>
   );

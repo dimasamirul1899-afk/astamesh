@@ -113,6 +113,9 @@ describe('akun Muse per-user', () => {
   });
 
   it('endpoint login dibatasi pada engine lokal opt-in, dan jalur cookie/test ditutup', async () => {
+    const config = await api<{ manualLoginAvailable: boolean }>('GET', '/api/muse-accounts/config', ani.token);
+    expect(config.status).toBe(200);
+    expect(config.json.manualLoginAvailable).toBe(false);
     expect((await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, ani.token, {})).status).toBe(403);
     expect((await api('POST', `/api/muse-accounts/${aniAccountId}/cookies`, ani.token, {})).status).toBe(410);
     expect((await api('POST', `/api/muse-accounts/${aniAccountId}/test`, ani.token, {})).status).toBe(410);
@@ -133,6 +136,13 @@ describe('akun Muse per-user', () => {
         body: '{}',
       });
     try {
+      const config = async (headers: Record<string, string>) => {
+        const response = await fetch(`${base}/api/muse-accounts/config`, { headers: { authorization: `Bearer ${owner.json.token}`, ...headers } });
+        return response.json() as Promise<{ manualLoginAvailable: boolean }>;
+      };
+      expect((await config({ origin: base })).manualLoginAvailable).toBe(true);
+      expect((await config({ origin: 'https://remote.example.test' })).manualLoginAvailable).toBe(false);
+      expect((await config({ origin: base, 'x-forwarded-for': '192.0.2.1' })).manualLoginAvailable).toBe(false);
       expect((await request(id, owner.json.token, { origin: 'https://remote.example.test' })).status).toBe(403);
       expect((await request(id, owner.json.token, { origin: base, 'x-forwarded-for': '192.0.2.1' })).status).toBe(403);
       expect((await request(aniAccountId, ani.token, { origin: base })).status).toBe(403);

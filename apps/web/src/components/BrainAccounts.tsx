@@ -13,6 +13,7 @@ const sectionCls = 'glass-card rounded-lg p-5';
 export function MuseAccountsSection() {
   const s = useStore();
   const [accounts, setAccounts] = useState<MuseAccount[] | null>(null);
+  const [loginAvailable, setLoginAvailable] = useState(false);
   const [label, setLabel] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -20,6 +21,10 @@ export function MuseAccountsSection() {
 
   useEffect(() => {
     let mounted = true;
+    setLoginAvailable(false);
+    s.client.museLoginConfig().then(config => {
+      if (mounted) setLoginAvailable(config.manualLoginAvailable);
+    }).catch(() => { if (mounted) setLoginAvailable(false); });
     s.client.listMuseAccounts().then((list) => {
       if (mounted) setAccounts(list);
     }).catch(() => { if (mounted) setAccounts(null); });
@@ -45,7 +50,7 @@ export function MuseAccountsSection() {
       const account = await s.client.createMuseAccount(label.trim());
       setAccounts((list) => [...(list ?? []), account]);
       setLabel('');
-      s.toast('Slot Muse dibuat. Pilih Buka login Muse untuk masuk di browser lokal.', 'success');
+      s.toast(loginAvailable ? 'Slot Muse dibuat. Buka login untuk masuk di browser lokal.' : 'Slot tersimpan. Login browser tidak tersedia pada koneksi engine ini.', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       s.toast(e.message ?? 'Gagal membuat slot Muse.', 'error', e.errorId);
@@ -75,6 +80,10 @@ export function MuseAccountsSection() {
       <p className="mt-1 font-body text-body-sm text-on-surface-variant">
         Fitur ini tidak berjalan di engine publik. Login browser tidak menghubungkan akun sebagai brain otomatis di workspace.
       </p>
+      {!loginAvailable && <p role="status" className="mt-2 font-body text-body-sm text-on-surface-variant">
+        Login Muse tidak tersedia pada koneksi ini. Aplikasi desktop yang terhubung ke engine publik juga memiliki batas ini.
+        Untuk login manual, gunakan engine lokal yang diaktifkan pemilik sesuai panduan pengaturan. Untuk agent yang menjawab di room, gunakan API model atau Gemini CLI yang sudah terhubung.
+      </p>}
 
       <ul className="mt-4 space-y-3">
         {accounts.map((a) => {
@@ -94,7 +103,7 @@ export function MuseAccountsSection() {
                 onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
               />
               <div className="mt-2.5 flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void open(a.id)}>
+                <Button size="sm" variant="secondary" disabled={busy || !loginAvailable} onClick={() => void open(a.id)}>
                   Buka login Muse
                 </Button>
                 {confirmDeleteId === a.id ? (

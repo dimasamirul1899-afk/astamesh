@@ -289,6 +289,7 @@ export interface AstaClient {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
+  museLoginConfig(): Promise<{ manualLoginAvailable: boolean }>;
   createMuseAccount(label: string): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
@@ -921,6 +922,10 @@ class EngineClient implements AstaClient {
         hasPassword: proxy.hasPassword === true,
       },
     };
+  }
+
+  async museLoginConfig(): Promise<{ manualLoginAvailable: boolean }> {
+    return this.req('/api/muse-accounts/config');
   }
 
   async listMuseAccounts(): Promise<MuseAccount[]> {
