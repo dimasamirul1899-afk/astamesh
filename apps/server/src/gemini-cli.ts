@@ -388,7 +388,7 @@ export class GeminiCliService {
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
         reject(new Error('version timeout'));
-      }, 30_000);
+      }, 60_000);
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (c: string) => (out += c));
       child.on('error', (err) => {
