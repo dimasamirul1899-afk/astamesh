@@ -1,8 +1,10 @@
-// Muse session accounts: engine-owner Muse accounts driven through a
+// Muse session accounts: per-user Muse accounts driven through a
 // persistent Chromium profile per account (Playwright/CDP DOM, v1).
+// Every AstaMesh user connects their own Muse account; accounts are
+// scoped to their owning user (user_id) and never visible to others.
 //
-// Hard boundaries (docs/MUSE-BRAIN-DESIGN.md): only the engine owner's own
-// Muse accounts, logged in manually by the owner. No automated account
+// Hard boundaries (docs/MUSE-BRAIN-DESIGN.md): only accounts owned by the
+// connecting user, logged in manually by that user. No automated account
 // creation, no account selling, no referral abuse. Cookies live in the
 // Chromium profile plus an encrypted vault backup; they never appear in
 // API responses, UI, or logs.
@@ -79,7 +81,7 @@ export function classifyMuseError(input: {
 
 export function museErrorMessage(code: MuseErrorCode, detail?: string): string {
   const base: Record<MuseErrorCode, string> = {
-    session_expired: 'Sesi Muse kedaluwarsa. Hubungkan ulang akun di Pengaturan → Akun Muse.',
+    session_expired: 'Sesi Muse kedaluwarsa. Hubungkan ulang akun di halaman Agent → Akun Muse.',
     quota_exhausted: 'Kuota akun Muse habis. Run ditunda sampai kuota pulih atau akun diganti.',
     busy: 'Muse sedang sibuk / kena rate limit. Coba lagi sebentar lagi.',
     warming: 'Muse tidak menjawab (kemungkinan cold start). Coba kirim lagi.',
@@ -366,6 +368,7 @@ interface LiveSession {
 
 interface AccountRow {
   id: string;
+  user_id: string | null;
   label: string;
   status: string;
   profile_dir: string;
@@ -433,38 +436,57 @@ export class MuseSessionManager {
     return !hasDisplay;
   }
 
-  // ---- CRUD ----
+  // ---- CRUD (scoped to the owning user) ----
 
-  createAccount(label: string): MuseAccountInfo {
+  createAccount(label: string, userId: string): MuseAccountInfo {
     const id = uuidv7();
     const profileDir = join(this.opts.profileRoot, id);
     mkdirSync(profileDir, { recursive: true });
     this.db
       .prepare(
-        "INSERT INTO muse_accounts (id, label, status, profile_dir, last_checked_at, last_error, created_at) VALUES (?, ?, 'connecting', ?, NULL, NULL, ?)",
+        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at) VALUES (?, ?, ?, 'connecting', ?, NULL, NULL, ?)",
       )
-      .run(id, label, profileDir, nowIso());
-    return this.getAccount(id)!;
+      .run(id, userId, label, profileDir, nowIso());
+    return this.getAccount(id, userId)!;
   }
 
-  listAccounts(): MuseAccountInfo[] {
+  listAccounts(userId: string): MuseAccountInfo[] {
     const rows = this.db
-      .prepare('SELECT * FROM muse_accounts ORDER BY created_at ASC')
-      .all() as unknown as AccountRow[];
+      .prepare('SELECT * FROM muse_accounts WHERE user_id = ? ORDER BY created_at ASC')
+      .all(userId) as unknown as AccountRow[];
     return rows.map((r) => this.toInfo(r));
   }
 
-  getAccount(id: string): MuseAccountInfo | null {
-    const row = this.row(id);
+  /**
+   * Account info. When userId is given the account must belong to that
+   * user (foreign ids resolve to null → 404, no leak). Without userId
+   * this is the runtime lookup by accountId used by the brain.
+   */
+  getAccount(id: string, userId?: string): MuseAccountInfo | null {
+    const row = this.row(id, userId);
     return row ? this.toInfo(row) : null;
   }
 
-  private row(id: string): AccountRow | null {
+  /** Owning user id of an account (runtime checks), or null. */
+  accountOwnerId(id: string): string | null {
+    return this.row(id)?.user_id ?? null;
+  }
+
+  private row(id: string, userId?: string): AccountRow | null {
     if (this.closed) return null;
     const row = this.db.prepare('SELECT * FROM muse_accounts WHERE id = ?').get(id) as
       | AccountRow
       | undefined;
-    return row ?? null;
+    if (!row) return null;
+    if (userId !== undefined && row.user_id !== userId) return null;
+    return row;
+  }
+
+  /** Scoped row lookup that fails as account_missing for foreign ids. */
+  private ownedRow(id: string, userId?: string): AccountRow {
+    const row = this.row(id, userId);
+    if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+    return row;
   }
 
   private toInfo(r: AccountRow): MuseAccountInfo {
@@ -609,8 +631,8 @@ export class MuseSessionManager {
    * engine the window is visible for the owner to log in; on a headless
    * server this only prepares the profile (cookie import is the path).
    */
-  async startConnect(id: string): Promise<MuseAccountInfo> {
-    if (!this.row(id)) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+  async startConnect(id: string, userId?: string): Promise<MuseAccountInfo> {
+    this.ownedRow(id, userId);
     this.setStatus(id, 'connecting');
     this.connectAbort.get(id)?.abort();
     const abort = new AbortController();
@@ -618,7 +640,7 @@ export class MuseSessionManager {
     void this.connectPoll(id, abort.signal).catch((err) => {
       this.setStatus(id, 'error', String(err).slice(0, 300));
     });
-    return this.getAccount(id)!;
+    return this.getAccount(id, userId)!;
   }
 
   private async connectPoll(id: string, signal: AbortSignal): Promise<void> {
@@ -640,8 +662,8 @@ export class MuseSessionManager {
     this.setStatus(id, 'disconnected', 'Login belum selesai dalam 10 menit. Coba hubungkan lagi atau impor cookie.');
   }
 
-  async importCookies(id: string, input: string): Promise<MuseAccountInfo> {
-    if (!this.row(id)) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+  async importCookies(id: string, input: string, userId?: string): Promise<MuseAccountInfo> {
+    this.ownedRow(id, userId);
     const parsed = parseCookiesInput(input);
     const filtered = filterMuseCookies(parsed, this.baseUrl());
     if (!hasHatchSession(filtered)) {
@@ -681,7 +703,8 @@ export class MuseSessionManager {
   }
 
   /** Verify session + a real test reply. Updates and returns account status. */
-  async verify(id: string): Promise<MuseAccountInfo> {
+  async verify(id: string, userId?: string): Promise<MuseAccountInfo> {
+    this.ownedRow(id, userId);
     return this.queue.run(id, async () => {
       try {
         const session = await this.launch(id);
@@ -892,8 +915,8 @@ export class MuseSessionManager {
 
   // ---- teardown ----
 
-  async deleteAccount(id: string): Promise<boolean> {
-    const row = this.row(id);
+  async deleteAccount(id: string, userId?: string): Promise<boolean> {
+    const row = this.row(id, userId);
     if (!row) return false;
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);

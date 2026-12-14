@@ -1,5 +1,7 @@
-// Panel akun brain login (Muse + Gemini CLI) — tampil di halaman Agent,
-// tempat pemilik engine menghubungkan akun sebelum membuat agent.
+// Panel akun brain login (Muse + Gemini CLI) — tampil di halaman Agent.
+// Akun Muse bersifat per-user: setiap user menghubungkan akun Muse
+// miliknya sendiri. Gemini CLI memakai sesi login bersama milik engine,
+// jadi panelnya hanya tampil untuk owner engine.
 import { useEffect, useState } from 'react';
 import { Cookie, Copy, PlugZap, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
@@ -31,7 +33,7 @@ export function MuseAccountsSection() {
     try {
       setAccounts(await s.client.listMuseAccounts());
     } catch {
-      // Bukan owner engine (403) atau engine lama: bagian ini disembunyikan.
+      // Engine lama tanpa endpoint per-user: bagian ini disembunyikan.
       setAccounts(null);
     }
   };
@@ -98,8 +100,9 @@ export function MuseAccountsSection() {
     <section aria-label="Akun Muse" className={sectionCls}>
       <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Akun Muse</h2>
       <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Hubungkan akun Muse milikmu sendiri agar agent bisa memakai brain Sesi Muse. Login dilakukan manual oleh pemilik akun;
-        AstaMesh tidak pernah meminta atau menyimpan kata sandi akun Muse. Sesi tersimpan di profil browser engine dengan cadangan
+        Hubungkan akun Muse milikmu sendiri agar agent bisa memakai brain Sesi Muse. Akun ini hanya terlihat dan bisa dipakai
+        olehmu — user lain tidak bisa melihat atau memakai akunmu. Login dilakukan manual oleh pemilik akun; AstaMesh tidak
+        pernah meminta atau menyimpan kata sandi akun Muse. Sesi tersimpan di profil browser engine dengan cadangan
         terenkripsi di vault, dan tidak pernah ditampilkan di UI.
       </p>
 

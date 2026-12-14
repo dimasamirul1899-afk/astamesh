@@ -355,11 +355,13 @@ CREATE TABLE IF NOT EXISTS secrets (
   UNIQUE (agent_id, name)
 );
 
--- Muse session accounts: engine-owner property (like the vault), NOT
--- workspace-scoped. Cookies live in the Chromium profile + encrypted
--- vault backup; this table only carries status metadata.
+-- Muse session accounts: per-user property (each user connects their own
+-- Muse account), NOT workspace-scoped. Cookies live in the Chromium
+-- profile + encrypted vault backup; this table only carries status
+-- metadata.
 CREATE TABLE IF NOT EXISTS muse_accounts (
   id TEXT PRIMARY KEY,
+  user_id TEXT,
   label TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'disconnected',
   profile_dir TEXT NOT NULL,
@@ -544,6 +546,20 @@ function migrateEmailVerification(db: Db): void {
   });
 }
 
+/**
+ * Muse accounts became per-user: add user_id and adopt legacy rows
+ * (created when accounts belonged to the engine owner) to the bootstrap
+ * owner. Runs after bootstrapTenancy so the owner id exists.
+ */
+function migrateMuseAccountsOwner(db: Db): void {
+  ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT');
+  const ownerId = bootstrapOwnerId(db);
+  if (ownerId) {
+    db.prepare('UPDATE muse_accounts SET user_id = ? WHERE user_id IS NULL OR user_id = ?').run(ownerId, '');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_muse_accounts_user ON muse_accounts(user_id)');
+}
+
 function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
   rebuildLegacyAgents(db);
@@ -567,6 +583,7 @@ function migrate(db: Db, opts: OpenDbOptions): void {
     CREATE INDEX IF NOT EXISTS idx_api_tokens_ws ON api_tokens(workspace_id);
   `);
   bootstrapTenancy(db, opts);
+  migrateMuseAccountsOwner(db);
 }
 
 // ---------- row mappers ----------

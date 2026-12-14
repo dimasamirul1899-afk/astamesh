@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, PlugZap, Plus } from 'lucide-react';
+import { KeyRound, MessageCircle, PlugZap, Plus } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -28,9 +28,9 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     s.client.listMuseAccounts()
       .then((list) => {
         if (!alive) return;
-        const connected = list.filter((a) => a.status === 'connected');
-        setMuseAccounts(connected);
-        if (connected.length > 0) setMuseAccountId(connected[0].id);
+        setMuseAccounts(list);
+        const preferred = list.find((a) => a.status === 'connected') ?? list[0];
+        if (preferred) setMuseAccountId(preferred.id);
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
     s.client.geminiCliStatus()
@@ -84,7 +84,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             <option value="anthropic">API Anthropic</option>
             <option value="gemini">API Gemini</option>
             <option value="cli">CLI lokal</option>
-            {museAccounts.length > 0 && <option value="muse-session">Sesi Muse (akun muse.ai)</option>}
+            <option value="muse-session">Sesi Muse (akun muse.ai milikmu)</option>
             {geminiCli?.installed && <option value="gemini-cli">Gemini CLI (login Google)</option>}
           </select>
         </Field>
@@ -93,17 +93,22 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
             label="Model (opsional)"
             hint={geminiCli?.loggedIn
               ? 'Sesi login Google terhubung. Kosongkan untuk model bawaan Gemini CLI.'
-              : 'Gemini CLI belum login. Agent bisa dibuat sekarang, tetapi baru menjawab setelah login di Pengaturan → Akun Gemini (CLI).'}
+              : 'Gemini CLI belum login. Agent bisa dibuat sekarang, tetapi baru menjawab setelah login di panel Akun Gemini (CLI) di atas.'}
           >
             <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
           </Field>
         )}
         {brain === 'muse-session' && (
           <>
-            <Field label="Akun Muse" hint="Satu akun Muse melayani satu agent pada satu waktu (antrean per akun).">
-              <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
+            <Field
+              label="Akun Muse"
+              hint={museAccounts.length === 0
+                ? 'Belum ada akun Muse milikmu. Hubungkan dulu di panel Akun Muse di atas, lalu kembali ke form ini.'
+                : 'Satu akun Muse melayani satu agent pada satu waktu (antrean per akun). Agent baru menjawab setelah akun berstatus Terhubung.'}
+            >
+              <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls} disabled={museAccounts.length === 0}>
                 {museAccounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.label}</option>
+                  <option key={a.id} value={a.id}>{a.label}{a.status === 'connected' ? '' : ` (${a.status})`}</option>
                 ))}
               </select>
             </Field>
@@ -154,8 +159,37 @@ export function AgentsView() {
   const s = useStore();
   const [adding, setAdding] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
+  const [openingRoom, setOpeningRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
   const agents = s.agents.filter((a) => a.kind !== 'human');
+
+  /**
+   * Ruang pribadi: room 1:1 dengan satu agent (member non-human hanya
+   * agent itu) agar bisa diajak bicara sendiri tanpa mempengaruhi agent
+   * lain. Room yang sudah ada dibuka kembali, tidak dibuat dobel.
+   */
+  const openPrivateRoom = async (agent: (typeof agents)[number]) => {
+    const roomName = `Ruang ${agent.handle}`;
+    const existing = s.rooms.find((r) => {
+      if (r.name !== roomName) return false;
+      const nonHuman = r.memberIds.filter((id) => s.agentById(id)?.kind !== 'human');
+      return nonHuman.length === 1 && nonHuman[0] === agent.id;
+    });
+    if (existing) {
+      s.setActiveRoomId(existing.id);
+      return;
+    }
+    setOpeningRoom(agent.id);
+    try {
+      const room = await s.client.createRoom(roomName, `Ruang pribadi dengan ${agent.displayName}`, [agent.id]);
+      s.toast(`Ruang pribadi dengan ${agent.displayName} dibuat.`, 'success');
+      s.retryLoad();
+      setTimeout(() => s.setActiveRoomId(room.id), 400);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal membuat ruang pribadi.', 'error', e.errorId);
+    } finally { setOpeningRoom(null); }
+  };
 
   const test = async (id: string) => {
     setTesting(id);
@@ -225,6 +259,9 @@ export function AgentsView() {
                 </dl>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
+                  <Button size="sm" variant="primary" disabled={openingRoom === a.id} onClick={() => void openPrivateRoom(a)}>
+                    <MessageCircle size={13} aria-hidden /> {openingRoom === a.id ? 'Membuka…' : 'Ruang pribadi'}
+                  </Button>
                   <Button size="sm" variant="secondary" disabled={testing === a.id} onClick={() => void test(a.id)}>
                     <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji Koneksi'}
                   </Button>

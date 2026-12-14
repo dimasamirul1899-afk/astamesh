@@ -178,9 +178,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!req.auth?.sessionId) return fail(reply, 403, 'endpoint ini butuh sesi pengguna');
   };
   /**
-   * Engine owner only: Muse accounts belong to the engine owner (like the
-   * vault), not to a workspace. The legacy passphrase login is a session
-   * for the bootstrap owner, so it passes this guard too.
+   * Engine owner only: used for engine-level resources (the shared Gemini
+   * CLI login session, global secrets). Muse accounts are per-user and
+   * use sessionOnly + user scoping instead. The legacy passphrase login
+   * is a session for the bootstrap owner, so it passes this guard too.
    */
   const engineOwnerOnly = async (req: FastifyRequest, reply: FastifyReply) => {
     await sessionOnly(req, reply);
@@ -488,12 +489,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return fail(reply, 400, 'agent manusia dibuat otomatis dari akun pengguna');
     }
     if (parsed.data.brainType === 'muse-session') {
-      // Muse accounts are the engine owner's; other workspace owners must
-      // not spend that quota.
-      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Sesi Muse hanya untuk owner engine');
+      // Every user may use brain Sesi Muse with their OWN Muse account;
+      // the account must belong to the creating user.
       const accountId = String(parsed.data.brainConfig.accountId ?? '');
-      if (!accountId || !muse.getAccount(accountId)) {
-        return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
+      if (!accountId || !muse.getAccount(accountId, req.auth!.userId)) {
+        return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
       }
     }
     if (parsed.data.brainType === 'gemini-cli') {
@@ -523,10 +523,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
     const nextBrain = parsed.data.brainType ?? current.brainType;
     if (nextBrain === 'muse-session') {
-      if (!req.auth!.isEngineOwner) return fail(reply, 403, 'brain Sesi Muse hanya untuk owner engine');
-      const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
-      if (!accountId || !muse.getAccount(accountId)) {
-        return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun yang terdaftar');
+      // Enforce account ownership when the patch sets the brain or the
+      // account; a rename-only patch on an existing muse-session agent
+      // must not break.
+      const touchesBrain =
+        parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
+      if (touchesBrain) {
+        const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
+        if (!accountId || !muse.getAccount(accountId, req.auth!.userId)) {
+          return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
+        }
       }
     }
     if (nextBrain === 'gemini-cli' && !req.auth!.isEngineOwner) {
@@ -605,9 +611,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return reply.code(201).send({ ok: true });
   });
 
-  // ---- Muse session accounts (engine owner only) ----
-  // Responses never carry cookies or secrets; sessions stay in the
-  // Chromium profile + encrypted vault backup.
+  // ---- Muse session accounts (per-user: each user manages their own) ----
+  // User sessions only: agent API tokens must never manage Muse accounts.
+  // Foreign account ids resolve to 404 (no leak). Responses never carry
+  // cookies or secrets; sessions stay in the Chromium profile + vault.
   const museFail = (reply: FastifyReply, err: unknown) => {
     if (err instanceof MuseBrainError && err.code === 'account_missing') {
       return fail(reply, 404, 'akun Muse tidak ditemukan');
@@ -615,47 +622,48 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return fail(reply, 400, err instanceof Error ? err.message : String(err));
   };
 
-  app.get('/api/muse-accounts', { preHandler: engineOwnerOnly }, async () => ({
-    accounts: muse.listAccounts(),
+  app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
+    accounts: muse.listAccounts(req.auth!.userId),
   }));
 
-  app.post('/api/muse-accounts', { preHandler: engineOwnerOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = createMuseAccountSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
-    const account = muse.createAccount(parsed.data.label);
-    await muse.startConnect(account.id).catch(() => undefined);
-    return reply.code(201).send({ account: muse.getAccount(account.id) });
+    const userId = req.auth!.userId;
+    const account = muse.createAccount(parsed.data.label, userId);
+    await muse.startConnect(account.id, userId).catch(() => undefined);
+    return reply.code(201).send({ account: muse.getAccount(account.id, userId) });
   });
 
-  app.post('/api/muse-accounts/:id/connect', { preHandler: engineOwnerOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts/:id/connect', { preHandler: sessionOnly }, async (req, reply) => {
     try {
-      const account = await muse.startConnect((req.params as { id: string }).id);
+      const account = await muse.startConnect((req.params as { id: string }).id, req.auth!.userId);
       return { account };
     } catch (err) {
       return museFail(reply, err);
     }
   });
 
-  app.post('/api/muse-accounts/:id/cookies', { preHandler: engineOwnerOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts/:id/cookies', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = importMuseCookiesSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
     try {
-      const account = await muse.importCookies((req.params as { id: string }).id, parsed.data.cookies);
+      const account = await muse.importCookies((req.params as { id: string }).id, parsed.data.cookies, req.auth!.userId);
       return { account };
     } catch (err) {
       return museFail(reply, err);
     }
   });
 
-  app.post('/api/muse-accounts/:id/test', { preHandler: engineOwnerOnly }, async (req, reply) => {
+  app.post('/api/muse-accounts/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (!muse.getAccount(id)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-    const account = await muse.verify(id);
+    if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    const account = await muse.verify(id, req.auth!.userId);
     return { account };
   });
 
-  app.delete('/api/muse-accounts/:id', { preHandler: engineOwnerOnly }, async (req, reply) => {
-    const deleted = await muse.deleteAccount((req.params as { id: string }).id);
+  app.delete('/api/muse-accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const deleted = await muse.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
     if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
     return { ok: true };
   });

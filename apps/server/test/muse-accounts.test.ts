@@ -1,0 +1,228 @@
+// Per-user Muse accounts: every user manages their own Muse account;
+// foreign accounts are invisible and unusable; agent API tokens cannot
+// manage Muse accounts; Gemini CLI stays engine-owner-only.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp, type BuiltApp } from '../src/app.js';
+import { bootstrapOwnerId, openDb } from '../src/db.js';
+
+let built: BuiltApp;
+let base: string;
+let tmp: string;
+
+interface AuthPayload {
+  token?: string;
+  user: { id: string; email: string; displayName: string };
+  activeWorkspaceId: string;
+  agentId: string;
+}
+
+async function api<T = Record<string, unknown>>(
+  method: string,
+  path: string,
+  token?: string,
+  body?: unknown,
+): Promise<{ status: number; json: T }> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as T;
+  return { status: res.status, json };
+}
+
+let ani: AuthPayload;
+let budi: AuthPayload;
+let aniAccountId: string;
+let budiAccountId: string;
+let budiAgentId: string;
+let aniAgentToken: string;
+
+beforeAll(async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'astamesh-muse-accounts-'));
+  built = buildApp({
+    dbPath: ':memory:',
+    passphrase: 'uji-pass',
+    muse: { profileRoot: join(tmp, 'profiles'), headless: true },
+  });
+  await built.app.listen({ port: 0, host: '127.0.0.1' });
+  const addr = built.app.server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+
+  const regA = await api<AuthPayload>('POST', '/api/auth/register', undefined, {
+    name: 'Ani', email: 'ani@example.com', password: 'rahasia-ani-123',
+  });
+  expect(regA.status).toBe(201);
+  ani = regA.json;
+
+  const regB = await api<AuthPayload>('POST', '/api/auth/register', undefined, {
+    name: 'Budi', email: 'budi@example.com', password: 'rahasia-budi-123',
+  });
+  expect(regB.status).toBe(201);
+  budi = regB.json;
+});
+
+afterAll(async () => {
+  await built.close();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('akun Muse per-user', () => {
+  it('user biasa bisa membuat akun Muse dan hanya melihat miliknya', async () => {
+    const created = await api<{ account: { id: string; label: string } }>(
+      'POST', '/api/muse-accounts', ani.token, { label: 'Muse Ani' },
+    );
+    expect(created.status).toBe(201);
+    aniAccountId = created.json.account.id;
+    expect(aniAccountId).toBeTruthy();
+
+    const aniList = await api<{ accounts: { id: string }[] }>('GET', '/api/muse-accounts', ani.token);
+    expect(aniList.status).toBe(200);
+    expect(aniList.json.accounts.map((a) => a.id)).toContain(aniAccountId);
+
+    const budiList = await api<{ accounts: { id: string }[] }>('GET', '/api/muse-accounts', budi.token);
+    expect(budiList.status).toBe(200);
+    expect(budiList.json.accounts.map((a) => a.id)).not.toContain(aniAccountId);
+  });
+
+  it('user B tidak bisa connect/cookies/test/delete akun user A (404)', async () => {
+    const connect = await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, budi.token, {});
+    expect(connect.status).toBe(404);
+
+    const cookies = await api('POST', `/api/muse-accounts/${aniAccountId}/cookies`, budi.token, {
+      cookies: JSON.stringify([{ name: 'hatch_sess', value: 'x', domain: '.muse.ai' }]),
+    });
+    expect(cookies.status).toBe(404);
+
+    const test = await api('POST', `/api/muse-accounts/${aniAccountId}/test`, budi.token, {});
+    expect(test.status).toBe(404);
+
+    const del = await api('DELETE', `/api/muse-accounts/${aniAccountId}`, budi.token);
+    expect(del.status).toBe(404);
+
+    // Akun Ani tetap ada.
+    const aniList = await api<{ accounts: { id: string }[] }>('GET', '/api/muse-accounts', ani.token);
+    expect(aniList.json.accounts.map((a) => a.id)).toContain(aniAccountId);
+  });
+
+  it('user biasa bisa membuat agent muse-session dengan akunnya sendiri', async () => {
+    const agent = await api<{ agent: { id: string; brainType: string } }>('POST', '/api/agents', ani.token, {
+      handle: 'muse-ani',
+      displayName: 'Muse Ani',
+      kind: 'muse-session',
+      brainType: 'muse-session',
+      brainConfig: { accountId: aniAccountId },
+    });
+    expect(agent.status).toBe(201);
+    expect(agent.json.agent.brainType).toBe('muse-session');
+
+    // Token agent untuk tes berikutnya.
+    const tok = await api<{ token: string }>('POST', `/api/agents/${agent.json.agent.id}/token`, ani.token, {});
+    expect(tok.status).toBe(201);
+    aniAgentToken = tok.json.token;
+  });
+
+  it('user B tidak bisa memakai akun Muse user A untuk agent-nya', async () => {
+    const foreign = await api('POST', '/api/agents', budi.token, {
+      handle: 'muse-budi',
+      displayName: 'Muse Budi',
+      kind: 'muse-session',
+      brainType: 'muse-session',
+      brainConfig: { accountId: aniAccountId },
+    });
+    expect(foreign.status).toBe(400);
+
+    const missing = await api('POST', '/api/agents', budi.token, {
+      handle: 'muse-budi',
+      displayName: 'Muse Budi',
+      kind: 'muse-session',
+      brainType: 'muse-session',
+      brainConfig: {},
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  it('edit agent: ganti akun ke milik orang lain ditolak, rename saja lolos', async () => {
+    budiAccountId = built.muse.createAccount('Muse Budi', budi.user.id).id;
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', budi.token, {
+      handle: 'muse-budi',
+      displayName: 'Muse Budi',
+      kind: 'muse-session',
+      brainType: 'muse-session',
+      brainConfig: { accountId: budiAccountId },
+    });
+    expect(agent.status).toBe(201);
+    budiAgentId = agent.json.agent.id;
+
+    const steal = await api('PATCH', `/api/agents/${budiAgentId}`, budi.token, {
+      brainConfig: { accountId: aniAccountId },
+    });
+    expect(steal.status).toBe(400);
+
+    const rename = await api<{ agent: { displayName: string } }>('PATCH', `/api/agents/${budiAgentId}`, budi.token, {
+      displayName: 'Muse Budi Baru',
+    });
+    expect(rename.status).toBe(200);
+    expect(rename.json.agent.displayName).toBe('Muse Budi Baru');
+  });
+
+  it('token agent API ditolak mengelola akun Muse (403)', async () => {
+    const list = await api('GET', '/api/muse-accounts', aniAgentToken);
+    expect(list.status).toBe(403);
+
+    const create = await api('POST', '/api/muse-accounts', aniAgentToken, { label: 'Jahat' });
+    expect(create.status).toBe(403);
+
+    const del = await api('DELETE', `/api/muse-accounts/${aniAccountId}`, aniAgentToken);
+    expect(del.status).toBe(403);
+  });
+
+  it('Gemini CLI tetap hanya owner engine', async () => {
+    const status = await api('GET', '/api/gemini-cli/status', budi.token);
+    expect(status.status).toBe(403);
+
+    const agent = await api('POST', '/api/agents', budi.token, {
+      handle: 'gemini-budi',
+      displayName: 'Gemini Budi',
+      kind: 'cli',
+      brainType: 'gemini-cli',
+      brainConfig: {},
+    });
+    expect(agent.status).toBe(403);
+  });
+
+  it('tanpa token tetap 401', async () => {
+    const list = await api('GET', '/api/muse-accounts');
+    expect(list.status).toBe(401);
+  });
+});
+
+describe('migrasi muse_accounts lama', () => {
+  it('baris lama tanpa user_id diadopsi bootstrap owner', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'astamesh-muse-mig-'));
+    const path = join(dir, 'legacy.db');
+    try {
+      const db1 = openDb(path, { ownerPassphrase: 'uji-pass' });
+      const ownerId = bootstrapOwnerId(db1);
+      expect(ownerId).toBeTruthy();
+      // Simulasikan baris era engine-owner: user_id kosong.
+      db1.prepare(
+        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at) VALUES (?, NULL, 'Lama', 'disconnected', ?, ?)",
+      ).run('legacy-acc-1', join(dir, 'p1'), new Date().toISOString());
+      db1.close();
+
+      const db2 = openDb(path, { ownerPassphrase: 'uji-pass' });
+      const row = db2.prepare('SELECT user_id FROM muse_accounts WHERE id = ?').get('legacy-acc-1') as { user_id: string };
+      expect(row.user_id).toBe(ownerId);
+      db2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
