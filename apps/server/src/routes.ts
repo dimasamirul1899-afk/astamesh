@@ -131,6 +131,7 @@ import {
 } from './users.js';
 import { createBrain } from './brains/index.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
+import { RemoteLoginBusyError, type RemoteLoginManager } from './muse-remote-login.js';
 import { rowToDevice, type DeviceHub } from './devices.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
@@ -146,6 +147,7 @@ export interface RouteDeps {
   turnstile: Turnstile;
   googleAuth: GoogleAuthService;
   muse: MuseSessionManager;
+  remoteLogin: RemoteLoginManager;
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
@@ -167,7 +169,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -242,7 +244,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.8.1' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.9.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -539,7 +541,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.8.1',
+    version: '0.9.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -777,6 +779,22 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       }
       return { account: await muse.startConnect(id, user.userId) };
     } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/remote-login/start', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = muse.getAccount(id, req.auth!.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Login jarak jauh hanya untuk akun mode otak agent. Slot manual memakai browser lokal pemilik engine.');
+      }
+      remoteLogin.start(id, req.auth!.userId);
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof RemoteLoginBusyError) return fail(reply, 429, err.message);
       return museFail(reply, err);
     }
   });

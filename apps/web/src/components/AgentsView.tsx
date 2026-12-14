@@ -1,29 +1,54 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, ListChecks, MessageCircle, PlugZap, Plus } from 'lucide-react';
+import { Check, ChevronLeft, Copy, KeyRound, MessageCircle, PlugZap, Plus, Sparkles, Terminal, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
-import { fmtNumber } from '../lib/format';
 import type { GeminiCliAccount, MuseAccount } from '../lib/types';
 import { GeminiCliSection, MuseAccountsSection, MuseLoginFlow } from './BrainAccounts';
 
-function AddAgentForm({ onDone }: { onDone: () => void }) {
+type BrainChoice = 'muse-session' | 'gemini-cli' | 'api' | 'cli';
+type ApiKind = 'openai-compat' | 'anthropic' | 'gemini';
+
+const BRAIN_OPTIONS: Array<{ value: BrainChoice; label: string; hint: string }> = [
+  { value: 'muse-session', label: 'Sesi Muse', hint: 'Memakai akun muse.ai milikmu' },
+  { value: 'gemini-cli', label: 'Gemini CLI', hint: 'Memakai login Google milikmu' },
+  { value: 'api', label: 'API model', hint: 'OpenAI-compat, Anthropic, atau Gemini' },
+  { value: 'cli', label: 'CLI lokal', hint: 'Perintah di mesin engine, mis. codex exec' },
+];
+
+function suggestHandle(name: string): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug ? `@${slug}` : '';
+}
+
+/**
+ * Wizard Tambah Agent — satu jalur terpandu:
+ * 1) jenis otak → 2) koneksi (login muncul di sini bila belum terhubung)
+ * → 3) nama & simpan. User tidak perlu menyentuh panel akun sama sekali.
+ */
+function AddAgentWizard({ onDone }: { onDone: () => void }) {
   const s = useStore();
+  const [step, setStep] = useState(0);
+  const [brain, setBrain] = useState<BrainChoice>('muse-session');
+  const [apiKind, setApiKind] = useState<ApiKind>('openai-compat');
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
-  const [brain, setBrain] = useState<'openai-compat' | 'anthropic' | 'gemini' | 'cli' | 'muse-session' | 'gemini-cli'>('openai-compat');
+  const [handleTouched, setHandleTouched] = useState(false);
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1');
   const [model, setModel] = useState('');
   const [command, setCommand] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [skills, setSkills] = useState('');
   const [busy, setBusy] = useState(false);
-  const [testResult, setTestResult] = useState<string | null>(null);
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [museAccountId, setMuseAccountId] = useState('');
   const [showMuseLogin, setShowMuseLogin] = useState(false);
   const [threadMode, setThreadMode] = useState<'side' | 'main'>('side');
   const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
   const [geminiAccountId, setGeminiAccountId] = useState('');
+  const [geminiLabel, setGeminiLabel] = useState('');
+  const [geminiBusy, setGeminiBusy] = useState(false);
+  const [geminiNote, setGeminiNote] = useState('');
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -33,6 +58,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         setMuseAccounts(list);
         const connected = list.filter((a) => !a.manualOnly && a.status === 'connected');
         setMuseAccountId(connected[0]?.id ?? '');
+        setShowMuseLogin(connected.length === 0);
       })
       .catch(() => { if (alive) setMuseAccounts([]); });
     s.client.listGeminiAccounts()
@@ -46,6 +72,45 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     return () => { alive = false; };
   }, [s.client]);
 
+  const brainType = brain === 'api' ? apiKind : brain;
+  const museConnected = museAccounts.find((a) => a.id === museAccountId)?.status === 'connected';
+  const geminiSelected = geminiAccounts.find((a) => a.id === geminiAccountId);
+  const connectionReady =
+    brain === 'muse-session' ? museConnected :
+    brain === 'gemini-cli' ? Boolean(geminiSelected?.status.loggedIn) :
+    brain === 'cli' ? command.trim().length > 0 :
+    model.trim().length > 0;
+  const connectionReason =
+    brain === 'muse-session' ? 'Hubungkan akun Muse dulu untuk melanjutkan.' :
+    brain === 'gemini-cli' ? (geminiAccounts.length === 0 ? 'Buat akun Gemini CLI dulu untuk melanjutkan.' : 'Selesaikan login Google lalu klik Tes.') :
+    brain === 'cli' ? 'Isi perintah CLI untuk melanjutkan.' :
+    'Isi nama model untuk melanjutkan.';
+
+  const createGeminiAccount = async () => {
+    setGeminiBusy(true);
+    try {
+      const acc = await s.client.createGeminiAccount(geminiLabel.trim() || 'Akun Gemini');
+      setGeminiAccounts((list) => [...list, acc]);
+      setGeminiAccountId(acc.id);
+      setGeminiLabel('');
+      setGeminiNote('Akun dibuat. Jalankan perintah login di terminal mesin engine, lalu klik Tes.');
+    } catch (err) {
+      s.toast((err as Error).message ?? 'Gagal membuat akun Gemini CLI.', 'error');
+    } finally { setGeminiBusy(false); }
+  };
+
+  const testGeminiAccount = async () => {
+    if (!geminiSelected) return;
+    setGeminiBusy(true);
+    try {
+      const { result, status } = await s.client.testGeminiAccount(geminiSelected.id);
+      setGeminiAccounts((list) => list.map((a) => (a.id === geminiSelected.id ? { ...a, status } : a)));
+      setGeminiNote(result.detail);
+    } catch (err) {
+      setGeminiNote((err as Error).message ?? 'Tes gagal dijalankan.');
+    } finally { setGeminiBusy(false); }
+  };
+
   const submit = async () => {
     setBusy(true);
     try {
@@ -53,7 +118,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         displayName: name.trim(),
         handle: handle.trim(),
         kind: brain === 'cli' || brain === 'gemini-cli' ? 'cli' : brain === 'muse-session' ? 'muse-session' : 'api',
-        brainType: brain,
+        brainType,
         endpoint, model: model.trim() || undefined, command: command.trim() || undefined,
         museAccountId: brain === 'muse-session' ? museAccountId : undefined,
         geminiAccountId: brain === 'gemini-cli' ? geminiAccountId : undefined,
@@ -61,9 +126,8 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
         skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
         apiKey: apiKey || undefined,
       });
-      const test = await s.client.testAgent(agent.id);
-      setTestResult(test.detail);
-      s.toast(`Agent ${agent.displayName} tersimpan.`, 'success');
+      const test = await s.client.testAgent(agent.id).catch(() => null);
+      s.toast(`Agent ${agent.displayName} tersimpan.${test ? ` ${test.detail}` : ''}`, 'success');
       s.retryLoad();
       onDone();
     } catch (err) {
@@ -72,128 +136,218 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
     } finally { setBusy(false); }
   };
 
+  const steps = ['Jenis otak', 'Koneksi', 'Nama & simpan'];
+
   return (
-    <form
-      className="space-y-4 glass-card rounded-lg p-5"
-      onSubmit={(e) => { e.preventDefault(); void submit(); }}
-      aria-label="Form tambah agent"
-    >
-      <h2 className="font-title text-title-md text-on-surface">Tambah agent</h2>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Nama tampil">
-          <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Sinta" />
-        </Field>
-        <Field label="Handle" hint="Dipakai untuk @mention di room.">
-          <input value={handle} onChange={(e) => setHandle(e.target.value)} required className={inputCls} placeholder="@sinta" />
-        </Field>
-        <Field label="Jenis otak">
-          <select value={brain} onChange={(e) => setBrain(e.target.value as typeof brain)} className={inputCls}>
-            <option value="openai-compat">API OpenAI-compat (OpenAI, OpenRouter, Ollama)</option>
-            <option value="anthropic">API Anthropic</option>
-            <option value="gemini">API Gemini</option>
-            <option value="cli">CLI lokal</option>
-            <option value="muse-session">Sesi Muse (akun muse.ai milikmu)</option>
-            <option value="gemini-cli">Gemini CLI (login Google milikmu)</option>
-          </select>
-        </Field>
-        {brain === 'gemini-cli' && (
-          <>
-            <Field
-              label="Akun Gemini CLI"
-              hint={geminiAccounts.length === 0
-                ? 'Belum ada akun Gemini CLI milikmu. Tambah akun dulu di panel Akun Gemini (CLI) di atas, lalu kembali ke form ini.'
-                : 'Satu akun melayani satu run pada satu waktu. Agent baru menjawab setelah akun berstatus Login terhubung.'}
-            >
-              <select value={geminiAccountId} onChange={(e) => setGeminiAccountId(e.target.value)} className={inputCls} disabled={geminiAccounts.length === 0}>
-                {geminiAccounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.label}{a.status.loggedIn ? '' : ' (belum login)'}</option>
-                ))}
-              </select>
-            </Field>
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-3" role="dialog" aria-modal="true" aria-label="Tambah agent">
+      <div className="glass-card flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-title text-title-md text-on-surface">Tambah agent</h2>
+            <ol className="mt-2 flex flex-wrap gap-1.5" aria-label="Langkah">
+              {steps.map((label, i) => (
+                <li key={label} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-label text-label-sm ${i === step ? 'bg-primary-container text-on-primary-container' : i < step ? 'bg-success-container text-on-success-container' : 'bg-surface-container text-on-surface-variant'}`}>
+                  {i < step && <Check size={12} aria-hidden />} {i + 1}. {label}
+                </li>
+              ))}
+            </ol>
+          </div>
+          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container">
+            <X size={16} aria-hidden />
+          </button>
+        </div>
+
+        {step === 0 && (
+          <div className="space-y-2" role="radiogroup" aria-label="Jenis otak">
+            {BRAIN_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={brain === opt.value}
+                onClick={() => setBrain(opt.value)}
+                className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors ${brain === opt.value ? 'border-primary bg-primary-container/40' : 'border-outline-variant hover:bg-surface-container'}`}
+              >
+                {opt.value === 'muse-session' ? <Sparkles size={16} aria-hidden /> : opt.value === 'gemini-cli' || opt.value === 'cli' ? <Terminal size={16} aria-hidden /> : <KeyRound size={16} aria-hidden />}
+                <span>
+                  <span className="block font-label text-label-lg text-on-surface">{opt.label}</span>
+                  <span className="block font-body text-body-sm text-on-surface-variant">{opt.hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {step === 1 && brain === 'muse-session' && (
+          <div className="space-y-3">
+            {museAccounts.filter((a) => !a.manualOnly && a.status === 'connected').length > 0 && !showMuseLogin ? (
+              <>
+                <Field label="Akun Muse">
+                  <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
+                    {museAccounts.filter((a) => !a.manualOnly && a.status === 'connected').map((a) => (
+                      <option key={a.id} value={a.id}>{a.label} — Terhubung</option>
+                    ))}
+                  </select>
+                </Field>
+                <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowMuseLogin(true)}>
+                  Login akun lain
+                </button>
+              </>
+            ) : (
+              <MuseLoginFlow
+                brainAccounts={museAccounts.filter((a) => !a.manualOnly)}
+                onAccountsChanged={setMuseAccounts}
+                onConnected={(account) => {
+                  setMuseAccounts((list) => [...list.filter((a) => a.id !== account.id), account]);
+                  setMuseAccountId(account.id);
+                  setShowMuseLogin(false);
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {step === 1 && brain === 'gemini-cli' && (
+          <div className="space-y-3">
+            {geminiAccounts.length === 0 ? (
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-48 flex-1">
+                  <Field label="Nama akun Gemini CLI">
+                    <input value={geminiLabel} onChange={(e) => setGeminiLabel(e.target.value)} className={inputCls} placeholder="Akun Gemini" />
+                  </Field>
+                </div>
+                <Button variant="primary" disabled={geminiBusy} onClick={() => void createGeminiAccount()}>Buat akun</Button>
+              </div>
+            ) : (
+              <Field label="Akun Gemini CLI">
+                <select value={geminiAccountId} onChange={(e) => setGeminiAccountId(e.target.value)} className={inputCls}>
+                  {geminiAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.label}{a.status.loggedIn ? ' — Terhubung' : ' — belum login'}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {geminiSelected && !geminiSelected.status.installed && (
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Gemini CLI belum terpasang di mesin engine. Pasang dengan <code className="font-mono text-mono-sm">npm i -g @google/gemini-cli</code>.
+              </p>
+            )}
+            {geminiSelected?.status.installed && !geminiSelected.status.loggedIn && (
+              <div className="space-y-2">
+                <p className="font-body text-body-sm text-on-surface-variant">Jalankan perintah ini di terminal mesin engine, selesaikan login Google, lalu klik Tes.</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="glass-soft rounded-md px-2 py-1 font-mono text-mono-sm text-on-surface">{geminiSelected.status.loginCommand}</code>
+                  <Button size="sm" variant="ghost" onClick={() => {
+                    void navigator.clipboard.writeText(geminiSelected.status.loginCommand).then(() => {
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    }).catch(() => s.toast('Gagal menyalin perintah.', 'error'));
+                  }}>
+                    <Copy size={13} aria-hidden /> {copied ? 'Tersalin' : 'Salin'}
+                  </Button>
+                  <Button size="sm" variant="primary" disabled={geminiBusy} onClick={() => void testGeminiAccount()}>
+                    {geminiBusy ? 'Menguji…' : 'Sudah login — Tes'}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {geminiNote && <p role="status" className="font-body text-body-sm text-on-surface-variant">{geminiNote}</p>}
             <Field label="Model (opsional)" hint="Kosongkan untuk model bawaan Gemini CLI.">
               <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
             </Field>
-          </>
+          </div>
         )}
-        {brain === 'muse-session' && (() => {
-          const brainAccounts = museAccounts.filter((a) => !a.manualOnly);
-          const connected = brainAccounts.filter((a) => a.status === 'connected');
-          const selected = brainAccounts.find((a) => a.id === museAccountId);
-          return (
-            <>
-              <div className="sm:col-span-2">
-                <Field label="Akun Muse" hint="Agent menjawab memakai sesi login muse.ai milikmu. Satu akun melayani satu run pada satu waktu.">
-                  {connected.length > 0 && !showMuseLogin ? (
-                    <div className="space-y-2">
-                      <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
-                        {connected.map((a) => (
-                          <option key={a.id} value={a.id}>{a.label} — Terhubung</option>
-                        ))}
-                      </select>
-                      <Button size="sm" variant="ghost" onClick={() => setShowMuseLogin(true)}>Login akun lain</Button>
-                    </div>
-                  ) : (
-                    <MuseLoginFlow
-                      brainAccounts={brainAccounts}
-                      onAccountsChanged={setMuseAccounts}
-                      onConnected={(account) => {
-                        setMuseAccounts((list) => {
-                          const rest = list.filter((a) => a.id !== account.id);
-                          return [...rest, account];
-                        });
-                        setMuseAccountId(account.id);
-                        setShowMuseLogin(false);
-                      }}
-                    />
-                  )}
-                </Field>
-                {selected && selected.status !== 'connected' && (
-                  <p role="status" className="mt-1 font-body text-body-sm text-on-surface-variant">
-                    Akun terpilih belum terhubung — selesaikan login di atas agar agent bisa disimpan.
-                  </p>
-                )}
-              </div>
-              <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
-                <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
-                  <option value="side">Thread sampingan (disarankan)</option>
-                  <option value="main">Thread utama</option>
-                </select>
+
+        {step === 1 && brain === 'api' && (
+          <div className="space-y-3">
+            <Field label="Penyedia API">
+              <select value={apiKind} onChange={(e) => setApiKind(e.target.value as ApiKind)} className={inputCls}>
+                <option value="openai-compat">OpenAI-compat (OpenAI, OpenRouter, Ollama)</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </Field>
+            <Field label="Model">
+              <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
+            </Field>
+            {apiKind === 'openai-compat' && (
+              <Field label="Endpoint">
+                <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
               </Field>
-            </>
-          );
-        })()}
-        {brain !== 'cli' && brain !== 'muse-session' && brain !== 'gemini-cli' && (
-          <Field label="Model">
-            <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
-          </Field>
+            )}
+            <Field label="API key" hint="Disimpan terenkripsi di vault engine dan tidak pernah ditampilkan lagi.">
+              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} placeholder="sk-…" autoComplete="off" />
+            </Field>
+          </div>
         )}
-        {brain === 'openai-compat' && (
-          <Field label="Endpoint">
-            <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
-          </Field>
-        )}
-        {brain === 'cli' && (
-          <Field label="Perintah CLI" hint="Contoh: codex exec — dijalankan engine sebagai subprocess.">
+
+        {step === 1 && brain === 'cli' && (
+          <Field label="Perintah CLI" hint="Dijalankan engine sebagai subprocess, mis. codex exec.">
             <input value={command} onChange={(e) => setCommand(e.target.value)} className={inputCls} placeholder="codex exec" />
           </Field>
         )}
-        <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card.">
-          <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
-        </Field>
+
+        {step === 2 && (
+          <div className="space-y-3">
+            <Field label="Nama agent">
+              <input
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (!handleTouched) setHandle(suggestHandle(e.target.value));
+                }}
+                className={inputCls}
+                placeholder="Contoh: Sinta"
+              />
+            </Field>
+            <Field label="Handle" hint="Dipakai untuk @mention di room.">
+              <input value={handle} onChange={(e) => { setHandle(e.target.value); setHandleTouched(true); }} className={inputCls} placeholder="@sinta" />
+            </Field>
+            <details className="glass-soft rounded-lg p-3">
+              <summary className="cursor-pointer font-label text-label-lg text-on-surface">Pilihan lanjutan (opsional)</summary>
+              <div className="mt-3 space-y-3">
+                <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card.">
+                  <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
+                </Field>
+                {brain === 'muse-session' && (
+                  <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
+                    <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
+                      <option value="side">Thread sampingan (disarankan)</option>
+                      <option value="main">Thread utama</option>
+                    </select>
+                  </Field>
+                )}
+              </div>
+            </details>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
+          {step > 0 && (
+            <Button variant="ghost" disabled={busy} onClick={() => setStep(step - 1)}>
+              <ChevronLeft size={15} aria-hidden /> Kembali
+            </Button>
+          )}
+          {step === 0 && (
+            <Button variant="primary" className="ml-auto" onClick={() => setStep(1)}>Lanjut</Button>
+          )}
+          {step === 1 && (
+            <>
+              {!connectionReady && <span className="font-body text-body-sm text-on-surface-variant" role="status">{connectionReason}</span>}
+              <Button variant="primary" className="ml-auto" disabled={!connectionReady} onClick={() => setStep(2)}>Lanjut</Button>
+            </>
+          )}
+          {step === 2 && (
+            <>
+              {(!name.trim() || !handle.trim()) && <span className="font-body text-body-sm text-on-surface-variant" role="status">Isi nama dan handle untuk menyimpan.</span>}
+              <Button variant="primary" className="ml-auto" disabled={busy || !name.trim() || !handle.trim()} onClick={() => void submit()}>
+                <Plus size={15} aria-hidden /> {busy ? 'Menyimpan…' : 'Simpan agent'}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-      {(brain === 'openai-compat' || brain === 'anthropic' || brain === 'gemini') && (
-        <Field label="API key" hint="Disimpan terenkripsi di vault engine. Setelah tersimpan, kunci tidak pernah ditampilkan lagi.">
-          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={inputCls} placeholder="sk-…" autoComplete="off" />
-        </Field>
-      )}
-      {testResult && <p className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" variant="primary" disabled={busy || !name.trim() || !handle.trim() || (brain === 'muse-session' && museAccounts.find((a) => a.id === museAccountId)?.status !== 'connected') || (brain === 'gemini-cli' && !geminiAccountId)}>
-          <Plus size={15} aria-hidden /> Simpan agent
-        </Button>
-        <Button variant="ghost" onClick={onDone}>Batalkan</Button>
-      </div>
-    </form>
+    </div>
   );
 }
 
@@ -205,22 +359,11 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
     if (!openCreate) return;
     setAdding(true);
     onCreateHandled?.();
-    const t = setTimeout(() => document.getElementById('tambah-agent')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
-    return () => clearTimeout(t);
   }, [openCreate, onCreateHandled]);
   const [testing, setTesting] = useState<string | null>(null);
   const [openingRoom, setOpeningRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
-  const [hasConnectedMuse, setHasConnectedMuse] = useState<boolean | null>(null);
   const agents = s.agents.filter((a) => a.kind !== 'human');
-
-  useEffect(() => {
-    let alive = true;
-    s.client.listMuseAccounts()
-      .then((list) => { if (alive) setHasConnectedMuse(list.some((a) => !a.manualOnly && a.status === 'connected')); })
-      .catch(() => { if (alive) setHasConnectedMuse(null); });
-    return () => { alive = false; };
-  }, [s.client, agents.length]);
 
   /**
    * Ruang pribadi: room 1:1 dengan satu agent (member non-human hanya
@@ -266,59 +409,13 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
       <div className="page-fluid py-5">
         <div className="flex flex-wrap items-center gap-3">
           <p className="font-body text-body-sm text-on-surface-variant tnum">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
-          <Button variant="primary" className="ml-auto" onClick={() => setAdding(!adding)}>
+          <Button variant="primary" className="ml-auto" onClick={() => setAdding(true)}>
             <Plus size={15} aria-hidden /> Tambah agent
           </Button>
         </div>
 
-        <div className="mt-4 grid gap-4 xl:grid-cols-2">
-          <div id="akun-muse"><MuseAccountsSection /></div>
-          <GeminiCliSection />
-        </div>
-
-        {hasConnectedMuse === false && (
-          <section aria-label="Panduan memulai dengan Muse" className="glass-card mt-4 rounded-lg p-5">
-            <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface">
-              <ListChecks size={16} aria-hidden /> Mulai menggunakan agent
-            </h2>
-            <ol className="mt-3 space-y-3">
-              <li className="flex flex-wrap items-start gap-3">
-                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">1</span>
-                <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Login Muse</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Klik "Login Muse" di panel Akun Muse — browser terbuka ke muse.ai, login dengan akun Meta milikmu, lalu hubungkan sesinya menjadi otak agent.</p>
-                  <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => document.getElementById('akun-muse')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
-                    Ke panel Akun Muse
-                  </Button>
-                </div>
-              </li>
-              <li className="flex flex-wrap items-start gap-3">
-                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">2</span>
-                <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Buat agent yang siap digunakan</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">Tambah agent dengan otak Sesi Muse yang baru terhubung, API model dengan kunci API milikmu, atau akun Gemini CLI yang sudah terhubung.</p>
-                  <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => setAdding(true)}>
-                    <Plus size={13} aria-hidden /> Tambah agent
-                  </Button>
-                </div>
-              </li>
-              <li className="flex flex-wrap items-start gap-3">
-                <span className="glass-soft flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-label text-label-md text-on-surface">3</span>
-                <div className="min-w-0 flex-1">
-                  <p className="font-label text-label-lg text-on-surface">Mulai percakapan</p>
-                  <p className="font-body text-body-sm text-on-surface-variant">
-                    Buka Ruang pribadi dari kartu agent, atau tambahkan agent ke ruang bersama dan sebut dengan @handle.
-                  </p>
-                </div>
-              </li>
-            </ol>
-          </section>
-        )}
-
-        {adding && <div id="tambah-agent" className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
-
         {agents.length === 0 ? (
-          <EmptyState title="Belum ada agent" body="Tambahkan agent pertama: API model, CLI lokal, Sesi Muse, atau Gemini CLI." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
+          <EmptyState title="Belum ada agent" body="Buat agent pertama lewat satu alur singkat: pilih otak, hubungkan, beri nama." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
         ) : (
           <div className="card-grid mt-4">
             {agents.map((a) => (
@@ -333,35 +430,20 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
                   <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
                 </div>
 
-                <div className="mt-3">
-                  <p className="font-label text-label-sm text-on-surface-variant">Keahlian Aktif</p>
-                  <p className="mt-1.5 flex flex-wrap gap-1.5">
-                    {a.card.skills.length ? a.card.skills.map((sk) => (
+                {a.card.skills.length > 0 && (
+                  <p className="mt-3 flex flex-wrap gap-1.5">
+                    {a.card.skills.map((sk) => (
                       <span key={sk} className="glass-soft rounded-md px-2 py-1 font-label text-label-sm text-on-surface">{sk}</span>
-                    )) : <span className="font-body text-body-sm text-on-surface-variant">Belum diisi</span>}
+                    ))}
                   </p>
-                  <p className="mt-2 font-body text-body-sm text-on-surface-variant">Kapabilitas: {a.card.capabilities.join(', ') || '—'}</p>
-                </div>
-
-                <dl className="mt-3 space-y-2 glass-card rounded-lg p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
-                    <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="font-label text-label-sm text-on-surface-variant">{a.kind === 'muse-session' ? 'Sesi' : 'Kunci API'}</dt>
-                    <dd className="flex items-center gap-1 font-label text-label-sm text-on-surface">
-                      <KeyRound size={13} aria-hidden /> {a.kind === 'muse-session' ? 'Profil browser engine' : a.secretStored === true ? 'Tersimpan di vault' : a.secretStored === false ? 'Belum ada' : 'Di vault engine'}
-                    </dd>
-                  </div>
-                </dl>
+                )}
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
                   <Button size="sm" variant="primary" disabled={openingRoom === a.id} onClick={() => void openPrivateRoom(a)}>
                     <MessageCircle size={13} aria-hidden /> {openingRoom === a.id ? 'Membuka…' : 'Ruang pribadi'}
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={testing === a.id} onClick={() => void test(a.id)}>
-                    <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji Koneksi'}
+                  <Button size="sm" variant="ghost" disabled={testing === a.id} onClick={() => void test(a.id)}>
+                    <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji koneksi'}
                   </Button>
                   {results[a.id] && <span className="font-body text-body-sm text-on-surface-variant" role="status">{results[a.id]}</span>}
                 </div>
@@ -369,7 +451,17 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
             ))}
           </div>
         )}
+
+        <section aria-label="Kelola akun" className="mt-8">
+          <h2 className="font-title text-title-md text-on-surface">Kelola akun</h2>
+          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Akun otak agent milikmu. Membuat agent cukup lewat tombol Tambah agent di atas.</p>
+          <div className="mt-3 grid gap-4 xl:grid-cols-2">
+            <MuseAccountsSection />
+            <GeminiCliSection />
+          </div>
+        </section>
       </div>
+      {adding && <AddAgentWizard onDone={() => setAdding(false)} />}
     </div>
   );
 }

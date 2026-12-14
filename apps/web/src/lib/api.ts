@@ -292,6 +292,8 @@ export interface AstaClient {
   museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }>;
   createMuseAccount(label: string, mode?: 'brain' | 'manual'): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
+  startRemoteMuseLogin(id: string): Promise<void>;
+  museRemoteLoginWsUrl(id: string): string;
   adoptManualMuse(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
@@ -951,6 +953,18 @@ class EngineClient implements AstaClient {
   async connectMuseAccount(id: string): Promise<MuseAccount> {
     const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/connect`, { method: 'POST', body: '{}' });
     return this.mapMuseAccount(r.account);
+  }
+
+  async startRemoteMuseLogin(id: string): Promise<void> {
+    await this.req(`/api/muse-accounts/${id}/remote-login/start`, { method: 'POST', body: '{}' });
+  }
+
+  museRemoteLoginWsUrl(id: string): string {
+    const tokenQs = this.cfg.token ? `?token=${encodeURIComponent(this.cfg.token)}` : '';
+    const path = `/ws/muse-login/${encodeURIComponent(id)}${tokenQs}`;
+    return this.cfg.baseUrl
+      ? this.cfg.baseUrl.replace(/^http/, 'ws').replace(/\/$/, '') + path
+      : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`;
   }
 
   async adoptManualMuse(id: string): Promise<MuseAccount> {

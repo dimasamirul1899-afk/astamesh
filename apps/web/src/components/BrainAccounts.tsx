@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Copy, PlugZap, Plus, ShieldCheck, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Button, Chip, Field, inputCls } from './ui';
+import { RemoteLoginModal } from './RemoteLoginModal';
 import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
@@ -13,8 +14,9 @@ const sectionCls = 'glass-card rounded-lg p-5';
 /**
  * Alur login Muse terpandu: satu tombol membuka muse.ai, lalu sesi
  * dihubungkan menjadi akun otak agent. Di engine lokal browser slot
- * terbuka otomatis dan sesi diadopsi satu klik; di web publik user
- * login di tab muse.ai lalu menempel cookie sesi.
+ * terbuka otomatis dan sesi diadopsi satu klik; di web publik jendela
+ * browser engine ditayangkan ke sini (login jarak jauh) sehingga user
+ * login langsung di jendela itu tanpa menempel cookie.
  */
 export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }: {
   brainAccounts: MuseAccount[];
@@ -27,6 +29,8 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
   const [pending, setPending] = useState<MuseAccount | null>(null);
   const [busy, setBusy] = useState(false);
   const [cookieText, setCookieText] = useState('');
+  const [showCookie, setShowCookie] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [error, setError] = useState('');
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -83,11 +87,11 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
       if (manualAvailable) {
         await s.client.connectMuseAccount(account.id);
         s.toast('Browser Muse dibuka. Login dengan akun Meta milikmu di jendela itu.', 'success');
+        setStep('waiting');
       } else {
-        window.open('https://muse.ai', '_blank', 'noopener');
-        await s.client.connectMuseAccount(account.id).catch(() => {});
+        // Web publik: jendela browser engine ditayangkan di sini.
+        setRemoteOpen(true);
       }
-      setStep('waiting');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       setError(e.message ?? 'Gagal memulai login Muse.');
@@ -144,7 +148,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
           <p className="font-body text-body-sm text-on-surface-variant">
             {manualAvailable
               ? 'Klik tombol di bawah — browser akan terbuka langsung ke muse.ai. Login dengan akun Meta milikmu, kembali ke sini, lalu klik "Saya sudah login".'
-              : 'Klik tombol di bawah — tab muse.ai akan terbuka. Login dengan akun Meta milikmu, lalu tempel cookie sesinya di langkah berikutnya.'}
+              : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
           </p>
           <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
             <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
@@ -168,29 +172,67 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
       {step === 'waiting' && !manualAvailable && (
         <>
           <p className="font-body text-body-sm text-on-surface-variant">
-            Di tab muse.ai yang terbuka, selesaikan login. Lalu salin cookie sesinya: buka DevTools (F12) →
-            Application → Cookies → muse.ai → salin nilai <code className="font-mono text-mono-sm">hatch_sess</code>,
-            atau ekspor semua cookie sebagai JSON. Tempel di bawah ini — cookie hanya dikirim ke engine milikmu
-            dan tidak ditampilkan lagi.
+            Selesaikan login di jendela browser yang muncul. Begitu sesi muse.ai terbentuk,
+            akun otomatis terhubung — tidak perlu menempel apa pun.
           </p>
-          <Field label="Cookie sesi muse.ai">
-            <textarea
-              value={cookieText}
-              onChange={(e) => setCookieText(e.target.value)}
-              className={inputCls + ' min-h-20 font-mono text-mono-sm'}
-              placeholder="hatch_sess=… atau JSON ekspor cookie"
-              autoComplete="off"
-            />
-          </Field>
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" disabled={busy || !cookieText.trim()} onClick={() => void submitCookie()}>
-              {busy ? 'Menghubungkan…' : 'Hubungkan'}
+            <Button variant="primary" disabled={busy} onClick={() => setRemoteOpen(true)}>
+              Buka jendela login
             </Button>
-            <Button variant="ghost" disabled={busy} onClick={() => window.open('https://muse.ai', '_blank', 'noopener')}>
-              Buka muse.ai lagi
+            <Button variant="ghost" disabled={busy} onClick={() => { setStep('idle'); setShowCookie(false); }}>
+              Batal
             </Button>
           </div>
+          {!showCookie ? (
+            <button
+              type="button"
+              className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface"
+              onClick={() => setShowCookie(true)}
+            >
+              Cara lain: tempel cookie
+            </button>
+          ) : (
+            <>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Login di tab muse.ai, lalu salin cookie sesinya: buka DevTools (F12) →
+                Application → Cookies → muse.ai → salin nilai <code className="font-mono text-mono-sm">hatch_sess</code>,
+                atau ekspor semua cookie sebagai JSON. Tempel di bawah ini — cookie hanya dikirim ke engine milikmu
+                dan tidak ditampilkan lagi.
+              </p>
+              <Field label="Cookie sesi muse.ai">
+                <textarea
+                  value={cookieText}
+                  onChange={(e) => setCookieText(e.target.value)}
+                  className={inputCls + ' min-h-20 font-mono text-mono-sm'}
+                  placeholder="hatch_sess=… atau JSON ekspor cookie"
+                  autoComplete="off"
+                />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="primary" disabled={busy || !cookieText.trim()} onClick={() => void submitCookie()}>
+                  {busy ? 'Menghubungkan…' : 'Hubungkan'}
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => window.open('https://muse.ai', '_blank', 'noopener')}>
+                  Buka muse.ai
+                </Button>
+              </div>
+            </>
+          )}
         </>
+      )}
+      {remoteOpen && pending && (
+        <RemoteLoginModal
+          account={pending}
+          onConnected={(account) => {
+            setRemoteOpen(false);
+            void refresh().catch(() => {});
+            finishIfConnected(account);
+          }}
+          onClose={() => {
+            setRemoteOpen(false);
+            setStep('waiting');
+          }}
+        />
       )}
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </div>
@@ -209,6 +251,8 @@ export function MuseAccountsSection() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [remoteAccount, setRemoteAccount] = useState<MuseAccount | null>(null);
+  const [openedLocalId, setOpenedLocalId] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -241,10 +285,24 @@ export function MuseAccountsSection() {
   };
 
   const open = async (id: string) => {
+    const account = (accounts ?? []).find((a) => a.id === id);
+    // Web publik + akun otak agent: login lewat jendela browser engine
+    // yang ditayangkan (remote login), bukan browser lokal.
+    if (account && !account.manualOnly && !loginAvailable) {
+      setRemoteAccount(account);
+      return;
+    }
+    // Lokal: satu tombol kontekstual — klik pertama membuka browser,
+    // klik berikutnya ("Saya sudah login") mengadopsi sesinya.
+    if (account && !account.manualOnly && loginAvailable && openedLocalId === id) {
+      await adopt(id);
+      return;
+    }
     setBusyId(id);
     try {
       await s.client.connectMuseAccount(id);
-      s.toast('Browser Muse dibuka. Masuk sendiri di situs resmi Muse dengan email akun Meta milikmu.', 'success');
+      setOpenedLocalId(id);
+      s.toast('Browser Muse dibuka. Login di jendela itu, lalu klik "Saya sudah login".', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       s.toast(e.message ?? 'Gagal membuka login Muse.', 'error', e.errorId);
@@ -256,6 +314,7 @@ export function MuseAccountsSection() {
     try {
       const account = await s.client.adoptManualMuse(id);
       setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      if (account.status === 'connected') setOpenedLocalId(null);
       s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -290,12 +349,12 @@ export function MuseAccountsSection() {
   const addAccount = async () => {
     setAdding(true);
     try {
-      const account = await s.client.createMuseAccount(label.trim(), mode);
+      const account = await s.client.createMuseAccount(label.trim(), loginAvailable ? mode : 'brain');
       setAccounts((list) => [...(list ?? []), account]);
       setLabel('');
-      s.toast(mode === 'brain'
-        ? 'Akun otak agent dibuat. Klik "Buka login Muse" untuk menghubungkannya.'
-        : 'Slot manual dibuat. Klik "Buka login Muse" untuk masuk di browser lokal.', 'success');
+      s.toast(mode === 'brain' || !loginAvailable
+        ? 'Akun Muse dibuat. Klik "Hubungkan" untuk login.'
+        : 'Slot manual dibuat. Klik "Hubungkan" untuk masuk di browser lokal.', 'success');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       s.toast(e.message ?? 'Gagal membuat akun Muse.', 'error', e.errorId);
@@ -318,41 +377,25 @@ export function MuseAccountsSection() {
   return (
     <section aria-label="Akun Muse" className={sectionCls}>
       <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Akun Muse</h2>
-      <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Ada dua mode akun. <strong>Akun otak agent</strong> bisa dipilih sebagai otak saat membuat agent — login sekali,
-        agent langsung bisa menjawab. <strong>Slot manual</strong> hanya membuka browser muse.ai terpisah untuk dipakai
-        sendiri dan tidak pernah menjadi otak agent.
-      </p>
-      <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Login selalu dilakukan sendiri di situs resmi muse.ai dengan akun Meta milikmu. AstaMesh tidak pernah meminta
-        kata sandi atau kode verifikasi.
-      </p>
-      <div className="mt-3">
-        <MuseLoginFlow
-          brainAccounts={accounts.filter((a) => !a.manualOnly)}
-          onConnected={(account) => setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)))}
-          onAccountsChanged={setAccounts}
-        />
-      </div>
+      <p className="mt-1 font-body text-body-sm text-on-surface-variant">Akun muse.ai milikmu. Login selalu kamu lakukan sendiri; AstaMesh tidak pernah meminta kata sandi.</p>
 
       {loginAvailable && (
-        <div className="glass-soft mt-4 space-y-2 rounded-lg p-3.5">
-          <div className="flex flex-wrap items-center gap-2 font-label text-label-lg">
-            <ShieldCheck size={16} aria-hidden /> VPN WireGuard
-            <Chip tone={hasDefaultVpn ? 'primary' : 'neutral'}>{hasDefaultVpn ? 'Profil utama tersimpan' : 'Belum diatur'}</Chip>
-          </div>
-          <p className="font-body text-body-sm text-on-surface-variant">
+        <details className="glass-soft mt-4 rounded-lg p-3.5">
+          <summary className="cursor-pointer font-label text-label-lg text-on-surface">
+            <span className="inline-flex items-center gap-2"><ShieldCheck size={16} aria-hidden /> VPN WireGuard (lokal)</span>
+            <span className="ml-2"><Chip tone={hasDefaultVpn ? 'primary' : 'neutral'}>{hasDefaultVpn ? 'Profil utama tersimpan' : 'Belum diatur'}</Chip></span>
+          </summary>
+          <p className="mt-2 font-body text-body-sm text-on-surface-variant">
             Impor satu file .conf dari penyedia VPN untuk semua slot. Kunci disimpan terenkripsi di engine lokal.
-            Slot yang memakai profil utama berbagi jalur dan IP keluar. Untuk jalur terpisah, impor profil dengan kunci berbeda di slot tersebut.
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             <VpnImport label={hasDefaultVpn ? 'Ganti profil utama' : 'Impor profil utama'} disabled={vpnBusy || adding || !!busyId} onImport={saveDefault} />
             {hasDefaultVpn && <Button size="sm" variant="ghost" disabled={vpnBusy || adding || !!busyId}
               onClick={() => { if (window.confirm('Hapus profil utama? Slot yang memakainya tidak bisa dibuka sampai profil diganti.')) void saveDefault(null); }}>
               Hapus profil utama
             </Button>}
           </div>
-        </div>
+        </details>
       )}
 
       <ul className="mt-4 space-y-3">
@@ -363,69 +406,90 @@ export function MuseAccountsSection() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-label text-label-lg text-on-surface">{a.label}</span>
                 <Chip tone={MUSE_STATUS[a.status]?.tone ?? 'neutral'}>{MUSE_STATUS[a.status]?.label ?? a.status}</Chip>
-                {a.manualOnly
-                  ? <Chip tone="neutral">Slot manual — bukan otak agent</Chip>
-                  : <Chip tone="primary">Otak agent</Chip>}
-              </div>
-              <MuseUsageSection accountId={a.id} />
-              <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy}
-                onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
-              />
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>
-                  {busy ? 'Memproses…' : 'Buka login Muse'}
-                </Button>
-                {!a.manualOnly && loginAvailable && (
-                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void adopt(a.id)}>
-                    Saya sudah login
-                  </Button>
-                )}
-                {!a.manualOnly && (
-                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => void testAccount(a.id)}>
-                    <PlugZap size={13} aria-hidden /> Tes
-                  </Button>
-                )}
-                {confirmDeleteId === a.id ? (
-                  <>
-                    <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(a.id)}>
-                      <Trash2 size={13} aria-hidden /> Ya, hapus akun dan profil
+                {a.manualOnly && <Chip tone="neutral">Slot manual</Chip>}
+                <span className="ml-auto flex flex-wrap items-center gap-2">
+                  {a.status !== 'connected' ? (
+                    <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>
+                      {busy ? 'Memproses…' : !a.manualOnly && loginAvailable && openedLocalId === a.id ? 'Saya sudah login' : 'Hubungkan'}
                     </Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Batal</Button>
-                  </>
-                ) : (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(a.id)}>
-                    <Trash2 size={13} aria-hidden /> Hapus akun
-                  </Button>
-                )}
+                  ) : (
+                    !a.manualOnly && (
+                      <Button size="sm" variant="secondary" disabled={busy} onClick={() => void testAccount(a.id)}>
+                        <PlugZap size={13} aria-hidden /> {busy ? 'Menguji…' : 'Tes'}
+                      </Button>
+                    )
+                  )}
+                  {confirmDeleteId === a.id ? (
+                    <>
+                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(a.id)}>
+                        <Trash2 size={13} aria-hidden /> Ya, hapus
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Batal</Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(a.id)} aria-label={`Hapus akun ${a.label}`}>
+                      <Trash2 size={13} aria-hidden /> Hapus
+                    </Button>
+                  )}
+                </span>
               </div>
-              {!a.manualOnly && !loginAvailable && (
-                <MuseCookieImport disabled={busy} onImport={(cookies) => importCookie(a.id, cookies)} />
-              )}
               {a.lastError && a.status !== 'connected' && (
                 <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">{a.lastError}</p>
               )}
+              <details className="mt-2">
+                <summary className="cursor-pointer font-label text-label-sm text-on-surface-variant hover:text-on-surface">Lainnya</summary>
+                <div className="mt-1">
+                  <MuseUsageSection accountId={a.id} />
+                  <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy}
+                    onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
+                  />
+                  {!a.manualOnly && !loginAvailable && (
+                    <MuseCookieImport disabled={busy} onImport={(cookies) => importCookie(a.id, cookies)} />
+                  )}
+                  {a.status === 'connected' && !a.manualOnly && loginAvailable && (
+                    <div className="mt-2">
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void open(a.id)}>Buka browser slot</Button>
+                    </div>
+                  )}
+                </div>
+              </details>
             </li>
           );
         })}
         {accounts.length === 0 && (
-          <li className="font-body text-body-sm text-on-surface-variant">Belum ada akun Muse. Klik "Login Muse" di atas untuk menghubungkan akun pertamamu.</li>
+          <li className="font-body text-body-sm text-on-surface-variant">Belum ada akun Muse. Buat agent lewat tombol Tambah agent — login Muse muncul di dalam alurnya.</li>
         )}
       </ul>
 
-      <form className="mt-5 space-y-4 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void addAccount(); }}>
-        <Field label="Label akun" hint="Nama bebas untuk membedakan akun, misalnya Akun Utama.">
-          <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Akun Utama" required />
-        </Field>
-        <Field label="Mode akun" hint="Otak agent bisa dipilih saat membuat agent. Slot manual hanya browser muse.ai terpisah.">
-          <select value={mode} onChange={(e) => setMode(e.target.value as 'brain' | 'manual')} className={inputCls}>
-            <option value="brain">Otak agent (disarankan)</option>
-            <option value="manual">Slot manual saja</option>
-          </select>
-        </Field>
-        <Button type="submit" variant="primary" disabled={adding || vpnBusy || !label.trim()}>
-          {adding ? 'Membuat…' : 'Buat akun'}
-        </Button>
-      </form>
+      <details className="mt-4 border-t border-outline-variant pt-3">
+        <summary className="cursor-pointer font-label text-label-lg text-on-surface">Tambah akun</summary>
+        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void addAccount(); }}>
+          <Field label="Label akun">
+            <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Akun Utama" required />
+          </Field>
+          {loginAvailable && (
+            <Field label="Mode akun" hint="Slot manual hanya browser muse.ai terpisah di engine lokal ini.">
+              <select value={mode} onChange={(e) => setMode(e.target.value as 'brain' | 'manual')} className={inputCls}>
+                <option value="brain">Akun Muse (otak agent)</option>
+                <option value="manual">Slot manual (lokal saja)</option>
+              </select>
+            </Field>
+          )}
+          <Button type="submit" variant="primary" disabled={adding || vpnBusy || !label.trim()}>
+            {adding ? 'Membuat…' : 'Buat akun'}
+          </Button>
+        </form>
+      </details>
+      {remoteAccount && (
+        <RemoteLoginModal
+          account={remoteAccount}
+          onConnected={(account) => {
+            setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+            setRemoteAccount(null);
+          }}
+          onClose={() => setRemoteAccount(null)}
+        />
+      )}
     </section>
   );
 }
@@ -687,12 +751,7 @@ export function GeminiCliSection() {
   return (
     <section aria-label="Akun Gemini (CLI)" className={sectionCls}>
       <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Terminal size={16} aria-hidden /> Akun Gemini (CLI)</h2>
-      <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Agent bisa memakai brain Gemini CLI dengan sesi login Google milikmu sendiri di mesin engine — tanpa API key.
-        Kamu bisa punya beberapa akun (beberapa login Google); tiap akun punya folder sesinya sendiri dan hanya bisa
-        dipakai olehmu. Kredensial OAuth tersimpan di folder sesi engine dan tidak pernah ditampilkan di UI. Run chat
-        berjalan baca-saja (mode plan) dan satu akun melayani satu run pada satu waktu.
-      </p>
+      <p className="mt-1 font-body text-body-sm text-on-surface-variant">Login Google milikmu di mesin engine, tanpa API key.</p>
 
       {installed === false && (
         <p className="mt-3 font-body text-body-sm text-on-surface-variant">
@@ -709,68 +768,63 @@ export function GeminiCliSection() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-label text-label-lg text-on-surface">{acc.label}</span>
                 {st.installed ? (
-                  <Chip tone="success">Terpasang{st.version ? ` · v${st.version}` : ''}</Chip>
+                  st.loggedIn
+                    ? <Chip tone="success">Terhubung{st.version ? ` · v${st.version}` : ''}</Chip>
+                    : <Chip tone="warning">Belum login</Chip>
                 ) : (
                   <Chip tone="error">Belum terpasang</Chip>
                 )}
-                {st.installed && (st.loggedIn ? (
-                  <Chip tone="success">Login terhubung</Chip>
-                ) : (
-                  <Chip tone="warning">Belum login</Chip>
-                ))}
+                <span className="ml-auto flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant={st.loggedIn ? 'secondary' : 'primary'} disabled={busy || !st.installed} onClick={() => void test(acc)}>
+                    <PlugZap size={13} aria-hidden /> {busy ? 'Menguji…' : st.loggedIn ? 'Tes' : 'Sudah login — Tes'}
+                  </Button>
+                  {confirmDeleteId === acc.id ? (
+                    <>
+                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(acc.id)}>
+                        <Trash2 size={13} aria-hidden /> Ya, hapus
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Batal</Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(acc.id)} aria-label={`Hapus akun ${acc.label}`}>
+                      <Trash2 size={13} aria-hidden /> Hapus
+                    </Button>
+                  )}
+                </span>
               </div>
 
               {st.installed && !st.loggedIn && (
-                <ol className="mt-3 list-decimal space-y-2 pl-5 font-body text-body-sm text-on-surface-variant">
-                  <li>
-                    Jalankan perintah ini di terminal mesin engine:
-                    <span className="mt-1.5 flex flex-wrap items-center gap-2">
-                      <code className="glass-soft rounded-md px-2 py-1 font-mono text-mono-sm text-on-surface">{st.loginCommand}</code>
-                      <Button size="sm" variant="ghost" onClick={() => void copyCommand(acc)}>
-                        <Copy size={13} aria-hidden /> {copiedId === acc.id ? 'Tersalin' : 'Salin'}
-                      </Button>
-                    </span>
-                  </li>
-                  <li>Selesaikan login Google di browser yang terbuka (pilih akun Google milikmu, setujui akses Gemini CLI).</li>
-                  <li>Kembali ke halaman ini lalu klik <strong>Tes</strong> untuk memastikan sesi bekerja.</li>
-                </ol>
+                <div className="mt-2.5 space-y-2">
+                  <p className="font-body text-body-sm text-on-surface-variant">Jalankan perintah ini di terminal mesin engine, selesaikan login Google, lalu klik "Sudah login — Tes".</p>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <code className="glass-soft rounded-md px-2 py-1 font-mono text-mono-sm text-on-surface">{st.loginCommand}</code>
+                    <Button size="sm" variant="ghost" onClick={() => void copyCommand(acc)}>
+                      <Copy size={13} aria-hidden /> {copiedId === acc.id ? 'Tersalin' : 'Salin'}
+                    </Button>
+                  </span>
+                </div>
               )}
 
               {testDetail[acc.id] && <p className="mt-2 font-body text-body-sm text-on-surface-variant" role="status">{testDetail[acc.id]}</p>}
-
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" disabled={busy || !st.installed} onClick={() => void test(acc)}>
-                  <PlugZap size={13} aria-hidden /> {busy ? 'Menguji…' : 'Tes'}
-                </Button>
-                {confirmDeleteId === acc.id ? (
-                  <>
-                    <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(acc.id)}>
-                      <Trash2 size={13} aria-hidden /> Ya, hapus akun &amp; sesinya
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Batal</Button>
-                  </>
-                ) : (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDeleteId(acc.id)}>
-                    <Trash2 size={13} aria-hidden /> Hapus akun
-                  </Button>
-                )}
-              </div>
             </li>
           );
         })}
         {accounts.length === 0 && (
-          <li className="font-body text-body-sm text-on-surface-variant">Belum ada akun Gemini CLI. Tambah akun pertama di bawah ini.</li>
+          <li className="font-body text-body-sm text-on-surface-variant">Belum ada akun Gemini CLI. Buat agent lewat tombol Tambah agent — pembuatan akun muncul di dalam alurnya.</li>
         )}
       </ul>
 
-      <form className="mt-5 space-y-4 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void addAccount(); }}>
-        <Field label="Label akun" hint="Nama bebas untuk membedakan akun, misalnya Akun Utama atau Akun Kerja.">
-          <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Akun Utama" required />
-        </Field>
-        <Button type="submit" variant="primary" disabled={adding || !label.trim()}>
-          <Plus size={15} aria-hidden /> {adding ? 'Menambah…' : 'Tambah akun'}
-        </Button>
-      </form>
+      <details className="mt-4 border-t border-outline-variant pt-3">
+        <summary className="cursor-pointer font-label text-label-lg text-on-surface">Tambah akun</summary>
+        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void addAccount(); }}>
+          <Field label="Label akun">
+            <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Akun Utama" required />
+          </Field>
+          <Button type="submit" variant="primary" disabled={adding || !label.trim()}>
+            <Plus size={15} aria-hidden /> {adding ? 'Menambah…' : 'Tambah akun'}
+          </Button>
+        </form>
+      </details>
     </section>
   );
 }

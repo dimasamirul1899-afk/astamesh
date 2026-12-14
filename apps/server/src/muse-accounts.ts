@@ -421,6 +421,7 @@ export class MuseSessionManager {
   private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct'; egressIp: string; elapsedMs: number }>>();
   private live = new Map<string, LiveSession>();
   private launching = new Map<string, Promise<LiveSession>>();
+  private remoteLoginOpen = new Set<string>();
   private queue = new SerialQueue();
   private connectAbort = new Map<string, AbortController>();
   private closed = false;
@@ -548,7 +549,7 @@ export class MuseSessionManager {
   }
 
   private ensureIdle(id: string): void {
-    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id)) {
+    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id)) {
       throw new MuseBrainError('busy', 'Tunggu tes selesai dan tutup browser slot sebelum mengubah jaringan.');
     }
   }
@@ -904,6 +905,135 @@ export class MuseSessionManager {
     return this.verify(id);
   }
 
+  // ---- remote login (browser engine ditayangkan ke pemilik akun) ----
+
+  private async closeLiveSession(id: string): Promise<void> {
+    const live = this.live.get(id);
+    if (!live) return;
+    this.live.delete(id);
+    await live.context.close().catch(() => {});
+    await live.route?.close().catch(() => {});
+  }
+
+  /**
+   * Buka konteks browser khusus login jarak jauh pada profil akun otak
+   * agent: viewport 1280×800, headless, rute jaringan akun dihormati.
+   * Sesi brain live dan browser slot akun yang sama ditutup dulu agar
+   * profil tidak terkunci dua proses. Pemanggil wajib memanggil close()
+   * pada handle yang dikembalikan.
+   */
+  async openRemoteLoginContext(id: string, userId: string): Promise<{
+    context: BrowserContext;
+    page: Page;
+    close: () => Promise<void>;
+  }> {
+    const row = this.ownedRow(id, userId);
+    if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+      throw new MuseBrainError('unknown', 'Login jarak jauh hanya untuk akun mode otak agent. Slot manual memakai browser lokal pemilik engine.');
+    }
+    if (this.remoteLoginOpen.has(id)) {
+      throw new MuseBrainError('busy', 'Sesi login jarak jauh untuk akun ini sedang berjalan.');
+    }
+    this.connectAbort.get(id)?.abort();
+    this.connectAbort.delete(id);
+    await this.manualBrowser.close(id).catch(() => {});
+    await this.closeLiveSession(id);
+    mkdirSync(row.profile_dir, { recursive: true });
+
+    let chromium: typeof import('playwright-core').chromium;
+    try {
+      chromium = (await import('playwright-core')).chromium;
+    } catch {
+      throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
+    }
+    const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
+    const route = await this.prepareRoute(row, this.baseUrl());
+    let context: BrowserContext;
+    try {
+      context = await chromium.launchPersistentContext(row.profile_dir, {
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+        viewport: { width: 1280, height: 800 },
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
+      });
+    } catch (err) {
+      await route?.close();
+      throw new MuseBrainError(
+        'unknown',
+        `Chromium gagal diluncurkan (${String(err).slice(0, 200)}). Set ASTAMESH_CHROMIUM_PATH bila perlu.`,
+      );
+    }
+    this.remoteLoginOpen.add(id);
+    this.setStatus(id, 'connecting');
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      this.remoteLoginOpen.delete(id);
+      await context.close().catch(() => {});
+      await route?.close().catch(() => {});
+    };
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      return { context, page, close };
+    } catch (err) {
+      await close();
+      throw err;
+    }
+  }
+
+  /** Selesaikan login jarak jauh: verifikasi sesi yang baru terbentuk. */
+  async completeRemoteLogin(id: string, userId: string): Promise<MuseAccountInfo> {
+    return this.verify(id, userId);
+  }
+
+  /**
+   * Simpan cadangan cookie sesi (terenkripsi) dari konteks login jarak
+   * jauh sebelum konteks ditutup: cookie sesi hilang saat browser
+   * restart, cadangan ini dipulihkan launch() pada verifikasi.
+   */
+  backupSessionCookies(id: string, raw: Array<Record<string, unknown>>): void {
+    const filtered = filterMuseCookies(
+      raw.map((c) => ({
+        name: String(c.name ?? ''),
+        value: String(c.value ?? ''),
+        domain: String(c.domain ?? '').replace(/^\./, ''),
+        path: typeof c.path === 'string' ? c.path : '/',
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        ...(typeof c.expires === 'number' && c.expires > 0 ? { expires: Math.floor(c.expires) } : {}),
+        ...(normalizeSameSite(c.sameSite as string | undefined) ? { sameSite: normalizeSameSite(c.sameSite as string | undefined) } : {}),
+      })),
+      this.baseUrl(),
+    );
+    if (hasHatchSession(filtered)) {
+      this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+    }
+  }
+
+  markRemoteLoginCancelled(id: string): void {
+    const info = this.getAccount(id);
+    if (info?.status === 'connecting') {
+      this.setStatus(id, 'disconnected', 'Login Muse dibatalkan sebelum selesai.');
+    }
+  }
+
+  markRemoteLoginTimeout(id: string): void {
+    const info = this.getAccount(id);
+    if (info?.status === 'connecting') {
+      this.setStatus(id, 'disconnected', 'Login belum selesai dalam 10 menit. Coba hubungkan lagi.');
+    }
+  }
+
+  markRemoteLoginError(id: string, message: string): void {
+    const info = this.getAccount(id);
+    if (info?.status === 'connecting') {
+      this.setStatus(id, 'error', message.slice(0, 300));
+    }
+  }
+
   // ---- verification ----
 
   private async probeSession(session: LiveSession): Promise<'ok' | 'expired' | 'unknown'> {
@@ -1199,7 +1329,7 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = this.row(id, userId);
     if (!row) return false;
-    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
+    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
     const session = this.live.get(id);

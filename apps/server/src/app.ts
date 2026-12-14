@@ -5,6 +5,7 @@ import { bootstrapOwnerId, openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
 import { createMailer, type Mailer } from './mailer.js';
 import { MuseSessionManager } from './muse-accounts.js';
+import { RemoteLoginManager } from './muse-remote-login.js';
 import { GeminiCliService } from './gemini-cli.js';
 import { GeminiAccountsManager } from './gemini-accounts.js';
 import { registerRoutes } from './routes.js';
@@ -60,6 +61,9 @@ export interface AppOptions {
     headless?: boolean;
     chromiumPath?: string;
     pollMs?: number;
+    /** Remote-login overrides (tests shrink these). */
+    remoteLoginPollMs?: number;
+    remoteLoginTimeoutMs?: number;
   };
   /** Gemini CLI overrides (fixture E2E); defaults read the process env. */
   geminiCli?: {
@@ -78,6 +82,7 @@ export interface BuiltApp {
   hub: Hub;
   ws: WsHub;
   muse: MuseSessionManager;
+  remoteLogin: RemoteLoginManager;
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
@@ -130,6 +135,10 @@ export function buildApp(opts: AppOptions): BuiltApp {
     pollMs: opts.muse?.pollMs,
     log: (msg) => app.log.info(msg),
   });
+  const remoteLogin = new RemoteLoginManager(muse, {
+    pollMs: opts.muse?.remoteLoginPollMs,
+    timeoutMs: opts.muse?.remoteLoginTimeoutMs,
+  });
   const geminiCliHome =
     opts.geminiCli?.homeDir ??
     process.env.ASTAMESH_GEMINI_CLI_HOME ??
@@ -156,8 +165,8 @@ export function buildApp(opts: AppOptions): BuiltApp {
     (opts.dbPath === ':memory:'
       ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads')
       : join(dirname(opts.dbPath), 'downloads'));
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, geminiCli, geminiAccounts, devices, downloadsDir });
-  ws = new WsHub(app.server, db, hub, devices);
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir });
+  ws = new WsHub(app.server, db, hub, devices, remoteLogin);
 
   return {
     app,
@@ -166,6 +175,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     hub,
     ws,
     muse,
+    remoteLogin,
     geminiCli,
     geminiAccounts,
     devices,

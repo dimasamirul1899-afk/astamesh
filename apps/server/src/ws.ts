@@ -8,6 +8,7 @@ import { authenticate, type AuthContext } from './auth.js';
 import type { Db } from './db.js';
 import type { DeviceHub } from './devices.js';
 import type { Hub } from './hub.js';
+import type { RemoteLoginManager } from './muse-remote-login.js';
 import { getAgent, getMember, getRoom, listAgents } from './store.js';
 
 interface Client {
@@ -28,6 +29,7 @@ export class WsHub {
     private db: Db,
     private hub: Hub,
     private devices?: DeviceHub,
+    private remoteLogin?: RemoteLoginManager,
   ) {
     this.wss = new WebSocketServer({ noServer: true });
     server.on('upgrade', (req: IncomingMessage, socket, head) => {
@@ -47,6 +49,23 @@ export class WsHub {
         }
         this.wss.handleUpgrade(req, socket, head, (ws) => {
           this.devices!.onDeviceConnect(ws, device);
+        });
+        return;
+      }
+      const museLogin = /^\/ws\/muse-login\/([^/]+)$/.exec(url.pathname);
+      if (museLogin) {
+        // Login Muse jarak jauh: hanya sesi pengguna (bukan token agent),
+        // dan hanya untuk akun milik user itu (dicek lagi di attach).
+        const token = url.searchParams.get('token') ?? undefined;
+        const auth = authenticate(this.db, token);
+        if (!this.remoteLogin || !token || !auth || !auth.sessionId) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const accountId = decodeURIComponent(museLogin[1]);
+        this.wss.handleUpgrade(req, socket, head, (ws) => {
+          void this.remoteLogin!.attach(ws, accountId, auth.userId);
         });
         return;
       }
@@ -202,6 +221,7 @@ export class WsHub {
 
   close(): void {
     for (const client of this.clients) client.ws.close();
+    void this.remoteLogin?.closeAll();
     this.wss.close();
   }
 }
