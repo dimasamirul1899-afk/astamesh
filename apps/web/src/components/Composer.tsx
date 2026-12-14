@@ -109,7 +109,7 @@ export function Composer() {
                 <Paperclip size={16} aria-hidden />
               </button>
               <span className="truncate font-label text-label-sm text-on-surface-variant">
-                {s.queuedCount > 0 ? `${s.queuedCount} pesan menunggu koneksi` : 'Sebut agent dengan @ agar agent tertentu yang menjawab'}
+                {s.queuedCount > 0 ? `${s.queuedCount} pesan menunggu koneksi` : <span className="max-sm:hidden">Sebut agent dengan @ agar agent tertentu yang menjawab</span>}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">

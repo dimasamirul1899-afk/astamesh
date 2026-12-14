@@ -35,20 +35,18 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
       className="flex flex-col gap-3 rounded-md border border-warning bg-surface-container-low p-4"
       aria-label={`Permintaan persetujuan: ${approval.actionTitle}`}
     >
-      <header className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-warning-container text-on-warning-container">
-            <TriangleAlert size={16} aria-hidden />
-          </span>
-          <h3 className="truncate font-label text-label-lg text-on-surface">
-            Persetujuan Diperlukan: {approval.actionTitle}
-          </h3>
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-warning-container text-on-warning-container">
+          <TriangleAlert size={16} aria-hidden />
         </span>
+        <h3 className="min-w-0 flex-1 font-label text-label-lg text-on-surface">
+          Persetujuan Diperlukan: {approval.actionTitle}
+        </h3>
         <span className="shrink-0 font-mono text-mono-sm text-warning tnum">Kedaluwarsa {left}</span>
       </header>
 
       <div className="flex flex-col gap-2">
-        <code className="block overflow-x-auto rounded-sm border border-outline-variant bg-surface px-3 py-2 font-mono text-mono-sm break-all text-on-surface">
+        <code className="scroll-area block overflow-x-auto rounded-sm border border-outline-variant bg-surface px-3 py-2 font-mono text-mono-sm whitespace-nowrap text-on-surface">
           {approval.detail}
         </code>
         <p className="font-body text-body-sm text-on-surface-variant">

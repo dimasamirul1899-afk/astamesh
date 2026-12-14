@@ -14,20 +14,20 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-outline-variant bg-surface px-3 sm:px-5">
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className="lg:hidden">
           <IconButton label="Buka navigasi" onClick={onOpenSidebar}><Menu size={18} /></IconButton>
         </span>
         {s.view === 'chat' ? (
           <>
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 shrink-0 items-center gap-1.5">
               <span className="font-mono text-mono-md text-primary" aria-hidden>#</span>
-              <h1 className="truncate font-title text-title-md text-on-surface">{room?.name ?? 'Room'}</h1>
+              <h1 className="max-w-[38vw] truncate font-title text-title-md text-on-surface sm:max-w-[320px]">{room?.name ?? 'Room'}</h1>
             </div>
             {room?.topic && (
               <>
                 <span className="hidden text-outline-variant sm:inline" aria-hidden>|</span>
-                <p className="hidden truncate font-body text-body-sm text-on-surface-variant sm:block">
+                <p className="hidden min-w-0 flex-1 truncate font-body text-body-sm text-on-surface-variant sm:block">
                   {room.topic}
                   {room.stretchCount > 0 && <> · {room.stretchCount} run otonom sejak Anda bicara</>}
                 </p>
@@ -66,7 +66,7 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
             size="sm"
             onClick={() => void s.client.stopRun(room?.id ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))}
           >
-            <Square size={13} fill="currentColor" aria-hidden /> Hentikan Run
+            <Square size={13} fill="currentColor" aria-hidden /> <span className="max-sm:hidden">Hentikan Run</span>
           </Button>
         )}
         <span
