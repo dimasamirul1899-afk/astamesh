@@ -2,155 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search,
-  Settings, ShieldCheck, Sparkles, Sun, X,
+  Settings, ShieldCheck, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, Logo, NumericBadge, SkeletonRows, StatusDot, cx, inputCls } from './ui';
 import { SidebarDownloads } from './DownloadButtons';
 import { fmtNumber } from '../lib/format';
-
-function CreateRoomDialog() {
-  const s = useStore();
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [topic, setTopic] = useState('');
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [presetBusy, setPresetBusy] = useState(false);
-  const [museAgentIds, setMuseAgentIds] = useState<string[] | null>(null);
-  const candidates = s.agents.filter((a) => a.kind !== 'human');
-
-  const toggle = (id: string) => setPicked((p) => {
-    const next = new Set(p);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-
-  // Preset "Diskusi Muse": room gabungan berisi semua agent Sesi Muse
-  // milik user yang akunnya terhubung. Daftar akun Muse bersifat
-  // per-user, jadi agent yang accountId-nya ada di daftar terhubung
-  // pasti milik user ini.
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    s.client.listMuseAccounts()
-      .then((accounts) => {
-        if (!alive) return;
-        const connected = new Set(accounts.filter((a) => a.status === 'connected').map((a) => a.id));
-        setMuseAgentIds(
-          s.agents
-            .filter((a) => a.brainType === 'muse-session' && a.museAccountId && connected.has(a.museAccountId))
-            .map((a) => a.id),
-        );
-      })
-      .catch(() => { if (alive) setMuseAgentIds([]); });
-    return () => { alive = false; };
-  }, [open, s.client, s.agents]);
-
-  const openDiscussion = async () => {
-    const existing = s.rooms.find((r) => r.name === 'Diskusi Muse');
-    if (existing) {
-      setOpen(false);
-      s.setActiveRoomId(existing.id);
-      return;
-    }
-    if (!museAgentIds || museAgentIds.length === 0) return;
-    setPresetBusy(true);
-    try {
-      const room = await s.client.createRoom('Diskusi Muse', 'Diskusi antar agent Sesi Muse', museAgentIds);
-      s.toast('Ruang Diskusi Muse dibuat.', 'success');
-      setOpen(false);
-      s.retryLoad();
-      setTimeout(() => s.setActiveRoomId(room.id), 400);
-    } catch (err) {
-      const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Gagal membuat Diskusi Muse.', 'error', e.errorId);
-    } finally { setPresetBusy(false); }
-  };
-
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const room = await s.client.createRoom(name.trim(), topic.trim(), [...picked]);
-      s.toast(`Room "${room.name}" dibuat.`, 'success');
-      setOpen(false); setName(''); setTopic(''); setPicked(new Set());
-      s.retryLoad();
-      setTimeout(() => s.setActiveRoomId(room.id), 400);
-    } catch (err) {
-      const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Gagal membuat room.', 'error', e.errorId);
-    } finally { setBusy(false); }
-  };
-
-  return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger asChild>
-        <span>
-          <IconButton label="Buat ruang baru"><Plus size={16} /></IconButton>
-        </span>
-      </Dialog.Trigger>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[65] bg-black/40" />
-        <Dialog.Content className="overlay-enter fixed top-1/2 left-1/2 z-[66] max-h-[90dvh] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto glass-panel rounded-xl p-5" aria-describedby={undefined}>
-          <Dialog.Title className="font-title text-title-md text-on-surface">Buat ruang</Dialog.Title>
-          <div className="mt-4 glass-soft rounded-lg p-3.5">
-            <p className="flex items-center gap-2 font-label text-label-lg text-on-surface">
-              <Sparkles size={15} aria-hidden /> Preset: Diskusi Muse
-            </p>
-            {museAgentIds === null ? (
-              <p className="mt-1 font-body text-body-sm text-on-surface-variant">Memeriksa agent Sesi Muse milikmu…</p>
-            ) : museAgentIds.length > 0 ? (
-              <>
-                <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-                  Ruang gabungan berisi {museAgentIds.length} agent Sesi Muse milikmu yang terhubung, agar mereka bisa berdiskusi satu sama lain.
-                </p>
-                <Button size="sm" variant="primary" className="mt-2.5" disabled={presetBusy} onClick={() => void openDiscussion()}>
-                  {presetBusy ? 'Membuat…' : 'Buat Diskusi Muse'}
-                </Button>
-              </>
-            ) : (
-              <>
-                <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-                  Belum ada agent Sesi Muse milikmu yang terhubung. Hubungkan akun Muse dan buat agent Sesi Muse dulu di halaman Agent.
-                </p>
-                <Button size="sm" variant="secondary" className="mt-2.5" onClick={() => { setOpen(false); s.setView('agents'); }}>
-                  Buka halaman Agent
-                </Button>
-              </>
-            )}
-          </div>
-          <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-            <Field label="Nama ruang">
-              <input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} placeholder="Contoh: Rilis v1" />
-            </Field>
-            <Field label="Topik">
-              <input value={topic} onChange={(e) => setTopic(e.target.value)} className={inputCls} placeholder="Ruang kerja untuk apa?" />
-            </Field>
-            <fieldset>
-              <legend className="mb-1.5 font-label text-label-lg text-on-surface">Undang agent</legend>
-              <ul className="space-y-1">
-                {candidates.map((a) => (
-                  <li key={a.id}>
-                    <label className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-sm px-2 hover:bg-surface-container">
-                      <input type="checkbox" checked={picked.has(a.id)} onChange={() => toggle(a.id)} className="h-4 w-4 accent-[var(--primary)]" />
-                      <Avatar agent={a} size={24} />
-                      <span className="font-body text-body-sm text-on-surface">{a.displayName}</span>
-                      <span className="font-mono text-mono-sm text-on-surface-variant">{a.handle}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </fieldset>
-            <div className="flex gap-2">
-              <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Buat ruang</Button>
-              <Dialog.Close asChild><Button variant="ghost">Batalkan</Button></Dialog.Close>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
 
 function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
   const s = useStore();
@@ -296,7 +153,7 @@ function WorkspaceSwitcher() {
   );
 }
 
-export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: { mobileOpen: boolean; onClose: () => void; collapsed: boolean; onToggleCollapsed: () => void }) {
+export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onCreateRoom }: { mobileOpen: boolean; onClose: () => void; collapsed: boolean; onToggleCollapsed: () => void; onCreateRoom: () => void }) {
   const rail = collapsed; // rail ikon hanya berlaku ≥lg; drawer <lg selalu penuh
   const hideRail = rail ? 'lg:hidden' : '';
   const s = useStore();
@@ -342,7 +199,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
         className={cx(
           // pb mobile: ruang untuk bottom nav + safe-area agar footer
           // pengguna tidak tertutup navigasi bawah.
-          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-[transform,width] duration-[var(--motion-enter)] ease-[var(--ease-enter)] max-md:pb-[calc(4rem+env(safe-area-inset-bottom))]',
+          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-[transform,width] duration-[var(--motion-enter)] ease-[var(--ease-enter)] max-md:pb-[calc(4.75rem+env(safe-area-inset-bottom))]',
           'lg:static lg:translate-x-0',
           rail && 'lg:w-16',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
@@ -389,11 +246,12 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
           </button>
 
           <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
-            {/* Ruang/Tugas/Memori sudah ada di bottom nav mobile — drawer
-                mobile fokus ke Agent/Perangkat/Persetujuan/Pengaturan. */}
+            {/* Ruang/Tugas ada di bottom nav mobile — disembunyikan di
+                drawer mobile. Memori tidak lagi di bottom nav, jadi
+                ditampilkan di sini agar tetap bisa dijangkau. */}
             {navItem('ruang', 'chat', 'Ruang', MessageSquare, undefined, true, true)}
             {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined, true, true)}
-            {navItem('memori', 'memory', 'Memori', Brain, undefined, true, true)}
+            {navItem('memori', 'memory', 'Memori', Brain)}
             {navItem('agent', 'agents', 'Agent', Bot)}
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
             {navItem('persetujuan', 'chat', 'Persetujuan', ShieldCheck, pendingApprovals > 0 ? <NumericBadge value={pendingApprovals} label={`${pendingApprovals} persetujuan menunggu`} /> : undefined, false)}
@@ -401,11 +259,11 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: {
           </ul>
         </div>
 
-        <div className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
-          <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
+        <div id="drawer-scroll" className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
+          <div id="ruang-aktif" className="flex flex-col gap-1 border-t border-outline-variant pt-2">
             <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
               <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>Ruang Aktif</span>
-              <CreateRoomDialog />
+              <IconButton label="Buat ruang baru" onClick={onCreateRoom}><Plus size={16} /></IconButton>
             </div>
             {s.loading ? <SkeletonRows rows={4} /> : (
               <ul className="space-y-0.5">

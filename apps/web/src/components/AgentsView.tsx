@@ -171,9 +171,17 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function AgentsView() {
+export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boolean; onCreateHandled?: () => void } = {}) {
   const s = useStore();
   const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    if (!openCreate) return;
+    setAdding(true);
+    onCreateHandled?.();
+    const t = setTimeout(() => document.getElementById('tambah-agent')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+    return () => clearTimeout(t);
+  }, [openCreate, onCreateHandled]);
   const [testing, setTesting] = useState<string | null>(null);
   const [openingRoom, setOpeningRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
@@ -282,7 +290,7 @@ export function AgentsView() {
           </section>
         )}
 
-        {adding && <div className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
+        {adding && <div id="tambah-agent" className="mt-4"><AddAgentForm onDone={() => setAdding(false)} /></div>}
 
         {agents.length === 0 ? (
           <EmptyState title="Belum ada agent" body="Tambahkan agent pertama: API model, CLI lokal, Sesi Muse, atau Gemini CLI." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />

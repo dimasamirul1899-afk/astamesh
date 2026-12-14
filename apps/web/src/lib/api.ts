@@ -268,6 +268,14 @@ export interface AstaClient {
   listMessages(roomId: string, afterSeq?: number): Promise<Message[]>;
   sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message>;
   listTasks(): Promise<Task[]>;
+  createTask(input: {
+    roomId: string;
+    title: string;
+    ownerAgent?: string | null;
+    verifierAgent?: string | null;
+    acceptanceCriteria?: string[];
+    expectedOutputs?: string[];
+  }): Promise<Task>;
   getTask(id: string): Promise<Task>;
   submitEvidence(taskId: string, kind: string, payload: string): Promise<Task>;
   verifyTask(taskId: string): Promise<Task>;
@@ -757,6 +765,30 @@ class EngineClient implements AstaClient {
   async listTasks(): Promise<Task[]> {
     const r = await this.req<{ tasks: Raw[] }>('/api/tasks');
     return r.tasks.map((t) => mapTask(t));
+  }
+
+  async createTask(input: {
+    roomId: string;
+    title: string;
+    ownerAgent?: string | null;
+    verifierAgent?: string | null;
+    acceptanceCriteria?: string[];
+    expectedOutputs?: string[];
+  }): Promise<Task> {
+    const r = await this.req<{ task: Raw }>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: input.roomId,
+        title: input.title,
+        ownerAgent: input.ownerAgent ?? null,
+        verifierAgent: input.verifierAgent ?? null,
+        contract: {
+          acceptanceCriteria: input.acceptanceCriteria ?? [],
+          expectedOutputs: input.expectedOutputs ?? [],
+        },
+      }),
+    });
+    return mapTask(r.task);
   }
 
   async getTask(id: string): Promise<Task> {

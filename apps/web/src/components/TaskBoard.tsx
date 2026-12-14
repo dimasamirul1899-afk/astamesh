@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, FileText, Play, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, FileText, Play, Plus, ShieldCheck, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, inputCls } from './ui';
 import { TASK_STATUS_LABEL } from './RightPanel';
@@ -203,15 +203,110 @@ function TaskDetail({ task }: { task: Task }) {
   );
 }
 
-export function TaskBoard() {
+function CreateTaskDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const s = useStore();
+  const [title, setTitle] = useState('');
+  const [roomId, setRoomId] = useState('');
+  const [ownerId, setOwnerId] = useState('');
+  const [verifierId, setVerifierId] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const [busy, setBusy] = useState(false);
+  const nonHuman = s.agents.filter((a) => a.kind !== 'human');
+
+  useEffect(() => {
+    if (!open) return;
+    setRoomId((cur) => cur || s.activeRoomId || s.rooms[0]?.id || '');
+  }, [open, s.activeRoomId, s.rooms]);
+
+  if (!open) return null;
+
+  const lines = (v: string) => v.split('\n').map((x) => x.trim()).filter(Boolean);
+
+  const submit = async () => {
+    if (!title.trim() || !roomId) return;
+    setBusy(true);
+    try {
+      const task = await s.client.createTask({
+        roomId,
+        title: title.trim(),
+        ownerAgent: ownerId || null,
+        verifierAgent: verifierId && verifierId !== ownerId ? verifierId : null,
+        acceptanceCriteria: lines(criteria),
+      });
+      s.toast(`Tugas "${task.title}" dibuat.`, 'success');
+      setTitle(''); setCriteria(''); setOwnerId(''); setVerifierId('');
+      onClose();
+      s.retryLoad();
+      s.setSelectedTaskId(task.id);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal membuat tugas.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center" role="dialog" aria-modal="true" aria-label="Buat tugas baru">
+      <div className="overlay-enter max-h-[92dvh] w-full max-w-lg overflow-y-auto glass-panel rounded-t-xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-xl">
+        <div className="flex items-start gap-3">
+          <h2 className="flex-1 font-title text-title-md text-on-surface">Tugas baru</h2>
+          <IconButton label="Tutup dialog tugas baru" onClick={onClose}><X size={18} /></IconButton>
+        </div>
+        <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <Field label="Judul tugas">
+            <input value={title} onChange={(e) => setTitle(e.target.value)} required className={inputCls} placeholder="Contoh: Audit keamanan endpoint login" />
+          </Field>
+          <Field label="Ruang">
+            <select value={roomId} onChange={(e) => setRoomId(e.target.value)} required className={inputCls}>
+              {s.rooms.length === 0 && <option value="">Belum ada ruang</option>}
+              {s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Owner (pengerja)">
+              <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)} className={inputCls}>
+                <option value="">Belum ditugaskan</option>
+                {nonHuman.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+              </select>
+            </Field>
+            <Field label="Verifier" hint="Harus berbeda dari owner.">
+              <select value={verifierId} onChange={(e) => setVerifierId(e.target.value)} className={inputCls}>
+                <option value="">Belum ditentukan</option>
+                {nonHuman.filter((a) => a.id !== ownerId).map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+              </select>
+            </Field>
+          </div>
+          <Field label="Kriteria penerimaan" hint="Satu kriteria per baris (opsional).">
+            <textarea value={criteria} onChange={(e) => setCriteria(e.target.value)} rows={3} className={`${inputCls} h-auto py-2`} placeholder={'Tes hijau\nTidak ada regresi'} />
+          </Field>
+          <div className="flex gap-2">
+            <Button type="submit" variant="primary" disabled={busy || !title.trim() || !roomId}>{busy ? 'Membuat…' : 'Buat tugas'}</Button>
+            <Button type="button" variant="ghost" onClick={onClose}>Batalkan</Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function TaskBoard({ openCreate, onCreateHandled }: { openCreate?: boolean; onCreateHandled?: () => void } = {}) {
+  const s = useStore();
+  const [createOpen, setCreateOpen] = useState(false);
   const selected = useMemo(() => s.tasks.find((t) => t.id === s.selectedTaskId), [s.tasks, s.selectedTaskId]);
   const doneToday = s.tasks.filter((t) => t.status === 'completed').length;
+
+  useEffect(() => {
+    if (!openCreate) return;
+    setCreateOpen(true);
+    onCreateHandled?.();
+  }, [openCreate, onCreateHandled]);
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
       <div className="page-fluid py-5">
         <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+          <Button variant="primary" className="ml-auto max-md:order-first max-md:ml-0" onClick={() => setCreateOpen(true)}>
+            <Plus size={15} aria-hidden /> Tugas baru
+          </Button>
           <div>
             <p className="font-display text-display-sm text-on-surface tnum">{doneToday}</p>
             <p className="mt-1 font-label text-label-sm text-on-surface-variant">tugas selesai</p>
@@ -242,6 +337,7 @@ export function TaskBoard() {
         </div>
       </div>
       {selected && <TaskDetail task={selected} />}
+      <CreateTaskDialog open={createOpen} onClose={() => setCreateOpen(false)} />
     </div>
   );
 }
