@@ -13,7 +13,10 @@ import { WebSocket } from 'ws';
 import type { CDPSession } from 'playwright-core';
 import { hasHatchSession, type MuseSessionManager } from './muse-accounts.js';
 
-export const REMOTE_LOGIN_VIEWPORT = { width: 1280, height: 800 } as const;
+// Viewport kecil + kualitas rendah: jendela ini hanya cadangan web,
+// login utama kini lokal di aplikasi user. Frame yang lebih ringan
+// menjaga VPS kecil tetap responsif.
+export const REMOTE_LOGIN_VIEWPORT = { width: 960, height: 600 } as const;
 export const REMOTE_LOGIN_BUSY_MESSAGE = 'Antrean login penuh, coba lagi sebentar lagi.';
 
 export class RemoteLoginBusyError extends Error {
@@ -180,7 +183,7 @@ export class RemoteLoginManager {
     try {
       await cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 55,
+        quality: 40,
         maxWidth: REMOTE_LOGIN_VIEWPORT.width,
         maxHeight: REMOTE_LOGIN_VIEWPORT.height,
         everyNthFrame: 1,
@@ -193,11 +196,11 @@ export class RemoteLoginManager {
 
     this.sendStatus(session, 'waiting');
     // Screencast headless tidak selalu memancarkan frame untuk halaman
-    // statis; bila tidak ada frame >1,2 dtk, kirim tangkapan layar CDP
+    // statis; bila tidak ada frame >2,5 dtk, kirim tangkapan layar CDP
     // sebagai frame cadangan agar klien selalu melihat halaman.
     session.frameTimer = setInterval(() => {
-      if (session.finished || Date.now() - session.lastFrameAt < 1200) return;
-      void cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 55 })
+      if (session.finished || Date.now() - session.lastFrameAt < 2500) return;
+      void cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 40 })
         .then((shot) => {
           if (session.finished || session.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
           session.lastFrameAt = Date.now();

@@ -13,6 +13,7 @@ import {
   createGeminiCliAccountSchema,
   createMuseAccountSchema,
   importMuseCookiesSchema,
+  importMuseSessionSchema,
   museDefaultVpnSchema,
   museNetworkSchema,
   deviceExecSchema,
@@ -244,7 +245,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.9.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.10.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -541,7 +542,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.9.0',
+    version: '0.10.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -828,6 +829,48 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const parsed = importMuseCookiesSchema.safeParse(req.body);
       if (!parsed.success) return zodFail(reply, parsed.error.issues);
       return { account: await muse.importCookies(id, parsed.data.cookies, req.auth!.userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  // Impor sesi dari aplikasi pemilik akun: cookie hasil login lokal di
+  // perangkat user. Server hanya menyimpan cookie terenkripsi; status
+  // 'expired' pada respons berarti cookie ditolak muse.ai dan
+  // aplikasi menawarkan sinkron profil.
+  app.post('/api/muse-accounts/:id/session-import', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = muse.getAccount(id, req.auth!.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Impor sesi tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.');
+      }
+      const parsed = importMuseSessionSchema.safeParse(req.body);
+      if (!parsed.success) return zodFail(reply, parsed.error.issues);
+      return { account: await muse.importSessionCookies(id, parsed.data.cookies, req.auth!.userId) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  // Sinkron profil Chromium (tar.gz mentah) dari aplikasi pemilik akun:
+  // cadangan bila cookie saja tidak diterima muse.ai.
+  app.post('/api/muse-accounts/:id/profile-sync', {
+    preHandler: sessionOnly,
+    bodyLimit: 80 * 1024 * 1024,
+  }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = muse.getAccount(id, req.auth!.userId);
+      if (!existing) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      if (existing.manualOnly) {
+        return fail(reply, 410, 'Sinkron profil tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.');
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return fail(reply, 400, 'Arsip profil kosong. Kirim tar.gz profil Chromium sebagai body mentah.');
+      }
+      return { account: await muse.syncProfile(id, req.body, req.auth!.userId) };
     } catch (err) {
       return museFail(reply, err);
     }

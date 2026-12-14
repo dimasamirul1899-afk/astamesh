@@ -296,6 +296,8 @@ export interface AstaClient {
   museRemoteLoginWsUrl(id: string): string;
   adoptManualMuse(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
+  importMuseSession(id: string, cookies: import('./native-login').NativeCookie[]): Promise<MuseAccount>;
+  engineConnection(): { baseUrl: string; token: string };
   testMuseAccount(id: string): Promise<MuseAccount>;
   setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
   updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
@@ -915,6 +917,7 @@ class EngineClient implements AstaClient {
       label: str(raw.label),
       status: str(raw.status, 'disconnected') as MuseAccount['status'],
       manualOnly: raw.manualOnly === true,
+      sessionMode: raw.sessionMode === 'cookie' ? 'cookie' : 'profile',
       lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
@@ -978,6 +981,21 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({ cookies }),
     });
     return this.mapMuseAccount(r.account);
+  }
+
+  async importMuseSession(id: string, cookies: import('./native-login').NativeCookie[]): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/session-import`, {
+      method: 'POST',
+      body: JSON.stringify({ cookies }),
+    });
+    return this.mapMuseAccount(r.account);
+  }
+
+  engineConnection(): { baseUrl: string; token: string } {
+    return {
+      baseUrl: this.cfg.baseUrl.replace(/\/$/, '') || window.location.origin,
+      token: this.cfg.token,
+    };
   }
 
   async testMuseAccount(id: string): Promise<MuseAccount> {

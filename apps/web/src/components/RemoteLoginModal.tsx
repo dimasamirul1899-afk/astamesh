@@ -9,7 +9,7 @@ import { useStore } from '../lib/store';
 import { Button } from './ui';
 import type { MuseAccount } from '../lib/types';
 
-const VIEWPORT = { width: 1280, height: 800 };
+const VIEWPORT = { width: 960, height: 600 };
 
 type RemoteStatus = 'starting' | 'waiting' | 'connected' | 'timeout' | 'error';
 
@@ -192,7 +192,7 @@ export function RemoteLoginModal({ account, onConnected, onClose }: {
           role="application"
           aria-label="Jendela browser muse.ai"
           className="relative w-full touch-none overflow-hidden rounded-md border border-outline-variant bg-black outline-none focus:ring-2 focus:ring-primary/40"
-          style={{ aspectRatio: '1280 / 800' }}
+          style={{ aspectRatio: '960 / 600' }}
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onPointerMove={onPointerMove}

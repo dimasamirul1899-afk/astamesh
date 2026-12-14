@@ -18,6 +18,8 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
+mod muse_login;
+
 const REMOTE_ENGINE_URL: &str = "https://mesh.astastore.id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +126,7 @@ fn engine_healthy(url: &str) -> bool {
 /// Chrome/Edge/Brave yang umum. Tanpa ini pengguna harus menyetel env var
 /// sendiri, dan setx tidak terbaca aplikasi yang diluncurkan dari
 /// Explorer/tray sampai logoff — login manual gagal di percobaan pertama.
-fn detect_browser_path() -> Option<String> {
+pub(crate) fn detect_browser_path() -> Option<String> {
     if let Ok(path) = std::env::var("ASTAMESH_MUSE_BROWSER_PATH") {
         let trimmed = path.trim().to_string();
         if !trimmed.is_empty() {
@@ -441,7 +443,14 @@ pub fn run() {
                 pending_token: None,
             }),
         })
-        .invoke_handler(tauri::generate_handler![get_engine_info, set_engine_mode_command])
+        .manage(muse_login::MuseLoginState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_engine_info,
+            set_engine_mode_command,
+            muse_login::muse_login_cookies,
+            muse_login::muse_login_cancel,
+            muse_login::muse_profile_sync
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = load_settings(&handle);

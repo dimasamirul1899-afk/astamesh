@@ -109,6 +109,11 @@ export function buildApp(opts: AppOptions): BuiltApp {
   });
   // Serve the built SPA same-origin when present (web deployment + Electron sidecar).
   void registerStatic(app);
+  // Arsip profil Chromium (sinkron profil dari aplikasi): body biner
+  // mentah, dibatasi di route.
+  app.addContentTypeParser(['application/gzip', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => {
+    done(null, body);
+  });
   // Treat empty JSON bodies as {} (POST actions like /start send no body).
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
     const text = typeof body === 'string' ? body : '';

@@ -1,21 +1,29 @@
-// Muse session accounts: per-user Muse accounts driven through a
-// persistent Chromium profile per account (Playwright/CDP DOM, v1).
-// Every AstaMesh user connects their own Muse account; accounts are
-// scoped to their owning user (user_id) and never visible to others.
+// Muse session accounts: per-user Muse accounts driven through
+// Chromium (Playwright/CDP DOM, v1). Every AstaMesh user connects their
+// own Muse account; accounts are scoped to their owning user (user_id)
+// and never visible to others.
+//
+// Session storage has two modes (session_mode):
+// - 'cookie': the engine stores only the session cookies (encrypted
+//   vault). Login happens in the user's own app on their device; the
+//   brain opens an ephemeral browser per send and closes it after.
+// - 'profile': a persistent Chromium profile on the engine (remote
+//   login, local adoption, or a profile synced from the user's app).
 //
 // Hard boundaries (docs/MUSE-BRAIN-DESIGN.md): only accounts owned by the
 // connecting user, logged in manually by that user. No automated account
 // creation, no account selling, no referral abuse. Cookies live in the
-// Chromium profile plus an encrypted vault backup; they never appear in
-// API responses, UI, or logs.
+// encrypted vault (and the profile in profile mode); they never appear
+// in API responses, UI, or logs.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate } from '@astamesh/core';
+import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode } from '@astamesh/core';
 import { tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser, vpnBrowserArgs } from './muse-manual-browser.js';
+import { extractProfileArchive } from './muse-profile-archive.js';
 import { MuseVpn, checkMuseRoute, fetchEgressIp, parseVpnProfile, type MuseRoute } from './muse-vpn.js';
 
 // ---------------------------------------------------------------- errors
@@ -204,6 +212,49 @@ export function hasHatchSession(cookies: { name: string; value: string }[]): boo
   return cookies.some((c) => c.name === 'hatch_sess' && c.value.length > 0);
 }
 
+/**
+ * Normalisasi daftar cookie dari aplikasi pemilik akun (login lokal di
+ * perangkatnya) menjadi ParsedCookie. Atribut yang tidak dikirim
+ * aplikasi (mis. Android CookieManager hanya memberi name=value)
+ * diberi nilai aman: domain host dasar, path /, secure untuk https.
+ */
+export function parseSessionCookiesInput(input: unknown, baseUrl: string): ParsedCookie[] {
+  if (!Array.isArray(input)) throw new Error('daftar cookie tidak valid');
+  let baseHost = '';
+  let baseSecure = true;
+  try {
+    const url = new URL(baseUrl);
+    baseHost = url.hostname.toLowerCase();
+    baseSecure = url.protocol === 'https:';
+  } catch { /* abaikan */ }
+  const out: ParsedCookie[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const c = raw as Record<string, unknown>;
+    const name = typeof c.name === 'string' ? c.name.trim() : '';
+    const value = typeof c.value === 'string' ? c.value : '';
+    if (!name || !value) continue;
+    const domain = typeof c.domain === 'string' && c.domain.trim()
+      ? c.domain.trim().replace(/^\./, '').toLowerCase()
+      : baseHost;
+    const expiresRaw = typeof c.expires === 'number' ? c.expires : undefined;
+    out.push({
+      name,
+      value,
+      domain,
+      path: typeof c.path === 'string' && c.path.startsWith('/') ? c.path : '/',
+      secure: typeof c.secure === 'boolean' ? c.secure : baseSecure,
+      httpOnly: c.httpOnly === true,
+      ...(expiresRaw && expiresRaw > 0 ? { expires: Math.floor(expiresRaw) } : {}),
+      ...(normalizeSameSite(c.sameSite as string | undefined)
+        ? { sameSite: normalizeSameSite(c.sameSite as string | undefined) }
+        : {}),
+    });
+  }
+  if (out.length === 0) throw new Error('tidak ada cookie valid dari aplikasi');
+  return out;
+}
+
 // ---------------------------------------------------------------- queue
 
 /** Serializes work per key: concurrency 1 per Muse account. */
@@ -379,6 +430,7 @@ interface AccountRow {
   last_error: string | null;
   created_at: string;
   network_mode: string;
+  session_mode?: string | null;
 }
 
 // Reserved, non-agent namespace. Generic brain API key lookups also read
@@ -420,6 +472,7 @@ export class MuseSessionManager {
   private readonly vpn = new MuseVpn();
   private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct'; egressIp: string; elapsedMs: number }>>();
   private live = new Map<string, LiveSession>();
+  private ephemeralOpen = new Set<string>();
   private launching = new Map<string, Promise<LiveSession>>();
   private remoteLoginOpen = new Set<string>();
   private queue = new SerialQueue();
@@ -523,12 +576,22 @@ export class MuseSessionManager {
     return row;
   }
 
+  private sessionModeOf(r: AccountRow): MuseSessionMode {
+    return r.session_mode === 'cookie' ? 'cookie' : 'profile';
+  }
+
+  private setSessionMode(id: string, mode: MuseSessionMode): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE muse_accounts SET session_mode = ? WHERE id = ?').run(mode, id);
+  }
+
   private toInfo(r: AccountRow): MuseAccountInfo {
     return {
       id: r.id,
       label: r.label,
       status: r.status as MuseAccountStatus,
       manualOnly: existsSync(join(r.profile_dir, MANUAL_PROFILE_MARKER)),
+      sessionMode: this.sessionModeOf(r),
       lastCheckedAt: r.last_checked_at,
       lastError: r.last_error,
       createdAt: r.created_at,
@@ -549,7 +612,7 @@ export class MuseSessionManager {
   }
 
   private ensureIdle(id: string): void {
-    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id)) {
+    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) {
       throw new MuseBrainError('busy', 'Tunggu tes selesai dan tutup browser slot sebelum mengubah jaringan.');
     }
   }
@@ -707,6 +770,100 @@ export class MuseSessionManager {
     return session;
   }
 
+  /**
+   * Browser efemeral untuk akun mode cookie: konteks baru tanpa profil
+   * persisten, cookie sesi dimuat dari vault, ditutup setelah dipakai.
+   * Engine tidak menyimpan profil Chromium untuk akun mode ini.
+   */
+  private async launchEphemeral(id: string): Promise<{ session: LiveSession; release: () => Promise<void> }> {
+    if (this.closed) throw new MuseBrainError('aborted', museErrorMessage('aborted'));
+    const row = this.row(id);
+    if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+    if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+      throw new MuseBrainError('unknown', 'Slot login manual tidak dapat digunakan sebagai otak agent. Gunakan akun mode otak agent — login dari form Tambah Agent.');
+    }
+    let chromium: typeof import('playwright-core').chromium;
+    try {
+      chromium = (await import('playwright-core')).chromium;
+    } catch {
+      throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
+    }
+    const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
+    const route = await this.prepareRoute(row, this.baseUrl());
+    let browser: Awaited<ReturnType<typeof chromium.launch>>;
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
+      });
+    } catch (err) {
+      await route?.close();
+      throw new MuseBrainError(
+        'unknown',
+        `Chromium gagal diluncurkan (${String(err).slice(0, 200)}). Set ASTAMESH_CHROMIUM_PATH bila perlu.`,
+      );
+    }
+    this.ephemeralOpen.add(id);
+    let context: BrowserContext;
+    try {
+      context = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+      });
+      const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+      if (backup) {
+        try {
+          const restored = filterMuseCookies(parseCookiesInput(backup), this.baseUrl());
+          if (restored.length > 0) await context.addCookies(restored.map((c) => this.toPlaywrightCookie(c)));
+        } catch {
+          this.log(`[muse] cookie sesi akun ${id} tidak bisa dimuat`);
+        }
+      }
+      const page = await context.newPage();
+      await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      let released = false;
+      const release = async (): Promise<void> => {
+        if (released) return;
+        released = true;
+        this.ephemeralOpen.delete(id);
+        await context.close().catch(() => {});
+        await browser.close().catch(() => {});
+        await route?.close().catch(() => {});
+      };
+      return { session: { context, page, route }, release };
+    } catch (err) {
+      this.ephemeralOpen.delete(id);
+      await browser.close().catch(() => {});
+      await route?.close().catch(() => {});
+      throw err;
+    }
+  }
+
+  /**
+   * Ambil sesi browser sesuai mode akun. Mode profil memakai sesi live
+   * persisten (release = no-op); mode cookie membuat browser efemeral
+   * baru yang wajib ditutup lewat release().
+   */
+  private async acquireSession(id: string): Promise<{ session: LiveSession; release: () => Promise<void> }> {
+    const row = this.row(id);
+    if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+    if (this.sessionModeOf(row) === 'cookie') return this.launchEphemeral(id);
+    const session = await this.launch(id);
+    return { session, release: async () => {} };
+  }
+
+  /** Cookie sesi tersimpan di vault untuk akun ini (mode cookie). */
+  private vaultSessionCookies(id: string): ParsedCookie[] {
+    const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+    if (!backup) return [];
+    try {
+      return filterMuseCookies(parseCookiesInput(backup), this.baseUrl());
+    } catch {
+      return [];
+    }
+  }
+
   private toPlaywrightCookie(c: ParsedCookie): {
     name: string;
     value: string;
@@ -770,6 +927,8 @@ export class MuseSessionManager {
    */
   async startConnect(id: string, userId?: string): Promise<MuseAccountInfo> {
     this.ownedRow(id, userId);
+    // Jalur ini membuka browser pada profil engine (engine lokal).
+    this.setSessionMode(id, 'profile');
     this.setStatus(id, 'connecting');
     this.connectAbort.get(id)?.abort();
     const abort = new AbortController();
@@ -805,18 +964,69 @@ export class MuseSessionManager {
     return this.importParsedCookies(id, filtered);
   }
 
-  /** Shared tail of cookie import: session check, inject, back up, verify. */
+  /**
+   * Shared tail of cookie import: simpan cookie ke vault, jadikan akun
+   * mode cookie, lalu verifikasi lewat browser efemeral. Verifikasi
+   * inilah bukti cookie bisa dipakai engine; bila muse.ai menolaknya
+   * (sesi terikat profil perangkat), status menjadi expired dan
+   * aplikasi menawarkan sinkron profil.
+   */
   private async importParsedCookies(id: string, filtered: ParsedCookie[]): Promise<MuseAccountInfo> {
     if (!hasHatchSession(filtered)) {
       throw new Error(
         'Cookie sesi hatch_sess untuk muse.ai tidak ditemukan di impor. Ekspor cookie dari browser yang sudah login muse.ai lalu coba lagi.',
       );
     }
+    await this.closeLiveSession(id);
     this.setStatus(id, 'connecting');
-    const session = await this.launch(id);
-    await session.context.addCookies(filtered.map((c) => this.toPlaywrightCookie(c)));
     this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
-    await session.page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    this.setSessionMode(id, 'cookie');
+    return this.verify(id);
+  }
+
+  /**
+   * Impor sesi dari aplikasi pemilik akun: cookie hasil login lokal di
+   * perangkat user. Cookie hanya disimpan terenkripsi di vault dan
+   * tidak pernah dicatat atau dikembalikan.
+   */
+  async importSessionCookies(id: string, input: unknown, userId?: string): Promise<MuseAccountInfo> {
+    this.ownedRow(id, userId);
+    const filtered = filterMuseCookies(parseSessionCookiesInput(input, this.baseUrl()), this.baseUrl());
+    return this.importParsedCookies(id, filtered);
+  }
+
+  /**
+   * Sinkron profil Chromium dari aplikasi pemilik akun (cadangan bila
+   * cookie saja tidak diterima muse.ai). Arsip diekstrak ke staging,
+   * isinya menukar profil brain akun; folder manual-browser dipertahankan.
+   */
+  async syncProfile(id: string, archive: Buffer, userId?: string): Promise<MuseAccountInfo> {
+    const row = this.ownedRow(id, userId);
+    if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+      throw new Error('Sinkron profil tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.');
+    }
+    this.connectAbort.get(id)?.abort();
+    this.connectAbort.delete(id);
+    await this.manualBrowser.close(id).catch(() => {});
+    await this.closeLiveSession(id);
+    if (this.ephemeralOpen.has(id) || this.launching.has(id) || this.remoteLoginOpen.has(id)) {
+      throw new MuseBrainError('busy', 'Tunggu aktivitas browser akun ini selesai sebelum sinkron profil.');
+    }
+    const staging = `${row.profile_dir}.sync-${uuidv7()}`;
+    try {
+      mkdirSync(staging, { recursive: true, mode: 0o700 });
+      extractProfileArchive(archive, staging);
+      this.setStatus(id, 'connecting');
+      mkdirSync(row.profile_dir, { recursive: true });
+      for (const entry of readdirSync(row.profile_dir)) {
+        if (entry === 'manual-browser' || entry === MANUAL_PROFILE_MARKER) continue;
+        rmSync(join(row.profile_dir, entry), { recursive: true, force: true });
+      }
+      cpSync(staging, row.profile_dir, { recursive: true });
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+    this.setSessionMode(id, 'profile');
     return this.verify(id);
   }
 
@@ -902,6 +1112,7 @@ export class MuseSessionManager {
       filter: (src) => !skip.has(src.split(/[\\/]/).pop() ?? ''),
     });
     this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+    this.setSessionMode(id, 'profile');
     return this.verify(id);
   }
 
@@ -917,7 +1128,7 @@ export class MuseSessionManager {
 
   /**
    * Buka konteks browser khusus login jarak jauh pada profil akun otak
-   * agent: viewport 1280×800, headless, rute jaringan akun dihormati.
+   * agent: viewport 960×600, headless, rute jaringan akun dihormati.
    * Sesi brain live dan browser slot akun yang sama ditutup dulu agar
    * profil tidak terkunci dua proses. Pemanggil wajib memanggil close()
    * pada handle yang dikembalikan.
@@ -954,7 +1165,7 @@ export class MuseSessionManager {
         headless: true,
         ...(executablePath ? { executablePath } : {}),
         ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
-        viewport: { width: 1280, height: 800 },
+        viewport: { width: 960, height: 600 },
         args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
       });
     } catch (err) {
@@ -984,8 +1195,9 @@ export class MuseSessionManager {
     }
   }
 
-  /** Selesaikan login jarak jauh: verifikasi sesi yang baru terbentuk. */
+  /** Selesaikan login jarak jauh: sesi hidup di profil engine. */
   async completeRemoteLogin(id: string, userId: string): Promise<MuseAccountInfo> {
+    this.setSessionMode(id, 'profile');
     return this.verify(id, userId);
   }
 
@@ -1061,8 +1273,11 @@ export class MuseSessionManager {
   async verify(id: string, userId?: string): Promise<MuseAccountInfo> {
     this.ownedRow(id, userId);
     return this.queue.run(id, async () => {
+      let release: (() => Promise<void>) | null = null;
       try {
-        const session = await this.launch(id);
+        const acquired = await this.acquireSession(id);
+        release = acquired.release;
+        const session = acquired.session;
         const cookies = await session.context.cookies().catch(() => []);
         if (!hasHatchSession(cookies)) {
           this.setStatus(id, 'expired', museErrorMessage('session_expired'));
@@ -1076,7 +1291,7 @@ export class MuseSessionManager {
         const reply = await this.doSend(id, 'Balas persis: OK', {
           threadMode: 'side',
           timeoutMs: 90_000,
-        });
+        }, session);
         if (!/\bOK\b/.test(reply)) {
           this.setStatus(id, 'error', 'Pesan tes tidak dijawab sesuai harapan.');
           return this.getAccount(id)!;
@@ -1090,6 +1305,8 @@ export class MuseSessionManager {
           code === 'session_expired' ? 'expired' : code === 'quota_exhausted' ? 'quota_exhausted' : 'error';
         this.setStatus(id, status, err instanceof Error ? err.message : String(err));
         return this.getAccount(id)!;
+      } finally {
+        await release?.().catch(() => {});
       }
     });
   }
@@ -1099,6 +1316,19 @@ export class MuseSessionManager {
     const info = this.getAccount(id);
     if (!info) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
     if (info.status === 'quota_exhausted') return info;
+    // Mode cookie: cukup periksa vault — tidak perlu membuka browser
+    // hanya untuk cek awal; kirim efemeral yang membuktikan sesi hidup.
+    if (info.sessionMode === 'cookie') {
+      if (!hasHatchSession(this.vaultSessionCookies(id))) {
+        this.setStatus(id, 'expired', museErrorMessage('session_expired'));
+        return this.getAccount(id)!;
+      }
+      if (info.status === 'expired' || info.status === 'error') {
+        this.setStatus(id, 'connected');
+        return this.getAccount(id)!;
+      }
+      return info;
+    }
     try {
       const session = await this.launch(id);
       const cookies = await session.context.cookies().catch(() => []);
@@ -1251,11 +1481,31 @@ export class MuseSessionManager {
     }
   }
 
-  private async doSend(id: string, prompt: string, opts: MuseSendOptions): Promise<string> {
+  private async doSend(id: string, prompt: string, opts: MuseSendOptions, provided?: LiveSession): Promise<string> {
     const selectors = opts.selectors ?? DEFAULT_MUSE_SELECTORS;
     const timeoutMs = opts.timeoutMs ?? 240_000;
     const pollMs = this.opts.pollMs ?? 350;
-    const session = await this.launch(id);
+    // Mode cookie: browser efemeral per kirim, ditutup di finally.
+    // Mode profil: sesi live persisten. Sesi yang diberikan pemanggil
+    // (verify) tidak ditutup di sini.
+    const acquired = provided ? null : await this.acquireSession(id);
+    const session = provided ?? acquired!.session;
+    try {
+      return await this.doSendOnSession(id, prompt, opts, session, selectors, timeoutMs, pollMs);
+    } finally {
+      await acquired?.release().catch(() => {});
+    }
+  }
+
+  private async doSendOnSession(
+    id: string,
+    prompt: string,
+    opts: MuseSendOptions,
+    session: LiveSession,
+    selectors: MuseSelectors,
+    timeoutMs: number,
+    pollMs: number,
+  ): Promise<string> {
     const { page } = session;
 
     const cookies = await session.context.cookies().catch(() => []);
@@ -1329,7 +1579,7 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = this.row(id, userId);
     if (!row) return false;
-    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
+    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
     const session = this.live.get(id);

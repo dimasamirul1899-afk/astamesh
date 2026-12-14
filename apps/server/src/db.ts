@@ -624,6 +624,9 @@ function migrateEmailVerification(db: Db): void {
  */
 function migrateMuseAccountsOwner(db: Db): void {
   ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT');
+  // Mode sesi: 'cookie' (hanya cookie vault, browser efemeral) atau
+  // 'profile' (profil Chromium persisten). Akun lama = profil.
+  ensureColumn(db, 'muse_accounts', 'session_mode', "TEXT NOT NULL DEFAULT 'profile'");
   const ownerId = bootstrapOwnerId(db);
   const columns = tableColumns(db, 'muse_accounts');
   if (!columns.has('network_mode')) {

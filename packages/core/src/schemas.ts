@@ -277,6 +277,24 @@ export const importMuseCookiesSchema = z.object({
   cookies: z.string().trim().min(1, 'cookie wajib diisi').max(200_000),
 });
 
+/** Satu cookie dari aplikasi pemilik akun (login lokal di perangkatnya). */
+export const museSessionCookieSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  value: z.string().max(8192),
+  domain: z.string().trim().max(255).optional(),
+  path: z.string().trim().max(512).optional(),
+  /** Epoch detik; -1/0 = cookie sesi. */
+  expires: z.number().finite().optional(),
+  httpOnly: z.boolean().optional(),
+  secure: z.boolean().optional(),
+  sameSite: z.string().trim().max(16).optional(),
+});
+
+/** Impor sesi dari aplikasi: daftar cookie muse.ai milik pemilik akun. */
+export const importMuseSessionSchema = z.object({
+  cookies: z.array(museSessionCookieSchema).min(1).max(200),
+});
+
 // ---------- Perangkat & Remote ----------
 
 /** Pairing claim from the device agent (no session; the code is the proof). */

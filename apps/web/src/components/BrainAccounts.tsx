@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, PlugZap, Plus, ShieldCheck, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { detectNativeApp, nativeLoginCancel, nativeLoginCookies, nativeProfileSync, nativeProfileSyncAvailable } from '../lib/native-login';
 import { Button, Chip, Field, inputCls } from './ui';
 import { RemoteLoginModal } from './RemoteLoginModal';
 import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate } from '../lib/types';
@@ -25,7 +26,8 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
 }) {
   const s = useStore();
   const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
-  const [step, setStep] = useState<'idle' | 'waiting'>('idle');
+  const [nativeApp] = useState(() => detectNativeApp());
+  const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer'>('idle');
   const [pending, setPending] = useState<MuseAccount | null>(null);
   const [busy, setBusy] = useState(false);
   const [cookieText, setCookieText] = useState('');
@@ -73,17 +75,71 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
     }, 3000);
   };
 
-  const start = async () => {
+  const ensureAccount = async (): Promise<MuseAccount> => {
+    let account = pending ?? brainAccounts.find((a) => a.status !== 'connected') ?? null;
+    if (!account) {
+      const n = brainAccounts.length + 1;
+      account = await s.client.createMuseAccount(n > 1 ? `Akun Muse ${n}` : 'Akun Muse', 'brain');
+      await refresh().catch(() => {});
+    }
+    setPending(account);
+    return account;
+  };
+
+  // Login lokal di aplikasi: browser login hidup di perangkat user,
+  // cookie sesi diimpor ke engine. Bila cookie ditolak server,
+  // tawarkan sinkron profil (desktop) atau jendela jarak jauh.
+  const nativeStart = async () => {
     setBusy(true);
     setError('');
     try {
-      let account = pending ?? brainAccounts.find((a) => a.status !== 'connected') ?? null;
-      if (!account) {
-        const n = brainAccounts.length + 1;
-        account = await s.client.createMuseAccount(n > 1 ? `Akun Muse ${n}` : 'Akun Muse', 'brain');
-        await refresh().catch(() => {});
+      const account = await ensureAccount();
+      setStep('native');
+      const cookies = await nativeLoginCookies(account.id);
+      const imported = await s.client.importMuseSession(account.id, cookies);
+      await refresh().catch(() => {});
+      if (!finishIfConnected(imported)) {
+        setStep('sync-offer');
+        setError('Login di aplikasi berhasil, tetapi cookie sesinya tidak diterima server. ' +
+          (nativeProfileSyncAvailable()
+            ? 'Sinkronkan profil browser aplikasi agar sesi terbawa utuh.'
+            : 'Gunakan jendela jarak jauh untuk menyelesaikan login.'));
       }
-      setPending(account);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setStep('idle');
+      setError(e.message ?? 'Login Muse di aplikasi gagal.');
+    } finally { setBusy(false); }
+  };
+
+  const syncProfile = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { baseUrl, token } = s.client.engineConnection();
+      await nativeProfileSync(pending.id, baseUrl, token);
+      const list = await refresh();
+      const account = list.find((a) => a.id === pending.id);
+      if (!account || !finishIfConnected(account)) {
+        setError(account?.lastError ?? 'Profil tersinkron tetapi sesi belum terhubung. Coba login lagi.');
+      }
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setError(e.message ?? 'Sinkron profil gagal.');
+    } finally { setBusy(false); }
+  };
+
+  const start = async () => {
+    // Di aplikasi (bukan engine lokal): login native di perangkat user.
+    if (nativeApp && !manualAvailable) {
+      await nativeStart();
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const account = await ensureAccount();
       if (manualAvailable) {
         await s.client.connectMuseAccount(account.id);
         s.toast('Browser Muse dibuka. Login dengan akun Meta milikmu di jendela itu.', 'success');
@@ -148,11 +204,60 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
           <p className="font-body text-body-sm text-on-surface-variant">
             {manualAvailable
               ? 'Klik tombol di bawah — browser akan terbuka langsung ke muse.ai. Login dengan akun Meta milikmu, kembali ke sini, lalu klik "Saya sudah login".'
-              : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
+              : nativeApp
+                ? 'Klik tombol di bawah — login Muse terbuka di aplikasi ini, di perangkatmu sendiri. Selesai login, akun otomatis terhubung.'
+                : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
           </p>
-          <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
-            <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
+              <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
+            </Button>
+            {nativeApp && !manualAvailable && (
+              <button
+                type="button"
+                className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface"
+                onClick={() => { void ensureAccount().then(() => { setStep('waiting'); setRemoteOpen(true); }).catch(() => {}); }}
+              >
+                Cara lain: jendela jarak jauh
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {step === 'native' && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Jendela login Muse terbuka di aplikasi. Selesaikan login di sana (email + verifikasi akun Meta) —
+            begitu sesi terbentuk, akun otomatis terhubung di sini.
+          </p>
+          <Button
+            variant="ghost"
+            onClick={() => { if (pending) void nativeLoginCancel(pending.id); setStep('idle'); }}
+          >
+            Batal
           </Button>
+        </>
+      )}
+      {step === 'sync-offer' && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            {nativeProfileSyncAvailable()
+              ? 'Satu langkah lagi: sinkronkan profil browser aplikasi ke server agar sesi loginmu terbawa utuh.'
+              : 'Di Android, profil browser tidak bisa disinkronkan. Selesaikan login lewat jendela jarak jauh — caranya sama, hanya browsernya di server.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {nativeProfileSyncAvailable() && (
+              <Button variant="primary" disabled={busy} onClick={() => void syncProfile()}>
+                {busy ? 'Menyinkronkan…' : 'Sinkron profil'}
+              </Button>
+            )}
+            <Button variant={nativeProfileSyncAvailable() ? 'ghost' : 'primary'} disabled={busy} onClick={() => { setStep('waiting'); setRemoteOpen(true); }}>
+              Pakai jendela jarak jauh
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setStep('idle')}>
+              Nanti saja
+            </Button>
+          </div>
         </>
       )}
       {step === 'waiting' && manualAvailable && (
@@ -286,6 +391,11 @@ export function MuseAccountsSection() {
 
   const open = async (id: string) => {
     const account = (accounts ?? []).find((a) => a.id === id);
+    // Di aplikasi (bukan engine lokal): login native di perangkat user.
+    if (account && !account.manualOnly && !loginAvailable && detectNativeApp()) {
+      await nativeConnect(account);
+      return;
+    }
     // Web publik + akun otak agent: login lewat jendela browser engine
     // yang ditayangkan (remote login), bukan browser lokal.
     if (account && !account.manualOnly && !loginAvailable) {
@@ -306,6 +416,35 @@ export function MuseAccountsSection() {
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       s.toast(e.message ?? 'Gagal membuka login Muse.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
+  // Login native dari kartu akun: cookie diimpor; bila ditolak server,
+  // desktop menawarkan sinkron profil, Android jatuh ke jendela jarak jauh.
+  const nativeConnect = async (account: MuseAccount) => {
+    setBusyId(account.id);
+    try {
+      const cookies = await nativeLoginCookies(account.id);
+      const imported = await s.client.importMuseSession(account.id, cookies);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === imported.id ? imported : x)));
+      if (imported.status === 'connected') {
+        s.toast(`Akun "${imported.label}" terhubung sebagai otak agent.`, 'success');
+        return;
+      }
+      if (nativeProfileSyncAvailable() && window.confirm('Cookie sesi tidak diterima server. Sinkronkan profil browser aplikasi agar sesi terbawa utuh?')) {
+        const { baseUrl, token } = s.client.engineConnection();
+        await nativeProfileSync(account.id, baseUrl, token);
+        const list = await s.client.listMuseAccounts();
+        setAccounts(list);
+        const synced = list.find((x) => x.id === account.id);
+        s.toast(synced?.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (synced?.lastError ?? 'Sesi belum terhubung.'), synced?.status === 'connected' ? 'success' : 'error');
+        return;
+      }
+      s.toast('Cookie sesi tidak diterima server. Menyelesaikan login lewat jendela jarak jauh.', 'error');
+      setRemoteAccount(imported);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Login Muse di aplikasi gagal.', 'error', e.errorId);
     } finally { setBusyId(null); }
   };
 
@@ -407,6 +546,9 @@ export function MuseAccountsSection() {
                 <span className="font-label text-label-lg text-on-surface">{a.label}</span>
                 <Chip tone={MUSE_STATUS[a.status]?.tone ?? 'neutral'}>{MUSE_STATUS[a.status]?.label ?? a.status}</Chip>
                 {a.manualOnly && <Chip tone="neutral">Slot manual</Chip>}
+                {!a.manualOnly && a.status === 'connected' && (
+                  <Chip tone="neutral">{a.sessionMode === 'cookie' ? 'Sesi cookie' : 'Profil server'}</Chip>
+                )}
                 <span className="ml-auto flex flex-wrap items-center gap-2">
                   {a.status !== 'connected' ? (
                     <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>

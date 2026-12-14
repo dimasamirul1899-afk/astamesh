@@ -377,6 +377,15 @@ export const MUSE_ACCOUNT_STATUSES = [
 ] as const;
 export type MuseAccountStatus = (typeof MUSE_ACCOUNT_STATUSES)[number];
 
+/**
+ * Cara sesi Muse disimpan di engine:
+ * - `cookie`: hanya cookie sesi (terenkripsi di vault); brain membuka
+ *   browser efemeral per kirim, tanpa profil Chromium persisten.
+ * - `profile`: profil Chromium persisten di engine (login jarak jauh,
+ *   adopsi lokal, atau sinkron profil dari aplikasi).
+ */
+export type MuseSessionMode = 'cookie' | 'profile';
+
 /** Public view of a Muse account. Never carries cookies or secrets. */
 export interface MuseAccountInfo {
   id: string;
@@ -384,6 +393,7 @@ export interface MuseAccountInfo {
   status: MuseAccountStatus;
   /** true = slot browser manual saja; false = akun otak agent. */
   manualOnly: boolean;
+  sessionMode: MuseSessionMode;
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;

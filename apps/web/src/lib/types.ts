@@ -237,6 +237,8 @@ export interface MuseAccount {
   status: MuseAccountStatus;
   /** true = slot browser manual saja; false = akun otak agent. */
   manualOnly: boolean;
+  /** cookie = sesi hanya cookie vault; profile = profil Chromium di engine. */
+  sessionMode: 'cookie' | 'profile';
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;
