@@ -370,6 +370,19 @@ CREATE TABLE IF NOT EXISTS muse_accounts (
   created_at TEXT NOT NULL
 );
 
+-- Per-account daily usage estimates (chars/4) from muse-session runs.
+-- Muse exposes no verified remaining-quota API, so only measured usage
+-- is recorded; "sisa" is never invented.
+CREATE TABLE IF NOT EXISTS muse_usage_daily (
+  account_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  tokens_in_est INTEGER NOT NULL DEFAULT 0,
+  tokens_out_est INTEGER NOT NULL DEFAULT 0,
+  messages INTEGER NOT NULL DEFAULT 0,
+  last_active_at TEXT,
+  PRIMARY KEY (account_id, date)
+);
+
 -- Gemini CLI login accounts: per-user property, several accounts per
 -- user allowed. Each account owns a session HOME at
 -- <dbDir>/gemini-cli-home/<accountId>/ holding the CLI's own OAuth

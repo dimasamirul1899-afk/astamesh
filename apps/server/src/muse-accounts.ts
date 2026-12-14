@@ -883,7 +883,63 @@ export class MuseSessionManager {
   // ---- sending ----
 
   async send(id: string, prompt: string, opts: MuseSendOptions = {}): Promise<string> {
-    return this.queue.run(id, () => this.doSend(id, prompt, opts));
+    try {
+      const reply = await this.queue.run(id, () => this.doSend(id, prompt, opts));
+      this.recordUsage(id, Math.ceil(prompt.length / 4), Math.ceil(reply.length / 4));
+      return reply;
+    } catch (err) {
+      this.recordUsage(id, Math.ceil(prompt.length / 4), 0);
+      throw err;
+    }
+  }
+
+  /** Daily usage aggregate (estimates: chars/4). Recorded for every run,
+   * success or failure. Muse provides no verified remaining-quota API,
+   * so "sisa" is never invented — only this measured usage is shown. */
+  private recordUsage(id: string, tokensIn: number, tokensOut: number): void {
+    if (this.closed) return;
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+    try {
+      this.db.prepare(
+        `INSERT INTO muse_usage_daily (account_id, date, tokens_in_est, tokens_out_est, messages, last_active_at)
+         VALUES (?, ?, ?, ?, 1, ?)
+         ON CONFLICT(account_id, date) DO UPDATE SET
+           tokens_in_est = tokens_in_est + excluded.tokens_in_est,
+           tokens_out_est = tokens_out_est + excluded.tokens_out_est,
+           messages = messages + 1,
+           last_active_at = excluded.last_active_at`,
+      ).run(id, date, tokensIn, tokensOut, nowIso());
+    } catch {
+      this.log(`[muse] pencatatan usage akun ${id} gagal`);
+    }
+  }
+
+  usageSummary(id: string, userId: string): {
+    today: { tokensIn: number; tokensOut: number; messages: number };
+    last7Days: { tokensIn: number; tokensOut: number; messages: number };
+    total: { tokensIn: number; tokensOut: number; messages: number };
+    lastActiveAt: string | null;
+  } {
+    this.ownedRow(id, userId);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+    const weekAgo = new Date(Date.now() - 6 * 24 * 3600_000);
+    const weekStart = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(weekAgo);
+    const sum = (from: string | null) => {
+      const row = this.db.prepare(
+        `SELECT COALESCE(SUM(tokens_in_est),0) AS ti, COALESCE(SUM(tokens_out_est),0) AS to_, COALESCE(SUM(messages),0) AS m
+         FROM muse_usage_daily WHERE account_id = ? ${from ? 'AND date >= ?' : ''}`,
+      ).get(...(from ? [id, from] : [id])) as { ti: number; to_: number; m: number };
+      return { tokensIn: row.ti, tokensOut: row.to_, messages: row.m };
+    };
+    const last = this.db.prepare(
+      'SELECT MAX(last_active_at) AS la FROM muse_usage_daily WHERE account_id = ?',
+    ).get(id) as { la: string | null };
+    return {
+      today: sum(today),
+      last7Days: sum(weekStart),
+      total: sum(null),
+      lastActiveAt: last.la,
+    };
   }
 
   private async findFirst(page: Page, selectors: string[], timeoutMs: number) {
@@ -1047,6 +1103,7 @@ export class MuseSessionManager {
     rmSync(row.profile_dir, { recursive: true, force: true });
     this.vault.deleteSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
     this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
+    this.db.prepare('DELETE FROM muse_usage_daily WHERE account_id = ?').run(id);
     this.db.prepare('DELETE FROM muse_accounts WHERE id = ?').run(id);
     return true;
   }

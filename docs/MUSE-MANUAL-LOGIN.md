@@ -37,6 +37,21 @@ rute slot itu (layanan echo IP; bisa diganti lewat
 `ASTAMESH_PROXY_EGRESS_URL`). Mengubah jaringan slot yang browser/sesinya
 sedang terbuka ditolak — tutup dulu browsernya.
 
+## Usage token per kartu akun
+
+Kartu akun menampilkan usage **terpakai** dari aktivitas AstaMesh sendiri:
+estimasi token masuk+keluar (chars/4), jumlah pesan, dan terakhir aktif
+untuk jendela hari ini, 7 hari, dan total — semua diberi label estimasi.
+Angka dicatat per akun per hari (`muse_usage_daily`) setiap run
+muse-session selesai maupun gagal.
+
+**Sisa kuota tidak ditampilkan sebagai angka** karena muse.ai tidak
+menyediakan endpoint usage/limit yang terverifikasi: probe tanpa sesi
+mengembalikan 401 yang identik untuk path nyata maupun path karangan,
+sehingga bentuk respons sisa tidak bisa dibuktikan. Kartu menampilkan
+"Sisa: tidak disediakan Muse" dan mengandalkan status kuota dari deteksi
+brain (Terhubung / Kuota habis / Sesi kedaluwarsa / Belum terhubung).
+
 Slot manual baru tidak dapat menjalankan brain konsumen otomatis. Jika perlu
 respons di room, gunakan adapter API model yang resmi; keluaran API bukan
 akses ke sesi, riwayat, atau langganan Muse pribadi. Profil dan konfigurasi

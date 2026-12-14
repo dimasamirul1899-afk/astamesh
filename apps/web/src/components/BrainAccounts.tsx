@@ -81,7 +81,14 @@ export function MuseAccountsSection() {
           const busy = busyId === a.id;
           return (
             <li key={a.id} className="glass-soft rounded-lg p-3.5">
-              <div className="font-label text-label-lg text-on-surface">{a.label}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-label text-label-lg text-on-surface">{a.label}</span>
+                <Chip tone={MUSE_STATUS[a.status]?.tone ?? 'neutral'}>{MUSE_STATUS[a.status]?.label ?? a.status}</Chip>
+                <Chip tone={a.proxy.mode === 'proxy' ? 'primary' : 'neutral'}>
+                  {a.proxy.mode === 'proxy' ? `Proxy ${a.proxy.host ?? ''}:${a.proxy.port ?? ''}` : 'Langsung'}
+                </Chip>
+              </div>
+              <MuseUsageSection accountId={a.id} />
               <MuseProxySection
                 account={a}
                 onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
@@ -120,6 +127,52 @@ export function MuseAccountsSection() {
         </Button>
       </form>
     </section>
+  );
+}
+
+const MUSE_STATUS: Record<string, { label: string; tone: 'success' | 'warning' | 'error' | 'primary' | 'neutral' }> = {
+  connected: { label: 'Terhubung', tone: 'success' },
+  connecting: { label: 'Menghubungkan…', tone: 'primary' },
+  expired: { label: 'Sesi kedaluwarsa', tone: 'warning' },
+  quota_exhausted: { label: 'Kuota habis', tone: 'error' },
+  disconnected: { label: 'Belum terhubung', tone: 'neutral' },
+  error: { label: 'Error', tone: 'error' },
+};
+
+/** Measured usage estimates (chars/4) from AstaMesh runs. Remaining
+ * quota is not invented: Muse provides no verified usage endpoint. */
+function MuseUsageSection({ accountId }: { accountId: string }) {
+  const s = useStore();
+  const [usage, setUsage] = useState<import('../lib/types').MuseUsage | null>(null);
+  const [note, setNote] = useState<string>('');
+
+  useEffect(() => {
+    let mounted = true;
+    s.client.getMuseUsage(accountId)
+      .then((r) => { if (mounted) { setUsage(r.usage); setNote(r.remainingNote); } })
+      .catch(() => { if (mounted) setUsage(null); });
+    return () => { mounted = false; };
+  }, [s.client, accountId]);
+
+  if (!usage) return null;
+  const fmt = (n: number) => n.toLocaleString('id-ID');
+  const row = (label: string, w: import('../lib/types').MuseUsageWindow) => (
+    <div className="flex flex-wrap gap-x-3">
+      <span className="font-label text-label-sm text-on-surface-variant">{label}</span>
+      <span>{fmt(w.tokensIn + w.tokensOut)} token · {fmt(w.messages)} pesan</span>
+    </div>
+  );
+  return (
+    <div className="mt-2 font-body text-body-sm text-on-surface-variant">
+      <div className="font-label text-label-sm">Usage terpakai (estimasi)</div>
+      {row('Hari ini', usage.today)}
+      {row('7 hari', usage.last7Days)}
+      {row('Total', usage.total)}
+      {usage.lastActiveAt && (
+        <div>Terakhir aktif: {new Date(usage.lastActiveAt).toLocaleString('id-ID')}</div>
+      )}
+      <div>{note}</div>
+    </div>
   );
 }
 

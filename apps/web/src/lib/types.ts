@@ -250,6 +250,19 @@ export interface MuseProxyInfo {
   hasPassword: boolean;
 }
 
+export interface MuseUsageWindow {
+  tokensIn: number;
+  tokensOut: number;
+  messages: number;
+}
+
+export interface MuseUsage {
+  today: MuseUsageWindow;
+  last7Days: MuseUsageWindow;
+  total: MuseUsageWindow;
+  lastActiveAt: string | null;
+}
+
 export interface MuseProxyUpdate {
   mode: 'direct' | 'proxy';
   scheme?: 'socks5' | 'http';

@@ -346,6 +346,44 @@ describe('proxy per slot Muse (API)', () => {
   });
 });
 
+describe('usage token per akun Muse', () => {
+  it('run sukses dan gagal tercatat sebagai estimasi harian', async () => {
+    const muse = built.muse as unknown as { doSend: (id: string, prompt: string) => Promise<string> };
+    const original = muse.doSend.bind(built.muse);
+    muse.doSend = async () => 'jawaban fixture yang cukup panjang';
+    try {
+      await built.muse.send(aniLegacyAccountId, 'prompt uji satu');
+    } finally {
+      muse.doSend = original;
+    }
+    muse.doSend = async () => { throw new Error('fixture gagal'); };
+    try {
+      await expect(built.muse.send(aniLegacyAccountId, 'prompt uji dua yang lebih panjang')).rejects.toThrow('fixture gagal');
+    } finally {
+      muse.doSend = original;
+    }
+    const usage = built.muse.usageSummary(aniLegacyAccountId, ani.user.id);
+    expect(usage.today.messages).toBe(2);
+    expect(usage.today.tokensIn).toBe(Math.ceil('prompt uji satu'.length / 4) + Math.ceil('prompt uji dua yang lebih panjang'.length / 4));
+    expect(usage.today.tokensOut).toBe(Math.ceil('jawaban fixture yang cukup panjang'.length / 4));
+    expect(usage.last7Days.messages).toBe(2);
+    expect(usage.total.messages).toBe(2);
+    expect(usage.lastActiveAt).toBeTruthy();
+  });
+
+  it('API usage hanya milik sendiri; sisa tidak dikarang', async () => {
+    const ok = await api<{ usage: { today: { messages: number } }; remaining: unknown; remainingNote: string }>(
+      'GET', `/api/muse-accounts/${aniLegacyAccountId}/usage`, ani.token,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.json.usage.today.messages).toBe(2);
+    expect(ok.json.remaining).toBeNull();
+    expect(ok.json.remainingNote).toContain('tidak disediakan Muse');
+    expect((await api('GET', `/api/muse-accounts/${aniLegacyAccountId}/usage`, budi.token)).status).toBe(404);
+    expect((await api('GET', `/api/muse-accounts/${aniLegacyAccountId}/usage`, aniAgentToken)).status).toBe(403);
+  });
+});
+
 describe('migrasi muse_accounts lama', () => {
   it('baris lama tanpa user_id diadopsi bootstrap owner', () => {
     const dir = mkdtempSync(join(tmpdir(), 'astamesh-muse-mig-'));

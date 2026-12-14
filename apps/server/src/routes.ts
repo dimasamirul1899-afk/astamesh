@@ -781,6 +781,26 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
+  // Measured usage estimates only. Remaining quota is NOT invented:
+  // muse.ai exposes no verified usage/limit endpoint (unauthenticated
+  // probes return an identical 401 for real and nonsense paths), so the
+  // card shows measured usage + the brain's quota status instead.
+  app.get('/api/muse-accounts/:id/usage', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const account = muse.getAccount(id, req.auth!.userId);
+      if (!account) return fail(reply, 404, 'akun Muse tidak ditemukan');
+      return {
+        usage: muse.usageSummary(id, req.auth!.userId),
+        status: account.status,
+        remaining: null,
+        remainingNote: 'Sisa: tidak disediakan Muse',
+      };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
   // ---- Gemini CLI accounts (per-user, several accounts allowed) ----
   // Each account owns a session HOME under the engine; the CLI's OAuth
   // credential stays in the CLI's own files there and responses only

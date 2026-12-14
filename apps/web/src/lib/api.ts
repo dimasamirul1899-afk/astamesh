@@ -249,6 +249,7 @@ export interface AstaClient {
   testMuseAccount(id: string): Promise<MuseAccount>;
   updateMuseProxy(id: string, update: import('./types').MuseProxyUpdate): Promise<MuseAccount>;
   testMuseProxy(id: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }>;
+  getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
   createGeminiAccount(label: string): Promise<GeminiCliAccount>;
@@ -896,6 +897,10 @@ class EngineClient implements AstaClient {
       method: 'POST',
       body: '{}',
     });
+  }
+
+  async getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }> {
+    return this.req(`/api/muse-accounts/${id}/usage`);
   }
 
   async deleteMuseAccount(id: string): Promise<void> {
