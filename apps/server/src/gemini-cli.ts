@@ -364,7 +364,10 @@ export class GeminiCliService {
     };
   }
 
+  private versionCache: string | null = null;
+
   private readVersion(): Promise<string> {
+    if (this.versionCache) return Promise.resolve(this.versionCache);
     return new Promise((resolve, reject) => {
       const child = this.spawnFn(this.command, ['--version'], {
         env: this.childEnv(this.opts.homeDir),
@@ -374,7 +377,7 @@ export class GeminiCliService {
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
         reject(new Error('version timeout'));
-      }, 10_000);
+      }, 30_000);
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (c: string) => (out += c));
       child.on('error', (err) => {
@@ -384,7 +387,7 @@ export class GeminiCliService {
       child.on('close', (code) => {
         clearTimeout(timer);
         const v = out.trim().split('\n')[0]?.trim();
-        if (code === 0 && v) resolve(v);
+        if (code === 0 && v) { this.versionCache = v; resolve(v); }
         else reject(new Error(`version exit ${code}`));
       });
     });
