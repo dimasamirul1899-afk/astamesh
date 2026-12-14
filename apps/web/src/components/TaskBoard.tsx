@@ -210,7 +210,7 @@ export function TaskBoard() {
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
+      <div className="page-fluid py-5">
         <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
           <div>
             <p className="font-display text-display-sm text-on-surface tnum">{doneToday}</p>
@@ -221,7 +221,7 @@ export function TaskBoard() {
           <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
         </div>
 
-        <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 min-[1440px]:grid-cols-5">
           {COLUMNS.map((col) => {
             const items = s.tasks.filter((t) => t.status === col.status);
             return (

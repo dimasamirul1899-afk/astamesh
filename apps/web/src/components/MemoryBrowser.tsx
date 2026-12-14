@@ -28,8 +28,8 @@ export function MemoryBrowser() {
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[960px] px-4 py-5 sm:px-6">
-        <div className="relative max-w-xl">
+      <div className="page-fluid py-5">
+        <div className="relative w-full max-w-2xl">
           <label className="sr-only" htmlFor="memory-q">Cari memori bersama</label>
           <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-on-surface-variant" aria-hidden />
           <input
@@ -60,7 +60,7 @@ export function MemoryBrowser() {
           ))}
         </div>
 
-        <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_320px]">
+        <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]">
           <section aria-label="Hasil memori">
             {s.memory.length === 0 ? (
               <EmptyState
@@ -69,7 +69,7 @@ export function MemoryBrowser() {
                 action={q ? <Button variant="secondary" onClick={() => runSearch('', 'all')}>Hapus pencarian</Button> : undefined}
               />
             ) : (
-              <ul className="space-y-2">
+              <ul className="card-grid">
                 {s.memory.map((m) => (
                   <li key={m.id} className="glass-card rounded-lg p-4">
                     <p className="flex flex-wrap items-center gap-x-3 gap-y-1">

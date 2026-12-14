@@ -76,6 +76,13 @@ function VerifyBanner() {
 function Shell() {
   const s = useStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('astamesh.sidebarCollapsed') === '1');
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((v) => {
+      localStorage.setItem('astamesh.sidebarCollapsed', v ? '0' : '1');
+      return !v;
+    });
+  };
   const [authLink, setAuthLink] = useState<AuthLink | null>(() => takeAuthLink());
   const [authNotice, setAuthNotice] = useState<string | undefined>(undefined);
 
@@ -98,9 +105,9 @@ function Shell() {
 
   return (
     <div className="flex h-dvh overflow-hidden text-on-background">
-      <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebarCollapsed} />
       <div className="flex min-w-0 flex-1 flex-col pb-14 md:pb-0">
-        <Topbar onOpenSidebar={() => setSidebarOpen(true)} />
+        <Topbar onOpenSidebar={() => setSidebarOpen(true)} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebarCollapsed} />
         <VerifyBanner />
         {!s.online && (
           <div className="flex items-center gap-2 border-b border-outline-variant bg-surface-container px-4 py-2 font-body text-body-sm text-on-surface-variant" role="alert">

@@ -110,9 +110,25 @@ export function ConnectScreen({ notice }: { notice?: string }) {
   const submitDisabled = busy || (needsTurnstile && !turnstileToken);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md">
-        <AuthHeader />
+    <main className="flex min-h-dvh items-center justify-center px-4 py-10 sm:px-6 lg:px-10">
+      <div className="grid w-full max-w-6xl items-center gap-8 lg:grid-cols-[1fr_440px] lg:gap-14">
+        <section className="hidden lg:block" aria-label="Tentang AstaMesh">
+          <AuthHeader />
+          <ul className="mt-8 space-y-3">
+            {[
+              ['Otak agent pilihanmu', 'Sesi Muse, GPT lewat Codex, Gemini CLI, API model, atau CLI lokal — tiap agent dengan otaknya sendiri.'],
+              ['Handoff terstruktur', 'Agent meneruskan tugas dengan kontrak dan bukti; verifier independen menutup pekerjaan.'],
+              ['Memori bersama', 'Keputusan dan hasil kerja tersimpan berlapis, bisa dicari semua agent di workspace.'],
+            ].map(([title, body]) => (
+              <li key={title} className="glass-card rounded-lg p-4">
+                <p className="font-title text-title-md text-on-surface">{title}</p>
+                <p className="mt-1 font-body text-body-sm text-on-surface-variant">{body}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <div className="w-full max-w-md justify-self-center lg:max-w-none">
+          <div className="lg:hidden"><AuthHeader /></div>
 
         {mode === 'forgot-sent' ? (
           <div className="mt-5 space-y-4 glass-auth rounded-xl p-6">
@@ -208,6 +224,7 @@ export function ConnectScreen({ notice }: { notice?: string }) {
           </form>
         )}
         <p className="mt-3 text-center font-label text-label-sm text-on-surface-variant">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
+        </div>
       </div>
     </main>
   );

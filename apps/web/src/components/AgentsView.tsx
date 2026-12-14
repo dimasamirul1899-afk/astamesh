@@ -155,7 +155,7 @@ export function AgentsView() {
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[1080px] px-4 py-5 sm:px-6">
+      <div className="page-fluid py-5">
         <div className="flex flex-wrap items-center gap-3">
           <p className="font-body text-body-sm text-on-surface-variant tnum">{agents.length} agent · {agents.filter((a) => a.status !== 'offline').length} aktif</p>
           <Button variant="primary" className="ml-auto" onClick={() => setAdding(!adding)}>
@@ -168,7 +168,7 @@ export function AgentsView() {
         {agents.length === 0 ? (
           <EmptyState title="Belum ada agent" body="Tambahkan agent pertama dari API model, CLI lokal, atau mock untuk mencoba." action={<Button variant="primary" onClick={() => setAdding(true)}>Tambah agent pertama</Button>} />
         ) : (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="card-grid mt-4">
             {agents.map((a) => (
               <article key={a.id} className="glass-card rounded-lg p-4" aria-label={`Kartu agent ${a.displayName}`}>
                 <div className="flex items-start gap-3">

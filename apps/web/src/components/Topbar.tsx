@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Menu, PanelRight, Square, Users, Wifi, WifiOff } from 'lucide-react';
+import { ArrowLeftRight, Menu, PanelLeft, PanelRight, Square, Users, Wifi, WifiOff } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, IconButton } from './ui';
 
@@ -6,7 +6,7 @@ const MODE_LABEL: Record<string, string> = {
   open: 'Terbuka', sequential: 'Bergiliran', moderator: 'Moderator', workflow: 'Workflow',
 };
 
-export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
+export function Topbar({ onOpenSidebar, sidebarCollapsed, onToggleSidebar }: { onOpenSidebar: () => void; sidebarCollapsed: boolean; onToggleSidebar: () => void }) {
   const s = useStore();
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
   const members = (room?.memberIds ?? []).map((id) => s.agentById(id)).filter(Boolean);
@@ -17,6 +17,9 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className="lg:hidden">
           <IconButton label="Buka navigasi" onClick={onOpenSidebar}><Menu size={18} /></IconButton>
+        </span>
+        <span className="hidden lg:inline-flex">
+          <IconButton label={sidebarCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'} onClick={onToggleSidebar}><PanelLeft size={17} /></IconButton>
         </span>
         {s.view === 'chat' ? (
           <>
@@ -77,18 +80,22 @@ export function Topbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
           {s.online && s.connected ? <Wifi size={14} aria-hidden /> : <WifiOff size={14} aria-hidden />}
           {s.online && s.connected ? 'Engine terhubung' : 'Engine terputus'}
         </span>
-        <IconButton label="Peserta room" onClick={() => { s.setRightTab('agent'); s.setRightOpen(true); }}>
-          <Users size={17} />
-        </IconButton>
-        <button
-          type="button"
-          aria-label={s.rightOpen ? 'Sembunyikan panel kanan' : 'Tampilkan panel kanan'}
-          aria-expanded={s.rightOpen}
-          onClick={() => s.setRightOpen(!s.rightOpen)}
-          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm border border-outline-variant text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:h-11 max-md:w-11"
-        >
-          <PanelRight size={16} aria-hidden />
-        </button>
+        {s.view === 'chat' && (
+          <>
+            <IconButton label="Peserta room" onClick={() => { s.setRightTab('agent'); s.setRightOpen(true); }}>
+              <Users size={17} />
+            </IconButton>
+            <button
+              type="button"
+              aria-label={s.rightOpen ? 'Sembunyikan panel kanan' : 'Tampilkan panel kanan'}
+              aria-expanded={s.rightOpen}
+              onClick={() => s.setRightOpen(!s.rightOpen)}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm border border-outline-variant text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:h-11 max-md:w-11"
+            >
+              <PanelRight size={16} aria-hidden />
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

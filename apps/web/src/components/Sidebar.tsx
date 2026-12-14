@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
+  Bot, Brain, Check, ChevronsLeft, ChevronsRight, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, Moon, Plus, Search,
   Settings, ShieldCheck, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
@@ -225,7 +225,9 @@ function WorkspaceSwitcher() {
   );
 }
 
-export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
+export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed }: { mobileOpen: boolean; onClose: () => void; collapsed: boolean; onToggleCollapsed: () => void }) {
+  const rail = collapsed; // rail ikon hanya berlaku ≥lg; drawer <lg selalu penuh
+  const hideRail = rail ? 'lg:hidden' : '';
   const s = useStore();
   const nonHuman = s.agents.filter((a) => a.kind !== 'human');
   const pendingApprovals = s.approvals.filter((a) => a.status === 'pending').length;
@@ -241,9 +243,11 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
         <button
           type="button"
           aria-current={active ? 'page' : undefined}
+          title={rail ? label : undefined}
           onClick={() => { s.setView(view); onClose(); }}
           className={cx(
             'flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-2 transition-colors duration-[var(--motion-state)]',
+            rail && 'lg:justify-center lg:px-0',
             active
               ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
               : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
@@ -251,9 +255,9 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
         >
           <span className="flex items-center gap-2">
             <Icon size={16} className="shrink-0" aria-hidden />
-            {label}
+            <span className={hideRail}>{label}</span>
           </span>
-          {badge}
+          <span className={hideRail}>{badge}</span>
         </button>
       </li>
     );
@@ -265,16 +269,31 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
       <nav
         aria-label="Navigasi workspace"
         className={cx(
-          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
+          'fixed inset-y-0 left-0 z-40 flex w-[264px] shrink-0 flex-col glass-panel transition-[transform,width] duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
           'lg:static lg:translate-x-0',
+          rail && 'lg:w-16',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
         <div className="flex flex-col gap-4 p-3 pb-2">
           <div className="flex items-start gap-1">
-            <div className="min-w-0 flex-1">
-              <WorkspaceSwitcher />
+            <div className={cx('min-w-0 flex-1', rail && 'lg:flex lg:justify-center')}>
+              {rail ? (
+                <>
+                  <span className="lg:hidden"><WorkspaceSwitcher /></span>
+                  <button type="button" title="Perluas sidebar" aria-label="Perluas sidebar" onClick={onToggleCollapsed} className="hidden cursor-pointer lg:inline-flex">
+                    <Logo size={32} />
+                  </button>
+                </>
+              ) : (
+                <WorkspaceSwitcher />
+              )}
             </div>
+            <span className="mt-1 hidden lg:inline-flex">
+              <IconButton label={rail ? 'Perluas sidebar' : 'Ciutkan sidebar'} onClick={onToggleCollapsed}>
+                {rail ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
+              </IconButton>
+            </span>
             <span className="mt-1 lg:hidden">
               <IconButton label="Tutup navigasi" onClick={onClose}><X size={18} /></IconButton>
             </span>
@@ -282,14 +301,18 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
 
           <button
             type="button"
+            title={rail ? 'Cari cepat (Ctrl+K)' : undefined}
             onClick={() => document.dispatchEvent(new CustomEvent('astamesh:palette'))}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 glass-input rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className={cx(
+              'flex w-full cursor-pointer items-center justify-between gap-2 glass-input rounded-md px-3 py-2 text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:border-outline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+              rail && 'lg:justify-center lg:px-0',
+            )}
           >
             <span className="flex items-center gap-2">
               <Search size={16} className="shrink-0" aria-hidden />
-              <span className="font-body text-body-sm">Cari cepat...</span>
+              <span className={cx('font-body text-body-sm', hideRail)}>Cari cepat...</span>
             </span>
-            <kbd className="rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant">Ctrl+K</kbd>
+            <kbd className={cx('rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant', hideRail)}>Ctrl+K</kbd>
           </button>
 
           <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
@@ -304,8 +327,8 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
 
         <div className="scroll-area flex-1 overflow-y-auto px-3 pb-3">
           <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
-            <div className="flex items-center justify-between px-2 py-1">
-              <span className="font-label text-label-sm text-on-surface-variant">Ruang Aktif</span>
+            <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
+              <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>Ruang Aktif</span>
               <CreateRoomDialog />
             </div>
             {s.loading ? <SkeletonRows rows={4} /> : (
@@ -318,23 +341,32 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
                       <button
                         type="button"
                         aria-current={active ? 'page' : undefined}
+                        title={rail ? room.name : undefined}
                         onClick={() => { s.setActiveRoomId(room.id); onClose(); }}
                         className={cx(
                           'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)]',
+                          rail && 'lg:justify-center lg:px-0',
                           active
                             ? 'glass-soft text-on-surface shadow-sm'
                             : 'text-on-surface-variant hover:bg-surface-container/60',
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className={cx('font-mono text-mono-sm', active && 'text-primary')}>#</span>
-                          <span className={cx('truncate', active ? 'font-label text-label-lg' : 'font-body text-body-sm')}>{room.name}</span>
+                          <span className={cx('font-mono text-mono-sm', active && 'text-primary', hideRail)}>#</span>
+                          {rail && (
+                            <span className={cx('hidden h-7 w-7 shrink-0 items-center justify-center rounded-md font-label text-label-lg lg:inline-flex', active ? 'bg-primary-container text-on-primary-container' : 'glass-soft text-on-surface-variant')} aria-hidden>
+                              {room.name.trim().charAt(0).toUpperCase() || '#'}
+                            </span>
+                          )}
+                          <span className={cx('truncate', active ? 'font-label text-label-lg' : 'font-body text-body-sm', hideRail)}>{room.name}</span>
                         </span>
-                        {working > 0 ? (
-                          <Chip tone="primary" className="shrink-0"><span className="font-mono text-mono-sm tnum">{working} aktif</span></Chip>
-                        ) : room.unread > 0 ? (
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
-                        ) : null}
+                        <span className={hideRail}>
+                          {working > 0 ? (
+                            <Chip tone="primary" className="shrink-0"><span className="font-mono text-mono-sm tnum">{working} aktif</span></Chip>
+                          ) : room.unread > 0 ? (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
+                          ) : null}
+                        </span>
                       </button>
                     </li>
                   );
@@ -344,7 +376,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
           </div>
 
           <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
-            <div className="px-2 py-1">
+            <div className={cx('px-2 py-1', hideRail)}>
               <span className="font-label text-label-sm text-on-surface-variant">Kehadiran Agen ({nonHuman.length})</span>
             </div>
             {s.loading ? <SkeletonRows rows={4} /> : (
@@ -353,15 +385,18 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
                   <li key={a.id}>
                     <button
                       type="button"
+                      title={rail ? `${a.displayName} (${a.handle})` : undefined}
                       onClick={() => { s.setView('agents'); onClose(); }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container"
+                      className={cx('flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container', rail && 'lg:justify-center lg:px-0')}
                       aria-label={`Agent ${a.displayName}, ${a.status === 'busy' ? 'bekerja' : a.status}`}
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <Avatar agent={a} size={24} />
-                        <span className="truncate font-mono text-mono-sm text-on-surface">{a.handle}</span>
+                        <span className={cx('truncate font-mono text-mono-sm text-on-surface', hideRail)}>{a.handle}</span>
                       </span>
-                      <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
+                      <span className={hideRail}>
+                        <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
+                      </span>
                     </button>
                   </li>
                 ))}
@@ -371,15 +406,15 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
         </div>
 
         <div className="border-t border-outline-variant p-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className={cx('flex items-center justify-between gap-2', rail && 'lg:flex-col lg:justify-center')}>
             <div className="flex min-w-0 items-center gap-2">
               <Avatar agent={s.agentById(s.meId)} size={32} />
-              <div className="min-w-0">
+              <div className={cx('min-w-0', hideRail)}>
                 <p className="truncate font-label text-label-lg text-on-surface">{s.me?.user.displayName ?? s.agentById(s.meId)?.displayName ?? 'Pengguna'}</p>
                 <p className="truncate font-label text-label-sm text-on-surface-variant">{s.me?.user.email ?? ''}</p>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className={cx('flex shrink-0 items-center gap-1', rail && 'lg:flex-col')}>
               <IconButton
                 label={s.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}
                 onClick={() => s.setTheme(s.theme === 'dark' ? 'light' : 'dark')}
@@ -391,7 +426,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
               </IconButton>
             </div>
           </div>
-          <p className="tnum mt-2 truncate font-label text-label-sm text-on-surface-variant">
+          <p className={cx('tnum mt-2 truncate font-label text-label-sm text-on-surface-variant', hideRail)}>
             {s.usage ? `${fmtNumber(s.usage.tokensToday)} token hari ini di workspace ini` : 'Memuat penggunaan…'}
           </p>
         </div>

@@ -47,8 +47,8 @@ export function Composer() {
   };
 
   return (
-    <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
-      <div className="relative mx-auto max-w-[72ch]">
+    <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8">
+      <div className="chat-column relative">
         {mentionMatches.length > 0 && (
           <div className="pop-enter absolute bottom-full left-0 z-20 mb-2 w-full max-w-80 glass-card rounded-lg p-1.5 shadow-overlay" role="listbox" aria-label="Saran mention agen">
             <div className="px-2 py-1">

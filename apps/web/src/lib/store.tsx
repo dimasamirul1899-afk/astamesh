@@ -101,7 +101,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [activeRoomId, setActiveRoomIdState] = useState<string | null>(null);
   const [view, setView] = useState<View>('chat');
   const [rightTab, setRightTab] = useState<'agent' | 'tugas' | 'memori'>('agent');
-  const [rightOpen, setRightOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1280);
+  const [rightOpen, setRightOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1440);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [theme, setThemeState] = useState<ThemePref>(() => (localStorage.getItem('astamesh.theme') as ThemePref) || 'system');
   const [toasts, setToasts] = useState<Toast[]>([]);

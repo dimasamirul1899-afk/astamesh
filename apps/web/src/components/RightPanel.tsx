@@ -185,14 +185,18 @@ export function RightPanel() {
   ] as const;
 
   return (
-    <aside
-      aria-label="Panel konteks"
-      className={cx(
-        'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col glass-panel transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
-        'xl:static xl:w-[340px] xl:shadow-none',
-        s.rightOpen ? 'translate-x-0' : 'translate-x-full xl:hidden',
+    <>
+      {s.rightOpen && (
+        <div className="fixed inset-0 z-30 bg-black/30 min-[1440px]:hidden" onClick={() => s.setRightOpen(false)} aria-hidden />
       )}
-    >
+      <aside
+        aria-label="Panel konteks"
+        className={cx(
+          'fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col glass-panel transition-transform duration-[var(--motion-enter)] ease-[var(--ease-enter)]',
+          'min-[1440px]:static min-[1440px]:w-[340px] min-[1440px]:shadow-none min-[1920px]:w-[380px]',
+          s.rightOpen ? 'translate-x-0' : 'translate-x-full min-[1440px]:hidden',
+        )}
+      >
       <div className="flex h-14 items-center gap-1 border-b border-outline-variant px-3" role="tablist" aria-label="Tab panel kanan">
         {tabs.map(([id, label]) => (
           <button
@@ -211,7 +215,7 @@ export function RightPanel() {
             {label}
           </button>
         ))}
-        <span className="ml-auto xl:hidden">
+        <span className="ml-auto min-[1440px]:hidden">
           <IconButton label="Tutup panel" onClick={() => s.setRightOpen(false)}><X size={17} /></IconButton>
         </span>
       </div>
@@ -220,6 +224,7 @@ export function RightPanel() {
         {s.rightTab === 'tugas' && <TasksTab />}
         {s.rightTab === 'memori' && <MemoryTab />}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

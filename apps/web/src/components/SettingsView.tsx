@@ -401,7 +401,7 @@ export function SettingsView() {
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[720px] space-y-6 px-4 py-5 sm:px-6">
+      <div className="page-fluid page-fluid--form space-y-6 py-5">
         <ProfileSection />
         <WorkspaceSection />
         <MuseAccountsSection />

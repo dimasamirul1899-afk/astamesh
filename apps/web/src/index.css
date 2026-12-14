@@ -332,6 +332,36 @@ body {
 .tnum { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
 
+/* ---------- Layout responsif penuh ----------
+   Kolom pesan fluid: melebar mengikuti ruang tengah, batas baca
+   naik per breakpoint agar layar lebar tidak menyisakan area kosong. */
+.chat-column {
+  width: 100%;
+  margin-inline: auto;
+  max-width: 100%;
+}
+@media (min-width: 1024px) { .chat-column { max-width: 54rem; } }
+@media (min-width: 1280px) { .chat-column { max-width: 58rem; } }
+@media (min-width: 1440px) { .chat-column { max-width: 63rem; } }
+@media (min-width: 1536px) { .chat-column { max-width: 67rem; } }
+@media (min-width: 1920px) { .chat-column { max-width: 73rem; } }
+
+/* Kontainer halaman fluid (Tugas/Memori/Agents/Pengaturan):
+   padding proporsional, tanpa batas sempit di tengah. */
+.page-fluid {
+  width: 100%;
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 2.2vw, 2rem);
+}
+.page-fluid--form { max-width: 72rem; }
+
+/* Grid kartu yang menyesuaikan jumlah kolom dengan lebar tersedia. */
+.card-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+}
+
 /* ---------- Utilitas kaca ---------- */
 /* Panel besar: sidebar, topbar, panel kanan, modal, kartu auth */
 .glass-panel {
