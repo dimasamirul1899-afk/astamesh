@@ -1,0 +1,426 @@
+// Gemini CLI brain: unit tests + E2E against a fixture binary that mimics
+// the Gemini CLI headless interface. No real Google account is touched.
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp, type BuiltApp } from '../src/app.js';
+import {
+  classifyGeminiCliError,
+  GeminiCliError,
+  GeminiCliService,
+  GeminiStreamParser,
+  redactCliText,
+} from '../src/gemini-cli.js';
+import { buildGeminiCliPrompt } from '../src/brains/gemini-cli.js';
+import type { BrainContext, Message } from '@astamesh/core';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const FIXTURE_SRC = join(here, 'fixtures', 'gemini-fixture.mjs');
+
+function makeFixtureBin(dir: string): string {
+  const bin = join(dir, 'gemini-fixture');
+  copyFileSync(FIXTURE_SRC, bin);
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+function makeService(bin: string, homeDir: string, extraEnv: Record<string, string> = {}): GeminiCliService {
+  return new GeminiCliService({
+    command: bin,
+    homeDir,
+    env: { ...process.env, ...extraEnv },
+  });
+}
+
+// ---------- unit: parser ----------
+
+describe('GeminiStreamParser', () => {
+  it('memparse stream-json: delta assistant + usage dari result', () => {
+    const deltas: string[] = [];
+    const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
+    parser.feed('{"type":"init","session_id":"s1","model":"gemini-x"}\n{"type":"message","role":"user","content":"halo"}\n');
+    parser.feed('{"type":"message","role":"assistant","content":"Ha","delta":true}\n{"type":"message","role":"assistant","content":"lo","delta":true}\n');
+    parser.feed('{"type":"result","status":"success","stats":{"total_tokens":57,"input_tokens":50,"output_tokens":7}}\n');
+    const state = parser.finish();
+    expect(deltas.join('')).toBe('Halo');
+    expect(state.full).toBe('Halo');
+    expect(state.usage).toEqual({ tokensIn: 50, tokensOut: 7 });
+    expect(state.sessionId).toBe('s1');
+    expect(state.model).toBe('gemini-x');
+  });
+
+  it('pesan snapshot tanpa delta: hanya sufiks yang diemit', () => {
+    const deltas: string[] = [];
+    const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
+    parser.feed('{"type":"message","role":"assistant","content":"Halo"}\n');
+    parser.feed('{"type":"message","role":"assistant","content":"Halo dunia"}\n');
+    const state = parser.finish();
+    expect(deltas).toEqual(['Halo', ' dunia']);
+    expect(state.full).toBe('Halo dunia');
+  });
+
+  it('objek JSON tunggal: response + usage dari stats.models', () => {
+    const deltas: string[] = [];
+    const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
+    parser.feed(JSON.stringify({ response: 'Jawaban.', stats: { models: { m: { tokens: { prompt: 40, candidates: 9 } } } } }) + '\n');
+    const state = parser.finish();
+    expect(state.full).toBe('Jawaban.');
+    expect(state.usage).toEqual({ tokensIn: 40, tokensOut: 9 });
+  });
+
+  it('fallback teks polos mengalir apa adanya', () => {
+    const deltas: string[] = [];
+    const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
+    parser.feed('Baris satu\nBaris dua\n');
+    const state = parser.finish();
+    expect(state.sawJson).toBe(false);
+    expect(state.full).toContain('Baris satu');
+    expect(deltas.join('')).toContain('Baris dua');
+  });
+
+  it('event error tercatat dan tool_use menjadi trace', () => {
+    const traces: string[] = [];
+    const parser = new GeminiStreamParser(() => {}, (t) => traces.push(t));
+    parser.feed('{"type":"tool_use","tool_name":"read_file","tool_id":"t1","parameters":{}}\n');
+    parser.feed('{"type":"error","message":"peringatan kecil"}\n');
+    const state = parser.finish();
+    expect(traces[0]).toContain('read_file');
+    expect(state.errorText).toContain('peringatan kecil');
+  });
+});
+
+describe('classifyGeminiCliError + redactCliText', () => {
+  it('memetakan sinyal ke kode terstruktur', () => {
+    expect(classifyGeminiCliError({ spawnErrorCode: 'ENOENT' })).toBe('not_installed');
+    expect(classifyGeminiCliError({ exitCode: 41, text: 'Please set an Auth method' })).toBe('not_logged_in');
+    expect(classifyGeminiCliError({ exitCode: 1, text: 'RESOURCE_EXHAUSTED quota 429' })).toBe('quota_exhausted');
+    expect(classifyGeminiCliError({ exitCode: 1, text: 'invalid_grant: token expired' })).toBe('not_logged_in');
+    expect(classifyGeminiCliError({ exitCode: 1, text: 'boom tidak dikenal' })).toBe('cli_error');
+  });
+
+  it('meredaksi token dan kunci dari keluaran', () => {
+    const out = redactCliText('gagal ya29.A0ARrdaM-abc123 dan AIzaSyD1234567890abcdef Bearer xyz.123');
+    expect(out).not.toContain('ya29.');
+    expect(out).not.toContain('AIza');
+    expect(out).not.toContain('xyz.123');
+  });
+});
+
+describe('buildGeminiCliPrompt', () => {
+  it('memuat instruksi sistem, riwayat, dan pemicu', () => {
+    const msg = (id: string, senderId: string, text: string): Message =>
+      ({
+        id,
+        roomId: 'r1',
+        seq: 1,
+        kind: 'chat',
+        senderId,
+        parts: [{ type: 'text', text }],
+        createdAt: '',
+      }) as Message;
+    const ctx = {
+      agent: { id: 'a1', displayName: 'Gemi', handle: 'gemi', card: { description: '', skills: [] } },
+      room: { name: 'Ruang Uji', topic: 'tes' },
+      members: [{ handle: 'bung', displayName: 'Bung', kind: 'human' }],
+      trigger: msg('m2', 'bung', 'apa kabar?'),
+      history: [msg('m1', 'a1', 'halo'), msg('m2', 'bung', 'apa kabar?')],
+      memory: [],
+      tools: [],
+      callTool: async () => ({ ok: true }),
+      signal: new AbortController().signal,
+    } as unknown as BrainContext;
+    const prompt = buildGeminiCliPrompt(ctx);
+    expect(prompt).toContain('[Instruksi sistem AstaMesh]');
+    expect(prompt).toContain('@gemi (kamu): halo');
+    expect(prompt).toContain('[Pesan pemicu]');
+    expect(prompt).toContain('apa kabar?');
+  });
+});
+
+// ---------- unit: service against fixture binary ----------
+
+describe('GeminiCliService + fixture', () => {
+  let tmp: string;
+  let bin: string;
+  let home: string;
+
+  beforeAll(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-'));
+    bin = makeFixtureBin(tmp);
+    home = join(tmp, 'home');
+    mkdirSync(home, { recursive: true });
+  });
+
+  afterAll(() => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('status: terpasang + versi; login terdeteksi dari keberadaan file kredensial', async () => {
+    const svc = makeService(bin, home);
+    const before = await svc.status();
+    expect(before.installed).toBe(true);
+    expect(before.version).toContain('fixture');
+    expect(before.loggedIn).toBe(false);
+    expect(before.loginCommand).toContain(home);
+
+    mkdirSync(join(home, '.gemini'), { recursive: true });
+    writeFileSync(join(home, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
+    const after = await svc.status();
+    expect(after.loggedIn).toBe(true);
+  });
+
+  it('runOnce ok: teks + usage nyata dari result stats', async () => {
+    const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'ok' });
+    const deltas: string[] = [];
+    const result = await svc.runOnce('halo', { onDelta: (d) => deltas.push(d) });
+    expect(result.text).toBe('Halo dari fixture Gemini.');
+    expect(deltas.join('')).toBe('Halo dari fixture Gemini.');
+    expect(result.usage).toEqual({ tokensIn: 50, tokensOut: 7 });
+    expect(result.sessionId).toBe('fixture-session');
+  });
+
+  it('runOnce json + text: parser menangani kedua format', async () => {
+    const svcJson = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'json' });
+    const rj = await svcJson.runOnce('halo');
+    expect(rj.text).toBe('Jawaban JSON dari fixture.');
+    expect(rj.usage).toEqual({ tokensIn: 40, tokensOut: 9 });
+
+    const svcText = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'text' });
+    const rt = await svcText.runOnce('halo');
+    expect(rt.text).toContain('Jawaban teks polos');
+    expect(rt.usage.estimated).toBe(true);
+  });
+
+  it('lingkungan anak: HOME sesi, API key dibuang, flag baca-saja terpasang', async () => {
+    const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'echo', GEMINI_API_KEY: 'kunci-rahasia-uji' });
+    const result = await svc.runOnce('halo', { model: 'gemini-uji' });
+    expect(result.text).toContain(`HOME:${home}`);
+    expect(result.text).toContain('KEY:absent');
+    expect(result.text).toContain('--approval-mode plan');
+    expect(result.text).toContain('--output-format stream-json');
+    expect(result.text).toContain('-m gemini-uji');
+  });
+
+  it('error terstruktur: belum login, kuota, tidak terpasang, timeout', async () => {
+    const svcOut = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'notlogged' });
+    await expect(svcOut.runOnce('halo')).rejects.toMatchObject({ code: 'not_logged_in' });
+
+    const svcQuota = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'quota' });
+    await expect(svcQuota.runOnce('halo')).rejects.toMatchObject({ code: 'quota_exhausted' });
+
+    const svcMissing = makeService(join(tmp, 'tidak-ada-binary'), home);
+    await expect(svcMissing.runOnce('halo')).rejects.toMatchObject({ code: 'not_installed' });
+    const st = await svcMissing.status();
+    expect(st.installed).toBe(false);
+
+    const svcSlow = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'slow' });
+    await expect(svcSlow.runOnce('halo', { timeoutMs: 400 })).rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('antrean serial per HOME: dua run tidak tumpang tindih', async () => {
+    const logPath = join(tmp, 'fixture-log.jsonl');
+    const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'slow', GEMINI_FIXTURE_LOG: logPath });
+    const [a, b] = await Promise.all([svc.runOnce('satu'), svc.runOnce('dua')]);
+    expect(a.text).toContain('lambat');
+    expect(b.text).toContain('lambat');
+    const lines = readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { t0: number; t1: number });
+    expect(lines).toHaveLength(2);
+    const [first, second] = lines.sort((x, y) => x.t0 - y.t0);
+    expect(second.t0).toBeGreaterThanOrEqual(first.t1 - 50);
+  }, 30_000);
+
+  it('test(): jujur pada mode ok dan belum login', async () => {
+    const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'ok' });
+    const ok = await svc.test();
+    expect(ok.ok).toBe(true);
+
+    const svcOut = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'notlogged' });
+    const bad = await svcOut.test();
+    expect(bad.ok).toBe(false);
+    expect(bad.code).toBe('not_logged_in');
+    expect(bad.detail).toContain('Akun Gemini');
+  });
+});
+
+// ---------- E2E ----------
+
+let built: BuiltApp;
+let base: string;
+let ownerToken: string;
+let e2eTmp: string;
+let modeFile: string;
+
+async function api<T = Record<string, unknown>>(
+  method: string,
+  path: string,
+  token?: string,
+  body?: unknown,
+): Promise<{ status: number; json: T }> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as T;
+  return { status: res.status, json };
+}
+
+async function waitFor<T>(fn: () => Promise<T | null>, timeoutMs = 30_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await fn();
+    if (value !== null) return value;
+    if (Date.now() > deadline) throw new Error('waitFor timeout');
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+function messageTextOf(m: { parts?: { type: string; text?: string }[] }): string {
+  return (m.parts ?? []).filter((p) => p.type === 'text').map((p) => p.text ?? '').join('');
+}
+
+beforeAll(async () => {
+  e2eTmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-e2e-'));
+  const bin = makeFixtureBin(e2eTmp);
+  const home = join(e2eTmp, 'home');
+  mkdirSync(join(home, '.gemini'), { recursive: true });
+  writeFileSync(join(home, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
+  modeFile = join(e2eTmp, 'mode.txt');
+  writeFileSync(modeFile, 'ok');
+
+  built = buildApp({
+    dbPath: join(e2eTmp, 'test.db'),
+    passphrase: 'uji-pass',
+    geminiCli: {
+      command: bin,
+      homeDir: home,
+      env: { ...process.env, GEMINI_FIXTURE_MODE_FILE: modeFile },
+    },
+  });
+  await built.app.listen({ port: 0, host: '127.0.0.1' });
+  const addr = built.app.server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+
+  const login = await api<{ token: string }>('POST', '/api/auth/login', undefined, { passphrase: 'uji-pass' });
+  ownerToken = login.json.token;
+  expect(ownerToken).toBeTruthy();
+}, 60_000);
+
+afterAll(async () => {
+  await built?.close();
+  if (e2eTmp) rmSync(e2eTmp, { recursive: true, force: true });
+});
+
+describe('E2E fixture gemini-cli', () => {
+  it('endpoint Gemini CLI menolak tanpa sesi, token agent, dan bukan owner engine', async () => {
+    const noAuth = await api('GET', '/api/gemini-cli/status');
+    expect(noAuth.status).toBe(401);
+
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
+      handle: 'penjaga-gemini',
+      displayName: 'Penjaga',
+      brainType: 'mock',
+      permissionLevel: 3,
+      brainConfig: { defaultReply: 'siap' },
+    });
+    const issued = await api<{ token: string }>('POST', `/api/agents/${agent.json.agent.id}/token`, ownerToken, {});
+    const asAgent = await api('GET', '/api/gemini-cli/status', issued.json.token);
+    expect(asAgent.status).toBe(403);
+
+    const other = await api<{ token: string }>('POST', '/api/auth/register', undefined, {
+      name: 'Pengguna Lain',
+      email: 'lain@example.com',
+      password: 'rahasia-uji-1',
+    });
+    expect(other.status).toBe(201);
+    const asOther = await api('GET', '/api/gemini-cli/status', other.json.token);
+    expect(asOther.status).toBe(403);
+    const createAsOther = await api('POST', '/api/agents', other.json.token, {
+      handle: 'gemi-bajakan',
+      displayName: 'Bajakan',
+      brainType: 'gemini-cli',
+      permissionLevel: 3,
+      brainConfig: {},
+    });
+    expect(createAsOther.status).toBe(403);
+  }, 30_000);
+
+  it('status + tes owner: terpasang, login, tes OK', async () => {
+    const st = await api<{ status: { installed: boolean; loggedIn: boolean; version: string } }>(
+      'GET',
+      '/api/gemini-cli/status',
+      ownerToken,
+    );
+    expect(st.status).toBe(200);
+    expect(st.json.status.installed).toBe(true);
+    expect(st.json.status.loggedIn).toBe(true);
+    expect(st.json.status.version).toContain('fixture');
+
+    const test = await api<{ result: { ok: boolean } }>('POST', '/api/gemini-cli/test', ownerToken, {});
+    expect(test.json.result.ok).toBe(true);
+  }, 30_000);
+
+  it('agent gemini-cli menjawab di room lewat CLI fixture', async () => {
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
+      handle: 'gemi',
+      displayName: 'Gemi',
+      brainType: 'gemini-cli',
+      permissionLevel: 3,
+      brainConfig: {},
+    });
+    expect(agent.status).toBe(201);
+    const agentId = agent.json.agent.id;
+
+    const room = await api<{ room: { id: string } }>('POST', '/api/rooms', ownerToken, {
+      name: 'Ruang Gemini',
+      topic: 'uji',
+      memberIds: [agentId],
+    });
+    const roomId = room.json.room.id;
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@gemi halo fixture' });
+
+    const reply = await waitFor(async () => {
+      const list = await api<{ messages: { senderId: string; parts?: { type: string; text?: string }[] }[] }>(
+        'GET',
+        `/api/rooms/${roomId}/messages`,
+        ownerToken,
+      );
+      const found = list.json.messages.find(
+        (m) => m.senderId === agentId && messageTextOf(m).includes('dari fixture'),
+      );
+      return found ?? null;
+    });
+    expect(messageTextOf(reply)).toContain('Halo dari fixture Gemini.');
+  }, 60_000);
+
+  it('belum login tampil jujur sebagai pesan error di room', async () => {
+    writeFileSync(modeFile, 'notlogged');
+    try {
+      const list = await api<{ agents: { id: string; handle: string }[] }>('GET', '/api/agents', ownerToken);
+      const gemi = list.json.agents.find((a) => a.handle === 'gemi');
+      expect(gemi).toBeTruthy();
+      const rooms = await api<{ rooms: { id: string; name: string }[] }>('GET', '/api/rooms', ownerToken);
+      const roomId = rooms.json.rooms.find((r) => r.name === 'Ruang Gemini')!.id;
+      await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@gemi coba lagi' });
+      const errMsg = await waitFor(async () => {
+        const msgs = await api<{ messages: { kind: string; parts?: { type: string; text?: string }[] }[] }>(
+          'GET',
+          `/api/rooms/${roomId}/messages`,
+          ownerToken,
+        );
+        const found = msgs.json.messages.find(
+          (m) => m.kind === 'error' && messageTextOf(m).includes('not_logged_in'),
+        );
+        return found ?? null;
+      });
+      expect(messageTextOf(errMsg)).toContain('Akun Gemini');
+    } finally {
+      writeFileSync(modeFile, 'ok');
+    }
+  }, 60_000);
+});
