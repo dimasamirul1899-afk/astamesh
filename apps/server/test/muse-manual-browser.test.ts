@@ -104,6 +104,17 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     expect(existsSync(join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt'))).toBe(true);
   });
 
+  it('fail-closed proxy: upstream tidak terjangkau → browser tidak dibuka, tanpa fallback direct', async () => {
+    const mock = vi.mocked(spawn);
+    const callsBefore = mock.mock.calls.length;
+    const browser = new MuseManualBrowser(env);
+    await expect(browser.open('slot-p', join(root, 'iso-p'), {
+      scheme: 'socks5', host: '127.0.0.1', port: 1,
+    })).rejects.toThrow();
+    expect(mock.mock.calls.length).toBe(callsBefore);
+    expect(browser.isOpen('slot-p')).toBe(false);
+  });
+
   it('fail-closed: spawn gagal → error dan slot tidak tercatat terbuka', async () => {
     const mock = vi.mocked(spawn);
     mock.mockImplementationOnce((() => {

@@ -257,6 +257,24 @@ export const createMuseAccountSchema = z.object({
   label: z.string().trim().min(1, 'label wajib diisi').max(80),
 });
 
+/** Per-slot proxy update. Password is write-only: send `password` to set
+ * it, `clearPassword: true` to remove it; it is never returned. */
+export const updateMuseProxySchema = z.object({
+  mode: z.enum(['direct', 'proxy']),
+  scheme: z.enum(['socks5', 'http']).optional(),
+  host: z.string().trim().min(1).max(253).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  username: z.string().trim().max(128).optional(),
+  password: z.string().max(256).optional(),
+  clearPassword: z.boolean().optional(),
+}).superRefine((v, ctx) => {
+  if (v.mode === 'proxy') {
+    if (!v.scheme) ctx.addIssue({ code: 'custom', path: ['scheme'], message: 'skema proxy wajib dipilih' });
+    if (!v.host) ctx.addIssue({ code: 'custom', path: ['host'], message: 'host proxy wajib diisi' });
+    if (!v.port) ctx.addIssue({ code: 'custom', path: ['port'], message: 'port proxy wajib diisi' });
+  }
+});
+
 export const createGeminiCliAccountSchema = z.object({
   label: z.string().trim().min(1, 'label wajib diisi').max(80),
 });

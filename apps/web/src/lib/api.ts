@@ -247,6 +247,8 @@ export interface AstaClient {
   connectMuseAccount(id: string): Promise<MuseAccount>;
   importMuseCookies(id: string, cookies: string): Promise<MuseAccount>;
   testMuseAccount(id: string): Promise<MuseAccount>;
+  updateMuseProxy(id: string, update: import('./types').MuseProxyUpdate): Promise<MuseAccount>;
+  testMuseProxy(id: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
   createGeminiAccount(label: string): Promise<GeminiCliAccount>;
@@ -831,6 +833,7 @@ class EngineClient implements AstaClient {
   }
 
   private mapMuseAccount(raw: Raw): MuseAccount {
+    const proxy = (raw.proxy ?? {}) as Raw;
     return {
       id: str(raw.id),
       label: str(raw.label),
@@ -838,6 +841,14 @@ class EngineClient implements AstaClient {
       lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
+      proxy: {
+        mode: proxy.mode === 'proxy' ? 'proxy' : 'direct',
+        scheme: proxy.scheme === 'socks5' || proxy.scheme === 'http' ? proxy.scheme : null,
+        host: typeof proxy.host === 'string' ? proxy.host : null,
+        port: typeof proxy.port === 'number' ? proxy.port : null,
+        username: typeof proxy.username === 'string' ? proxy.username : null,
+        hasPassword: proxy.hasPassword === true,
+      },
     };
   }
 
@@ -870,6 +881,21 @@ class EngineClient implements AstaClient {
   async testMuseAccount(id: string): Promise<MuseAccount> {
     const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/test`, { method: 'POST', body: '{}' });
     return this.mapMuseAccount(r.account);
+  }
+
+  async updateMuseProxy(id: string, update: import('./types').MuseProxyUpdate): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/proxy`, {
+      method: 'PATCH',
+      body: JSON.stringify(update),
+    });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async testMuseProxy(id: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }> {
+    return this.req<{ mode: 'direct' | 'proxy'; egressIp: string }>(`/api/muse-accounts/${id}/proxy/test`, {
+      method: 'POST',
+      body: '{}',
+    });
   }
 
   async deleteMuseAccount(id: string): Promise<void> {

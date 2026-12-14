@@ -11,6 +11,7 @@ import {
   createAgentSchema,
   createGeminiCliAccountSchema,
   createMuseAccountSchema,
+  updateMuseProxySchema,
   deviceExecSchema,
   pairDeviceSchema,
   updateDeviceSchema,
@@ -752,6 +753,29 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const deleted = await muse.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
       if (!deleted) return fail(reply, 404, 'akun Muse tidak ditemukan');
       return { ok: true };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  // Per-slot proxy routing. Password is write-only (vault-encrypted,
+  // never returned); the egress test reports the real exit IP or an
+  // honest failure.
+  app.patch('/api/muse-accounts/:id/proxy', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = updateMuseProxySchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    try {
+      const account = muse.updateProxy((req.params as { id: string }).id, req.auth!.userId, parsed.data);
+      return { account };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/muse-accounts/:id/proxy/test', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const result = await muse.testProxyEgress((req.params as { id: string }).id, req.auth!.userId);
+      return result;
     } catch (err) {
       return museFail(reply, err);
     }

@@ -13,6 +13,30 @@ sendiri; AstaMesh tidak membaca sesi, melakukan tes prompt, atau mengimpor
 cookie. Host publik, reverse proxy, dan mesin headless tidak didukung untuk
 login lokal. Jangan aktifkan opsi ini pada deployment publik.
 
+## Proxy per slot
+
+Setiap slot punya mode jaringan sendiri di panel **Slot login Muse →
+Jaringan**: **Langsung** (default) atau **Proxy** (SOCKS5/HTTP, host, port,
+username/password opsional). AstaMesh tidak menyediakan server proxy —
+pemilik membawa endpoint proxy sendiri. Password proxy disimpan terenkripsi
+di vault engine, bersifat write-only (UI hanya menampilkan "tersimpan"),
+dan tidak pernah muncul di respons API.
+
+Cara kerja: browser slot diarahkan ke forwarder SOCKS5 loopback milik
+engine (port acak di 127.0.0.1) yang meneruskan koneksi ke proxy upstream
+dengan autentikasi bila ada — kredensial tidak pernah muncul di argumen
+proses browser. Alamat localhost/127.0.0.1 selalu dilewatkan langsung
+(bypass). Sesi brain Muse server-side (legacy) memakai forwarder yang
+sama lewat opsi proxy per konteks Chromium.
+
+**Fail-closed:** sebelum browser/sesi slot dibuka, engine menguji proxy
+upstream bisa membuka tunnel ke muse.ai:443. Bila gagal, browser tidak
+dibuka dan error ditampilkan — tidak ada fallback diam-diam ke koneksi
+langsung. Tombol **Tes koneksi** memeriksa IP keluar (egress) melalui
+rute slot itu (layanan echo IP; bisa diganti lewat
+`ASTAMESH_PROXY_EGRESS_URL`). Mengubah jaringan slot yang browser/sesinya
+sedang terbuka ditolak — tutup dulu browsernya.
+
 Slot manual baru tidak dapat menjalankan brain konsumen otomatis. Jika perlu
 respons di room, gunakan adapter API model yang resmi; keluaran API bukan
 akses ke sesi, riwayat, atau langganan Muse pribadi. Profil dan konfigurasi

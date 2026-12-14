@@ -16,6 +16,10 @@ import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus } from '@a
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser } from './muse-manual-browser.js';
+import {
+  checkProxyReachable, fetchEgressIp, startProxyForwarder,
+  type MuseProxyConfig, type ProxyForwarder,
+} from './muse-proxy.js';
 
 // ---------------------------------------------------------------- errors
 
@@ -365,6 +369,7 @@ export interface MuseSendOptions {
 interface LiveSession {
   context: BrowserContext;
   page: Page;
+  forwarder?: ProxyForwarder;
 }
 
 interface AccountRow {
@@ -376,9 +381,15 @@ interface AccountRow {
   last_checked_at: string | null;
   last_error: string | null;
   created_at: string;
+  proxy_mode: string | null;
+  proxy_scheme: string | null;
+  proxy_host: string | null;
+  proxy_port: number | null;
+  proxy_username: string | null;
 }
 
 const COOKIE_SECRET_PREFIX = 'muse_cookies_';
+const PROXY_SECRET_PREFIX = 'muse_proxy_password_';
 const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
 const CONNECT_POLL_TIMEOUT_MS = 10 * 60_000;
 
@@ -453,7 +464,7 @@ export class MuseSessionManager {
 
   async openManualProfile(id: string, userId: string): Promise<MuseAccountInfo> {
     const row = this.ownedRow(id, userId);
-    await this.manualBrowser.open(id, row.profile_dir);
+    await this.manualBrowser.open(id, row.profile_dir, this.proxyConfigOf(row));
     return this.getAccount(id, userId)!;
   }
 
@@ -517,7 +528,75 @@ export class MuseSessionManager {
       lastCheckedAt: r.last_checked_at,
       lastError: r.last_error,
       createdAt: r.created_at,
+      proxy: {
+        mode: r.proxy_mode === 'proxy' ? 'proxy' : 'direct',
+        scheme: r.proxy_scheme === 'socks5' || r.proxy_scheme === 'http' ? r.proxy_scheme : null,
+        host: r.proxy_host,
+        port: r.proxy_port,
+        username: r.proxy_username,
+        hasPassword: this.vault.getSecret(this.db, null, `${PROXY_SECRET_PREFIX}${r.id}`) !== null,
+      },
     };
+  }
+
+  /** Internal proxy config (includes the vault password). Never serialize. */
+  private proxyConfigOf(r: AccountRow): MuseProxyConfig | undefined {
+    if (r.proxy_mode !== 'proxy' || !r.proxy_host || !r.proxy_port) return undefined;
+    const password = this.vault.getSecret(this.db, null, `${PROXY_SECRET_PREFIX}${r.id}`) ?? undefined;
+    return {
+      scheme: r.proxy_scheme === 'http' ? 'http' : 'socks5',
+      host: r.proxy_host,
+      port: r.proxy_port,
+      ...(r.proxy_username ? { username: r.proxy_username } : {}),
+      ...(password ? { password } : {}),
+    };
+  }
+
+  updateProxy(
+    id: string,
+    userId: string,
+    input: {
+      mode: 'direct' | 'proxy';
+      scheme?: 'socks5' | 'http';
+      host?: string;
+      port?: number;
+      username?: string;
+      password?: string;
+      clearPassword?: boolean;
+    },
+  ): MuseAccountInfo {
+    const row = this.ownedRow(id, userId);
+    if (this.manualBrowser.isOpen(id) || this.live.has(id)) {
+      throw new MuseBrainError('busy', 'Tutup browser/sesi akun itu sebelum mengubah jaringan slot.');
+    }
+    if (input.mode === 'proxy' && (!input.scheme || !input.host || !input.port)) {
+      throw new MuseBrainError('unknown', 'Mode proxy butuh skema, host, dan port.');
+    }
+    this.db.prepare(
+      'UPDATE muse_accounts SET proxy_mode = ?, proxy_scheme = ?, proxy_host = ?, proxy_port = ?, proxy_username = ? WHERE id = ?',
+    ).run(
+      input.mode,
+      input.mode === 'proxy' ? input.scheme! : row.proxy_scheme,
+      input.mode === 'proxy' ? input.host! : row.proxy_host,
+      input.mode === 'proxy' ? input.port! : row.proxy_port,
+      input.username !== undefined ? (input.username || null) : row.proxy_username,
+      id,
+    );
+    if (input.clearPassword) {
+      this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
+    } else if (input.password) {
+      this.vault.setSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`, input.password);
+    }
+    return this.getAccount(id, userId)!;
+  }
+
+  /** Egress IP check through the slot's route (proxy or direct). */
+  async testProxyEgress(id: string, userId: string): Promise<{ mode: 'direct' | 'proxy'; egressIp: string }> {
+    const row = this.ownedRow(id, userId);
+    const cfg = this.proxyConfigOf(row);
+    const egressUrl = this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
+    const egressIp = await fetchEgressIp(cfg ?? null, egressUrl);
+    return { mode: cfg ? 'proxy' : 'direct', egressIp };
   }
 
   private setStatus(id: string, status: MuseAccountStatus, error: string | null = null): void {
@@ -558,22 +637,37 @@ export class MuseSessionManager {
       throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
     }
     const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
+    // Per-slot proxy: fail-closed. The upstream must reach the Muse base
+    // host before any session starts; never fall back to direct.
+    const proxyCfg = this.proxyConfigOf(row);
+    let forwarder: ProxyForwarder | undefined;
+    if (proxyCfg) {
+      try {
+        const base = new URL(this.baseUrl());
+        await checkProxyReachable(proxyCfg, base.hostname, Number(base.port || (base.protocol === 'https:' ? 443 : 80)));
+        forwarder = await startProxyForwarder(proxyCfg);
+      } catch (err) {
+        throw new MuseBrainError('unknown', `Proxy slot Muse tidak bisa dipakai: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     let context: BrowserContext;
     try {
       context = await chromium.launchPersistentContext(row.profile_dir, {
         headless: this.headless(),
         ...(executablePath ? { executablePath } : {}),
+        ...(forwarder ? { proxy: { server: `socks5://127.0.0.1:${forwarder.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
         viewport: { width: 1280, height: 900 },
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
       });
     } catch (err) {
+      await forwarder?.close();
       throw new MuseBrainError(
         'unknown',
         `Chromium gagal diluncurkan (${String(err).slice(0, 200)}). Set ASTAMESH_CHROMIUM_PATH bila perlu.`,
       );
     }
     const page = context.pages()[0] ?? (await context.newPage());
-    const session: LiveSession = { context, page };
+    const session: LiveSession = { context, page, forwarder };
     this.live.set(id, session);
 
     // Restore the encrypted cookie backup when the profile lost its session.
@@ -947,10 +1041,12 @@ export class MuseSessionManager {
     const session = this.live.get(id);
     if (session) {
       await session.context.close().catch(() => {});
+      await session.forwarder?.close();
       this.live.delete(id);
     }
     rmSync(row.profile_dir, { recursive: true, force: true });
     this.vault.deleteSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+    this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
     this.db.prepare('DELETE FROM muse_accounts WHERE id = ?').run(id);
     return true;
   }
@@ -961,6 +1057,7 @@ export class MuseSessionManager {
     this.connectAbort.clear();
     for (const session of this.live.values()) {
       await session.context.close().catch(() => {});
+      await session.forwarder?.close();
     }
     this.live.clear();
   }

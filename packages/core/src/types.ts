@@ -385,6 +385,18 @@ export interface MuseAccountInfo {
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;
+  proxy: MuseProxyInfo;
+}
+
+/** Per-slot network routing. The proxy password is write-only: it is
+ * stored encrypted in the vault and never appears in API responses. */
+export interface MuseProxyInfo {
+  mode: 'direct' | 'proxy';
+  scheme: 'socks5' | 'http' | null;
+  host: string | null;
+  port: number | null;
+  username: string | null;
+  hasPassword: boolean;
 }
 
 // ---------- Gemini CLI login accounts (per-user property) ----------

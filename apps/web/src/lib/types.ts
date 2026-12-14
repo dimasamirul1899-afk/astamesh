@@ -238,6 +238,26 @@ export interface MuseAccount {
   lastCheckedAt: string | null;
   lastError: string | null;
   createdAt: string;
+  proxy: MuseProxyInfo;
+}
+
+export interface MuseProxyInfo {
+  mode: 'direct' | 'proxy';
+  scheme: 'socks5' | 'http' | null;
+  host: string | null;
+  port: number | null;
+  username: string | null;
+  hasPassword: boolean;
+}
+
+export interface MuseProxyUpdate {
+  mode: 'direct' | 'proxy';
+  scheme?: 'socks5' | 'http';
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  clearPassword?: boolean;
 }
 
 export interface GeminiCliStatus {

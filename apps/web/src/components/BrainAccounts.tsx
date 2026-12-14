@@ -82,6 +82,10 @@ export function MuseAccountsSection() {
           return (
             <li key={a.id} className="glass-soft rounded-lg p-3.5">
               <div className="font-label text-label-lg text-on-surface">{a.label}</div>
+              <MuseProxySection
+                account={a}
+                onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
+              />
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => void open(a.id)}>
                   Buka login Muse
@@ -116,6 +120,105 @@ export function MuseAccountsSection() {
         </Button>
       </form>
     </section>
+  );
+}
+
+/** Per-slot network routing: direct, or the owner's own proxy endpoint.
+ * The password is write-only; the engine stores it encrypted and never
+ * returns it. Fail-closed: a dead proxy blocks the slot's browser. */
+function MuseProxySection({ account, onSaved }: { account: MuseAccount; onSaved: (a: MuseAccount) => void }) {
+  const s = useStore();
+  const p = account.proxy;
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<'direct' | 'proxy'>(p.mode);
+  const [scheme, setScheme] = useState<'socks5' | 'http'>(p.scheme ?? 'socks5');
+  const [host, setHost] = useState(p.host ?? '');
+  const [port, setPort] = useState(p.port ? String(p.port) : '');
+  const [username, setUsername] = useState(p.username ?? '');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [egress, setEgress] = useState<string | null>(null);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const updated = await s.client.updateMuseProxy(account.id, {
+        mode,
+        ...(mode === 'proxy'
+          ? { scheme, host: host.trim(), port: Number(port), username: username.trim(), ...(password ? { password } : {}) }
+          : {}),
+      });
+      setPassword('');
+      onSaved(updated);
+      s.toast('Jaringan slot disimpan.', 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal menyimpan jaringan slot.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  const test = async () => {
+    setBusy(true);
+    setEgress(null);
+    try {
+      const r = await s.client.testMuseProxy(account.id);
+      setEgress(`IP keluar (${r.mode === 'proxy' ? 'proxy' : 'langsung'}): ${r.egressIp}`);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setEgress(`Tes gagal: ${e.message ?? 'tidak terjangkau'}`);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="mt-2.5 border-t border-outline-variant pt-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-label text-label-sm text-on-surface-variant">Jaringan:</span>
+        <Chip tone={p.mode === 'proxy' ? 'primary' : 'neutral'}>
+          {p.mode === 'proxy' ? `Proxy ${p.scheme ?? ''} ${p.host ?? ''}:${p.port ?? ''}` : 'Langsung'}
+        </Chip>
+        <Button size="sm" variant="ghost" onClick={() => setOpen((v) => !v)}>{open ? 'Tutup' : 'Atur'}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void test()}>Tes koneksi</Button>
+      </div>
+      {egress && <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">{egress}</p>}
+      {open && (
+        <div className="mt-3 space-y-3">
+          <Field label="Mode jaringan">
+            <select value={mode} onChange={(e) => setMode(e.target.value as 'direct' | 'proxy')} className={inputCls}>
+              <option value="direct">Langsung</option>
+              <option value="proxy">Proxy</option>
+            </select>
+          </Field>
+          {mode === 'proxy' && (
+            <>
+              <Field label="Skema proxy">
+                <select value={scheme} onChange={(e) => setScheme(e.target.value as 'socks5' | 'http')} className={inputCls}>
+                  <option value="socks5">SOCKS5</option>
+                  <option value="http">HTTP</option>
+                </select>
+              </Field>
+              <Field label="Host proxy">
+                <input value={host} onChange={(e) => setHost(e.target.value)} className={inputCls} placeholder="proxy.contoh.com" autoComplete="off" spellCheck={false} />
+              </Field>
+              <Field label="Port proxy">
+                <input value={port} onChange={(e) => setPort(e.target.value)} className={inputCls} placeholder="1080" inputMode="numeric" />
+              </Field>
+              <Field label="Username proxy (opsional)">
+                <input value={username} onChange={(e) => setUsername(e.target.value)} className={inputCls} autoComplete="off" spellCheck={false} />
+              </Field>
+              <Field label="Password proxy (opsional)" hint={p.hasPassword ? 'Password tersimpan terenkripsi. Isi hanya bila ingin mengganti.' : 'Disimpan terenkripsi di vault engine; tidak pernah ditampilkan lagi.'}>
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} placeholder={p.hasPassword ? 'tersimpan' : ''} autoComplete="new-password" />
+              </Field>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Bila proxy tidak terjangkau, browser slot tidak dibuka (tidak ada fallback ke koneksi langsung).
+              </p>
+            </>
+          )}
+          <Button size="sm" variant="primary" disabled={busy || (mode === 'proxy' && (!host.trim() || !Number(port)))} onClick={() => void save()}>
+            {busy ? 'Menyimpan…' : 'Simpan jaringan'}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 

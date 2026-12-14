@@ -259,6 +259,93 @@ describe('akun Muse per-user', () => {
   });
 });
 
+describe('proxy per slot Muse (API)', () => {
+  it('PATCH proxy menyimpan konfigurasi; password tidak pernah bocor di respons', async () => {
+    const patched = await api<{ account: { proxy: Record<string, unknown> } }>(
+      'PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
+      { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1080, username: 'pengguna', password: 'rahasia-api-uji' },
+    );
+    expect(patched.status).toBe(200);
+    expect(patched.json.account.proxy).toMatchObject({
+      mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1080, username: 'pengguna', hasPassword: true,
+    });
+    expect(JSON.stringify(patched.json)).not.toContain('rahasia-api-uji');
+    const list = await api<{ accounts: unknown[] }>('GET', '/api/muse-accounts', ani.token);
+    expect(JSON.stringify(list.json)).not.toContain('rahasia-api-uji');
+  });
+
+  it('user lain tidak bisa mengubah/menguji proxy slot orang lain (404)', async () => {
+    expect((await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, budi.token, { mode: 'direct' })).status).toBe(404);
+    expect((await api('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, budi.token, {})).status).toBe(404);
+  });
+
+  it('mode proxy tanpa host/port ditolak validasi', async () => {
+    expect((await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token, { mode: 'proxy' })).status).toBe(400);
+  });
+
+  it('tes egress lewat proxy palsu lokal mengembalikan IP keluar; proxy mati gagal jujur', async () => {
+    const { createServer: createHttp } = await import('node:http');
+    const { connect, createServer } = await import('node:net');
+    const echo = createHttp((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ip: '203.0.113.77' }));
+    });
+    const echoPort = await new Promise<number>((r) => echo.listen(0, '127.0.0.1', () => r((echo.address() as { port: number }).port)));
+    // Minimal no-auth SOCKS5 upstream.
+    const upstream = createServer((client) => {
+      let stage = 0;
+      let data = Buffer.alloc(0);
+      client.on('data', (chunk: Buffer) => {
+        data = Buffer.concat([data, chunk]);
+        if (stage === 0) {
+          if (data.length < 2 + data[1]) return;
+          data = data.subarray(2 + data[1]);
+          client.write(Buffer.from([0x05, 0x00]));
+          stage = 1;
+          if (data.length === 0) return;
+        }
+        if (stage === 1) {
+          if (data.length < 4) return;
+          const atyp = data[3];
+          let host: string; let off: number;
+          if (atyp === 0x01) { host = [...data.subarray(4, 8)].join('.'); off = 8; }
+          else { const len = data[4]; host = data.subarray(5, 5 + len).toString(); off = 5 + len; }
+          if (data.length < off + 2) return;
+          const port = data.readUInt16BE(off);
+          stage = 2;
+          const up = connect(port, host, () => {
+            client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+            const rest = data.subarray(off + 2);
+            if (rest.length > 0) up.write(rest);
+            client.pipe(up);
+            up.pipe(client);
+          });
+          up.on('error', () => client.destroy());
+        }
+      });
+      client.on('error', () => client.destroy());
+    });
+    const upPort = await new Promise<number>((r) => upstream.listen(0, '127.0.0.1', () => r((upstream.address() as { port: number }).port)));
+    try {
+      vi.stubEnv('ASTAMESH_PROXY_EGRESS_URL', `http://127.0.0.1:${echoPort}/`);
+      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
+        { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: upPort, username: '', clearPassword: true });
+      const ok = await api<{ mode: string; egressIp: string }>('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, ani.token, {});
+      expect(ok.status).toBe(200);
+      expect(ok.json).toMatchObject({ mode: 'proxy', egressIp: '203.0.113.77' });
+      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token,
+        { mode: 'proxy', scheme: 'socks5', host: '127.0.0.1', port: 1 });
+      const dead = await api('POST', `/api/muse-accounts/${aniAccountId}/proxy/test`, ani.token, {});
+      expect(dead.status).toBe(400);
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise<void>((r) => upstream.close(() => r()));
+      await new Promise<void>((r) => echo.close(() => r()));
+      await api('PATCH', `/api/muse-accounts/${aniAccountId}/proxy`, ani.token, { mode: 'direct' });
+    }
+  });
+});
+
 describe('migrasi muse_accounts lama', () => {
   it('baris lama tanpa user_id diadopsi bootstrap owner', () => {
     const dir = mkdtempSync(join(tmpdir(), 'astamesh-muse-mig-'));

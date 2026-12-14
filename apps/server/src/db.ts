@@ -611,6 +611,12 @@ function migrateEmailVerification(db: Db): void {
  */
 function migrateMuseAccountsOwner(db: Db): void {
   ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT');
+  // Per-slot proxy routing (password lives encrypted in the vault).
+  ensureColumn(db, 'muse_accounts', 'proxy_mode', "TEXT NOT NULL DEFAULT 'direct'");
+  ensureColumn(db, 'muse_accounts', 'proxy_scheme', 'TEXT');
+  ensureColumn(db, 'muse_accounts', 'proxy_host', 'TEXT');
+  ensureColumn(db, 'muse_accounts', 'proxy_port', 'INTEGER');
+  ensureColumn(db, 'muse_accounts', 'proxy_username', 'TEXT');
   const ownerId = bootstrapOwnerId(db);
   if (ownerId) {
     db.prepare('UPDATE muse_accounts SET user_id = ? WHERE user_id IS NULL OR user_id = ?').run(ownerId, '');
