@@ -46,16 +46,20 @@ export function createUser(db: Db, input: { email: string; password: string; dis
     id: uuidv7(),
     email: input.email.trim().toLowerCase(),
     displayName: input.displayName.trim(),
+    emailVerified: false,
     createdAt: nowIso(),
   };
-  db.prepare('INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)').run(
-    user.id,
-    user.email,
-    hashPassword(input.password),
-    user.displayName,
-    user.createdAt,
-  );
+  db.prepare(
+    'INSERT INTO users (id, email, password_hash, display_name, email_verified_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)',
+  ).run(user.id, user.email, hashPassword(input.password), user.displayName, user.createdAt);
   return user;
+}
+
+export function setEmailVerified(db: Db, userId: string): void {
+  db.prepare('UPDATE users SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL').run(
+    nowIso(),
+    userId,
+  );
 }
 
 export function updateUserDisplayName(db: Db, userId: string, displayName: string): void {
@@ -260,6 +264,11 @@ export function deleteSession(db: Db, sessionId: string): void {
 
 export function deleteOtherSessions(db: Db, userId: string, keepSessionId: string): void {
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(userId, keepSessionId);
+}
+
+/** Revoke every session of a user (password reset). */
+export function deleteAllSessions(db: Db, userId: string): void {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
 }
 
 export function setSessionWorkspace(db: Db, sessionId: string, workspaceId: string): void {

@@ -130,5 +130,24 @@ export function clearAuthFailures(key: string): void {
   failures.delete(key);
 }
 
+// ---------- generic request limiter (forgot-password, token attempts) ----------
+
+const requestCounts = new Map<string, { count: number; resetAt: number }>();
+
+/**
+ * Count one request against `key`; returns true when the caller is over the
+ * limit (and should be rejected with 429).
+ */
+export function requestLimited(key: string, max: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = requestCounts.get(key);
+  if (!entry || now > entry.resetAt) {
+    requestCounts.set(key, { count: 1, resetAt: now + windowMs });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > max;
+}
+
 /** Resolve the human agent for a session user in a workspace (creates if missing). */
 export { ensureHumanAgent };

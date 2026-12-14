@@ -92,8 +92,33 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
+  email_verified_at TEXT,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS email_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  purpose TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_tokens_user ON email_tokens(user_id, purpose, created_at);
+
+CREATE TABLE IF NOT EXISTS mail_outbox (
+  id TEXT PRIMARY KEY,
+  to_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body_text TEXT NOT NULL,
+  body_html TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_outbox_created ON mail_outbox(created_at);
 
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
@@ -451,13 +476,9 @@ function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
     const userId = uuidv7();
     const workspaceId = uuidv7();
     const displayName = legacyHuman?.display_name ?? 'Owner';
-    db.prepare('INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)').run(
-      userId,
-      email,
-      hashPassword(passphrase),
-      displayName,
-      now,
-    );
+    db.prepare(
+      'INSERT INTO users (id, email, password_hash, display_name, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(userId, email, hashPassword(passphrase), displayName, now, now);
     db.prepare('INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)').run(
       workspaceId,
       'ASTA',
@@ -496,9 +517,24 @@ function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
   });
 }
 
+/**
+ * One-time email-verification migration: accounts that predate the feature
+ * (including the bootstrap owner) count as verified. Guarded by a meta flag
+ * so later registrations stay unverified until they click the emailed link.
+ */
+function migrateEmailVerification(db: Db): void {
+  ensureColumn(db, 'users', 'email_verified_at', 'TEXT');
+  if (getMeta(db, 'email_verification_migrated')) return;
+  tx(db, () => {
+    db.prepare('UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL').run();
+    setMeta(db, 'email_verification_migrated', nowIso());
+  });
+}
+
 function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
   rebuildLegacyAgents(db);
+  migrateEmailVerification(db);
   ensureColumn(db, 'agents', 'workspace_id', 'TEXT');
   ensureColumn(db, 'agents', 'user_id', 'TEXT');
   for (const t of WORKSPACE_TABLES) {
@@ -700,6 +736,7 @@ export function rowToUser(r: Row): User {
     id: s(r.id),
     email: s(r.email),
     displayName: s(r.display_name),
+    emailVerified: r.email_verified_at !== null && r.email_verified_at !== undefined,
     createdAt: s(r.created_at),
   };
 }

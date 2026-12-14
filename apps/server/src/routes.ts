@@ -13,6 +13,7 @@ import {
   createWorkspaceSchema,
   emailLoginSchema,
   evidenceSchema,
+  forgotPasswordSchema,
   inviteMemberSchema,
   knowledgeProposeSchema,
   memoryWriteSchema,
@@ -20,10 +21,12 @@ import {
   quotaSchema,
   registerSchema,
   renameWorkspaceSchema,
+  resetPasswordSchema,
   secretSchema,
   switchWorkspaceSchema,
   updateAgentSchema,
   updateProfileSchema,
+  verifyEmailSchema,
   verifySchema,
   type Agent,
   type AgentCard,
@@ -38,8 +41,12 @@ import {
   issueToken,
   rateLimitExceeded,
   recordAuthFailure,
+  requestLimited,
   type AuthContext,
 } from './auth.js';
+import { consumeEmailToken, countRecentEmailTokens, createEmailToken } from './email-tokens.js';
+import type { Mailer } from './mailer.js';
+import type { Turnstile } from './turnstile.js';
 import { latestQuota, recordQuota, usageSummary } from './budget.js';
 import { bootstrapOwnerId, type Db } from './db.js';
 import type { Hub } from './hub.js';
@@ -90,6 +97,7 @@ import {
   createSession,
   createUser,
   createWorkspace,
+  deleteAllSessions,
   deleteOtherSessions,
   deleteSession,
   ensureHumanAgent,
@@ -101,6 +109,7 @@ import {
   renameWorkspace,
   seedWorkspace,
   sessionInfo,
+  setEmailVerified,
   setSessionWorkspace,
   setUserPassword,
   updateUserDisplayName,
@@ -114,6 +123,8 @@ export interface RouteDeps {
   vault: Vault;
   hub: Hub;
   passphrase: string;
+  mailer: Mailer;
+  turnstile: Turnstile;
 }
 
 declare module 'fastify' {
@@ -131,7 +142,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub } = deps;
+  const { db, vault, hub, mailer, turnstile } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -194,6 +205,20 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // ---- public ----
   app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.2.0' }));
 
+  /** Public auth configuration for the SPA (site key only, never the secret). */
+  app.get('/api/auth/config', async () => ({ turnstileSiteKey: turnstile.siteKey }));
+
+  const TURNSTILE_FAIL = 'Verifikasi keamanan gagal. Coba lagi.';
+  const checkTurnstile = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    token: string | undefined,
+  ): Promise<boolean> => {
+    if (await turnstile.verify(token, req.ip)) return true;
+    fail(reply, 400, TURNSTILE_FAIL);
+    return false;
+  };
+
   app.post('/api/auth/register', async (req, reply) => {
     const body = (req.body ?? {}) as { email?: unknown };
     const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
@@ -202,6 +227,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (!(await checkTurnstile(req, reply, parsed.data.turnstileToken))) return reply;
     const { name, email, password } = parsed.data;
     if (getUserByEmail(db, email)) {
       recordAuthFailure(rateKey);
@@ -211,6 +237,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const workspace = createWorkspace(db, { name: `Workspace ${name}`, ownerUserId: user.id });
     const human = ensureHumanAgent(db, user, workspace.id, 'owner');
     seedWorkspace(db, workspace.id, human.id);
+    const verifyToken = createEmailToken(db, user.id, 'verify');
+    await mailer.sendVerificationEmail(user, verifyToken);
     clearAuthFailures(rateKey);
     return startSession(reply, user, 201);
   });
@@ -241,6 +269,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     const parsed = emailLoginSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    if (!(await checkTurnstile(req, reply, parsed.data.turnstileToken))) return reply;
     const found = getUserByEmail(db, parsed.data.email);
     if (!found || !verifyPassword(parsed.data.password, found.passwordHash)) {
       recordAuthFailure(rateKey);
@@ -290,6 +319,81 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     setUserPassword(db, req.auth!.userId, parsed.data.newPassword);
     deleteOtherSessions(db, req.auth!.userId, req.auth!.sessionId!);
+    return { ok: true };
+  });
+
+  // ---- email verification & password reset ----
+
+  const tokenFail = (reply: FastifyReply, purpose: 'verify' | 'reset', reason: 'invalid' | 'expired' | 'used') => {
+    const label = purpose === 'verify' ? 'verifikasi' : 'reset kata sandi';
+    if (reason === 'expired') {
+      return fail(
+        reply,
+        400,
+        purpose === 'verify'
+          ? 'Tautan verifikasi sudah kedaluwarsa. Minta tautan baru dari banner di aplikasi.'
+          : 'Tautan reset sudah kedaluwarsa. Minta tautan baru lewat "Lupa kata sandi?".',
+      );
+    }
+    if (reason === 'used') return fail(reply, 400, `Tautan ${label} sudah dipakai.`);
+    return fail(reply, 400, `Tautan ${label} tidak valid.`);
+  };
+
+  app.post('/api/auth/verify', async (req, reply) => {
+    if (requestLimited(`email-token:${req.ip}`, 10, 15 * 60 * 1000)) {
+      return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+    }
+    const parsed = verifyEmailSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const result = consumeEmailToken(db, parsed.data.token, 'verify');
+    if (!result.ok) return tokenFail(reply, 'verify', result.reason);
+    setEmailVerified(db, result.userId);
+    return { ok: true };
+  });
+
+  app.post('/api/auth/resend-verification', { preHandler: sessionOnly }, async (req, reply) => {
+    const user = getUserById(db, req.auth!.userId);
+    if (!user) return fail(reply, 401, 'token tidak valid');
+    if (user.emailVerified) return { ok: true, alreadyVerified: true };
+    // Maks 3 email verifikasi per jam (token yang diterbitkan dalam 1 jam).
+    if (countRecentEmailTokens(db, user.id, 'verify', 60 * 60 * 1000) >= 3) {
+      return fail(reply, 429, 'Terlalu banyak permintaan kirim ulang. Coba lagi dalam 1 jam.');
+    }
+    const token = createEmailToken(db, user.id, 'verify');
+    await mailer.sendVerificationEmail(user, token);
+    return { ok: true, alreadyVerified: false };
+  });
+
+  app.post('/api/auth/forgot', async (req, reply) => {
+    // Selalu 200 { ok: true } — jangan bocorkan apakah email terdaftar.
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) return { ok: true };
+    const rateKey = `forgot:${req.ip}:${parsed.data.email}`;
+    if (requestLimited(rateKey, 10, 15 * 60 * 1000)) {
+      return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+    }
+    if (!(await turnstile.verify(parsed.data.turnstileToken, req.ip))) {
+      return fail(reply, 400, TURNSTILE_FAIL);
+    }
+    const found = getUserByEmail(db, parsed.data.email);
+    if (found) {
+      const { passwordHash: _pw, ...user } = found;
+      const token = createEmailToken(db, user.id, 'reset');
+      await mailer.sendResetEmail(user, token);
+    }
+    return { ok: true };
+  });
+
+  app.post('/api/auth/reset', async (req, reply) => {
+    if (requestLimited(`email-token:${req.ip}`, 10, 15 * 60 * 1000)) {
+      return fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.');
+    }
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const result = consumeEmailToken(db, parsed.data.token, 'reset');
+    if (!result.ok) return tokenFail(reply, 'reset', result.reason);
+    setUserPassword(db, result.userId, parsed.data.newPassword);
+    deleteAllSessions(db, result.userId);
     return { ok: true };
   });
 

@@ -322,6 +322,8 @@ export interface User {
   id: string;
   email: string;
   displayName: string;
+  /** True once the address proved ownership via the emailed link. */
+  emailVerified: boolean;
   createdAt: string;
 }
 

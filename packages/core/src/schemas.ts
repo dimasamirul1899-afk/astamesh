@@ -183,15 +183,34 @@ export const passwordSchema = z
   .min(8, 'kata sandi minimal 8 karakter')
   .max(200, 'kata sandi terlalu panjang');
 
+/** Cloudflare Turnstile response token (required server-side when configured). */
+export const turnstileTokenSchema = z.string().min(1).max(4096).optional();
+
 export const registerSchema = z.object({
   name: z.string().trim().min(1, 'nama wajib diisi').max(80),
   email: emailSchema,
   password: passwordSchema,
+  turnstileToken: turnstileTokenSchema,
 });
 
 export const emailLoginSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, 'kata sandi wajib diisi'),
+  turnstileToken: turnstileTokenSchema,
+});
+
+export const verifyEmailSchema = z.object({
+  token: z.string().min(1, 'token wajib diisi').max(512),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: emailSchema,
+  turnstileToken: turnstileTokenSchema,
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(1, 'token wajib diisi').max(512),
+  newPassword: passwordSchema,
 });
 
 export const switchWorkspaceSchema = z.object({
