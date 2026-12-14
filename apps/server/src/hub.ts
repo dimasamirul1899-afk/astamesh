@@ -147,13 +147,14 @@ export class Hub implements ToolHost {
     let hop = 0;
     let stretchId: string | undefined;
     let causationId: string | null = null;
-    if (input.replyTo) {
+    if (input.replyTo !== undefined && input.replyTo !== null) {
       const parent = getMessage(this.db, input.replyTo);
-      if (parent) {
-        hop = parent.hop + 1;
-        stretchId = parent.stretchId ?? parent.id;
-        causationId = parent.id;
+      if (!parent || parent.roomId !== roomId) {
+        throw new DomainError('pesan balasan tidak ditemukan di room ini', 404);
       }
+      hop = parent.hop + 1;
+      stretchId = parent.stretchId ?? parent.id;
+      causationId = parent.id;
     }
     const msg = insertMessage(this.db, {
       roomId,

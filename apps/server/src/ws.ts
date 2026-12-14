@@ -12,6 +12,7 @@ import { getAgent, getMember, getRoom, listAgents } from './store.js';
 
 interface Client {
   ws: WebSocket;
+  token: string;
   auth: AuthContext;
   rooms: Set<string>;
 }
@@ -55,19 +56,19 @@ export class WsHub {
       }
       const token = url.searchParams.get('token') ?? undefined;
       const auth = authenticate(this.db, token);
-      if (!auth) {
+      if (!token || !auth) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
         return;
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
-        this.onConnect(ws, auth);
+        this.onConnect(ws, token, auth);
       });
     });
   }
 
-  private onConnect(ws: WebSocket, auth: AuthContext): void {
-    const client: Client = { ws, auth, rooms: new Set() };
+  private onConnect(ws: WebSocket, token: string, auth: AuthContext): void {
+    const client: Client = { ws, token, auth, rooms: new Set() };
     this.clients.add(client);
     this.send(ws, {
       type: 'presence',
@@ -80,7 +81,23 @@ export class WsHub {
     ws.on('error', () => this.clients.delete(client));
   }
 
+  /** A socket must never outlive its credentials or retain another workspace's subscriptions. */
+  private refreshAuth(client: Client): boolean {
+    if (client.ws.readyState !== WebSocket.OPEN) return false;
+    const auth = authenticate(this.db, client.token);
+    if (!auth || auth.workspaceId !== client.auth.workspaceId ||
+        auth.userId !== client.auth.userId || auth.agentId !== client.auth.agentId) {
+      this.clients.delete(client);
+      client.rooms.clear();
+      client.ws.close(4003, 'sesi atau workspace berubah; hubungkan ulang');
+      return false;
+    }
+    client.auth = auth;
+    return true;
+  }
+
   private async onClientMessage(client: Client, raw: string): Promise<void> {
+    if (!this.refreshAuth(client)) return;
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
@@ -161,7 +178,7 @@ export class WsHub {
   /** Kirim event hanya ke sesi milik satu user (event perangkat & remote). */
   sendToUser(userId: string, ev: ClientEvent): void {
     for (const client of this.clients) {
-      if (client.auth.userId === userId) this.send(client.ws, ev);
+      if (client.auth.userId === userId && this.refreshAuth(client)) this.send(client.ws, ev);
     }
   }
 
@@ -178,6 +195,7 @@ export class WsHub {
     for (const client of this.clients) {
       if (evWs && client.auth.workspaceId !== evWs) continue;
       if (roomScoped && roomId && !client.rooms.has(roomId)) continue;
+      if (!this.refreshAuth(client)) continue;
       this.send(client.ws, ev);
     }
   }
