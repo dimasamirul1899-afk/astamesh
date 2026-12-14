@@ -16,13 +16,21 @@ function isNativeShell(): boolean {
   return w.Capacitor?.isNativePlatform?.() === true;
 }
 
+/** Shell desktop Tauri (Rust): origin webview bukan origin engine, jadi
+ *  perlakukan seperti native — engine bawaan mesh, kolom alamat tampil,
+ *  dan URL engine lokal dari sidecar tidak dimigrasi ke origin webview. */
+function isTauriShell(): boolean {
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown };
+  return w.__TAURI_INTERNALS__ !== undefined || w.__TAURI__ !== undefined;
+}
+
 /** Engine bawaan: origin yang sama bila UI disajikan engine (web publik &
  *  desktop), mesh.astastore.id di aplikasi native, lokal untuk pengembangan. */
 export const DEFAULT_ENGINE_URL: string = (() => {
   const env = import.meta.env.VITE_ENGINE_URL as string | undefined;
   if (env) return env;
   if (typeof window !== 'undefined' && /^https?:$/.test(window.location.protocol)) {
-    if (isNativeShell()) return 'https://mesh.astastore.id';
+    if (isNativeShell() || isTauriShell()) return 'https://mesh.astastore.id';
     return window.location.origin;
   }
   return 'http://127.0.0.1:8787';
@@ -31,7 +39,7 @@ export const DEFAULT_ENGINE_URL: string = (() => {
 /** True bila kolom "Alamat engine" perlu ditampilkan (hanya shell lokal/native). */
 export const SHOW_ENGINE_FIELD: boolean = (() => {
   if (typeof window === 'undefined') return true;
-  if (isNativeShell()) return true;
+  if (isNativeShell() || isTauriShell()) return true;
   const h = window.location.hostname;
   return h === 'localhost' || h === '127.0.0.1' || h === '';
 })();

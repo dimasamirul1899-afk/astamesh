@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Kemampuan default jendela utama AstaMesh","identifier":"default","permissions":["core:default","dialog:default"],"windows":["main"]}
