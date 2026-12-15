@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 const INVITE_MS = 2 * 60_000;
 const SESSION_MS = 15 * 60_000;
+const EXTEND_MS = 15 * 60_000;
+const MAX_AHEAD_MS = 60 * 60_000;
 const MAX_SESSIONS = 128;
 const MAX_SIGNALS = 256;
 const capPattern = /^[a-f0-9]{32}$/;
@@ -90,14 +92,26 @@ export class ScreenShares {
     share.expires = this.clock() + SESSION_MS;
   }
 
+  /** Perpanjang sesi aktif 15 menit (maks 60 menit di depan waktu sekarang). */
+  extend(scope: ScreenScope, id: string, capability: string) {
+    const share = this.get(scope, id);
+    this.side(share, capability);
+    if (share.state !== 'approved') throw new ShareError(409, 'host_approval_required');
+    const now = this.clock();
+    share.expires = Math.min(Math.max(share.expires, now) + EXTEND_MS, now + MAX_AHEAD_MS);
+    return { expiresAt: share.expires };
+  }
+
   send(scope: ScreenScope, id: string, capability: string, signal: Signal) {
     const share = this.get(scope, id);
     const side = this.side(share, capability);
     if (share.state !== 'approved') throw new ShareError(409, 'host_approval_required');
     if (share.seq >= MAX_SIGNALS) throw new ShareError(429, 'signal_limit');
     if (signal.type === 'offer') {
-      if (side !== 'host' || share.offered) throw new ShareError(409, 'invalid_offer');
+      // Offer pertama, atau re-offer ICE-restart setelah answer sebelumnya.
+      if (side !== 'host' || (share.offered && !share.answered)) throw new ShareError(409, 'invalid_offer');
       share.offered = true;
+      share.answered = false;
     } else if (signal.type === 'answer') {
       if (side !== 'viewer' || !share.offered || share.answered) throw new ShareError(409, 'invalid_answer');
       share.answered = true;
@@ -171,6 +185,7 @@ export function registerScreenShareRoutes(
     return { iceServers: shareIceServers(shareId, status.expiresAt) };
   });
   bind('POST', '/:id/approve', (req, scope) => { shares.approve(scope, id(req), cap(req)); return { ok: true }; });
+  bind('POST', '/:id/extend', (req, scope) => shares.extend(scope, id(req), cap(req)));
   bind('POST', '/:id/signal', (req, scope) => { shares.send(scope, id(req), cap(req), signalSchema.parse(req.body)); return { ok: true }; });
   bind('DELETE', '/:id', (req, scope) => { shares.stop(scope, id(req), cap(req)); return { ok: true }; });
 }

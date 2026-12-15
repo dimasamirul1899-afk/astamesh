@@ -23,9 +23,17 @@ describe('view-only screen share', () => {
     s.send(owner, host.id, host.capability, offer);
     expect(() => s.send(owner, host.id, host.capability, offer)).toThrow('invalid_offer');
     s.send(owner, host.id, viewer.capability, answer);
-    expect(s.poll(owner, host.id, viewer.capability, 0).signals).toEqual([{ seq: 1, signal: offer }]);
-    expect(s.poll(owner, host.id, host.capability, 0).signals).toEqual([{ seq: 2, signal: answer }]);
-    expect(s.poll(owner, host.id, viewer.capability, 1).signals).toEqual([]);
+    // ICE restart: re-offer setelah answer sah, lalu answer baru.
+    s.send(owner, host.id, host.capability, offer);
+    expect(() => s.send(owner, host.id, host.capability, offer)).toThrow('invalid_offer');
+    s.send(owner, host.id, viewer.capability, answer);
+    expect(s.poll(owner, host.id, viewer.capability, 0).signals).toEqual([
+      { seq: 1, signal: offer }, { seq: 3, signal: offer },
+    ]);
+    expect(s.poll(owner, host.id, host.capability, 0).signals).toEqual([
+      { seq: 2, signal: answer }, { seq: 4, signal: answer },
+    ]);
+    expect(s.poll(owner, host.id, viewer.capability, 3).signals).toEqual([]);
     s.stop(owner, host.id, viewer.capability);
     expect(() => s.poll(owner, host.id, host.capability, 0)).toThrow('share_not_found');
   });
@@ -42,6 +50,25 @@ describe('view-only screen share', () => {
     const viewer = s.join(owner, host.id);
     s.approve(owner, host.id, host.capability);
     time += 900_001;
+    expect(() => s.poll(owner, host.id, viewer.capability, 0)).toThrow('share_not_found');
+  });
+
+  it('memperpanjang sesi aktif dengan batas 60 menit ke depan', () => {
+    let time = 1000;
+    const s = new ScreenShares(() => time);
+    const host = s.create(owner);
+    const viewer = s.join(owner, host.id);
+    expect(() => s.extend(owner, host.id, host.capability)).toThrow('host_approval_required');
+    s.approve(owner, host.id, host.capability);
+    const first = s.extend(owner, host.id, viewer.capability);
+    expect(first.expiresAt).toBe(1000 + 30 * 60_000);
+    time += 10 * 60_000;
+    s.extend(owner, host.id, host.capability);
+    const third = s.extend(owner, host.id, host.capability);
+    expect(third.expiresAt).toBe(1000 + 60 * 60_000);
+    const capped = s.extend(owner, host.id, host.capability);
+    expect(capped.expiresAt).toBe(time + 60 * 60_000);
+    time = capped.expiresAt + 1;
     expect(() => s.poll(owner, host.id, viewer.capability, 0)).toThrow('share_not_found');
   });
 

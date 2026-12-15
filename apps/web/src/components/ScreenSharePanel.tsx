@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Maximize, MonitorUp, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
+import { Button } from './ui';
+import { QUALITY_PRESETS, formatCountdown, summarizeStats, type StreamStats } from '../lib/screenShare';
 
 type Signal =
   | { type: 'offer' | 'answer'; sdp: string }
@@ -20,6 +23,8 @@ type PeerSession = Grant & {
   disconnectTimer?: number;
   failures: number;
   expiresAt?: number;
+  restarts: number;
+  statsSample: { bytes: number; at: number } | null;
 };
 
 const messages: Record<string, string> = {
@@ -28,6 +33,8 @@ const messages: Record<string, string> = {
   too_many_shares: 'Terlalu banyak sesi. Hentikan sesi lama atau tunggu sampai kedaluwarsa.',
   screen_share_disabled: 'Streaming layar belum diaktifkan di engine.',
 };
+
+const MAX_RESTARTS = 3;
 
 export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: string }) {
   const [enabled, setEnabled] = useState(false);
@@ -38,9 +45,17 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [remote, setRemote] = useState<MediaStream | null>(null);
+  const [qualityId, setQualityId] = useState('seimbang');
+  const [withAudio, setWithAudio] = useState(false);
+  const [muted, setMuted] = useState(true);
+  const [stats, setStats] = useState<StreamStats | null>(null);
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
   const current = useRef<PeerSession | null>(null);
   const generation = useRef(0);
   const video = useRef<HTMLVideoElement>(null);
+  const preview = useRef<HTMLVideoElement>(null);
+  const quality = QUALITY_PRESETS.find((p) => p.id === qualityId) ?? QUALITY_PRESETS[1];
   const captureAvailable = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;
   const api = useMemo(() => async <T,>(path: string, method = 'GET', capability?: string, body?: unknown): Promise<T> => {
     const response = await fetch(baseUrl.replace(/\/$/, '') + '/api/screen-share' + path, {
@@ -85,6 +100,28 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     if (video.current) video.current.srcObject = remote;
   }, [remote]);
 
+  useEffect(() => {
+    if (!expiresAt) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [expiresAt]);
+
+  // Statistik penonton: fps/bitrate/resolusi/RTT/jalur dari getStats.
+  useEffect(() => {
+    if (role !== 'viewer' || state !== 'approved') return;
+    const t = window.setInterval(() => {
+      const session = current.current;
+      if (!session?.peer) return;
+      void session.peer.getStats().then((report) => {
+        if (current.current !== session) return;
+        const { stats: next, sample } = summarizeStats(report.values() as never, session.statsSample, Date.now());
+        session.statsSample = sample;
+        setStats(next);
+      }).catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [role, state]);
+
   function end(session: PeerSession, label: string, notify = true) {
     if (current.current !== session) return;
     current.current = null;
@@ -94,6 +131,8 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     setRole(null);
     setState(null);
     setRemote(null);
+    setStats(null);
+    setExpiresAt(null);
     setBusy(false);
     setNotice(label);
     if (notify) void api('/' + session.id, 'DELETE', session.capability).catch(() => {});
@@ -101,6 +140,19 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
 
   function send(session: PeerSession, signal: Signal) {
     return api('/' + session.id + '/signal', 'POST', session.capability, signal);
+  }
+
+  async function restartIce(session: PeerSession) {
+    if (session.role !== 'host' || !session.peer || session.restarts >= MAX_RESTARTS) return;
+    session.restarts++;
+    setNotice(`Koneksi terganggu — menyambung ulang (${session.restarts}/${MAX_RESTARTS})…`);
+    try {
+      const offer = await session.peer.createOffer({ iceRestart: true });
+      await session.peer.setLocalDescription(offer);
+      await send(session, { type: 'offer', sdp: offer.sdp ?? '' });
+    } catch {
+      end(session, 'Koneksi video terputus. Untuk lintas jaringan, periksa konfigurasi TURN.');
+    }
   }
 
   async function peerFor(session: PeerSession) {
@@ -116,15 +168,25 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
       }
     };
     peer.ontrack = event => {
-      if (session.role === 'viewer' && current.current === session && event.track.kind === 'video') {
-        setRemote(new MediaStream([event.track]));
+      if (session.role === 'viewer' && current.current === session) {
+        setRemote((prev) => {
+          const stream = prev ?? new MediaStream();
+          if (!stream.getTracks().includes(event.track)) stream.addTrack(event.track);
+          return new MediaStream(stream.getTracks());
+        });
       }
     };
     peer.onconnectionstatechange = () => {
       window.clearTimeout(session.disconnectTimer);
-      if (peer.connectionState === 'disconnected') {
-        session.disconnectTimer = window.setTimeout(() => end(session, 'Koneksi penonton terputus.'), 5000);
-      } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+      if (peer.connectionState === 'connected') {
+        session.restarts = 0;
+        if (session.role === 'host') setNotice('Layar sedang dibagikan. Gunakan tombol Hentikan kapan saja.');
+      } else if (peer.connectionState === 'disconnected') {
+        session.disconnectTimer = window.setTimeout(() => void restartIce(session), 4000);
+      } else if (peer.connectionState === 'failed') {
+        if (session.role === 'host' && session.restarts < MAX_RESTARTS) void restartIce(session);
+        else end(session, 'Koneksi video terputus. Untuk lintas jaringan, periksa konfigurasi TURN.');
+      } else if (peer.connectionState === 'closed') {
         end(session, 'Koneksi video terputus. Untuk lintas jaringan, periksa konfigurasi TURN.');
       }
     };
@@ -156,8 +218,11 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
       if (session.expiresAt !== update.expiresAt) {
         window.clearTimeout(session.expiry);
         session.expiresAt = update.expiresAt;
-        const duration = update.state === 'approved' ? 15 * 60_000 : 2 * 60_000;
-        session.expiry = window.setTimeout(() => end(session, 'Waktu berbagi layar habis.'), duration);
+        setExpiresAt(update.expiresAt);
+        session.expiry = window.setTimeout(
+          () => end(session, 'Waktu berbagi layar habis.'),
+          Math.max(0, update.expiresAt - Date.now()),
+        );
       }
       setState(update.state);
       for (const event of update.signals) {
@@ -185,7 +250,7 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
         void api('/' + joined.id, 'DELETE', joined.capability).catch(() => {});
         return;
       }
-      const next: PeerSession = { ...joined, role: side, cursor: 0, pendingIce: [], failures: 0 };
+      const next: PeerSession = { ...joined, role: side, cursor: 0, pendingIce: [], failures: 0, restarts: 0, statsSample: null };
       current.current = next;
       setGrant(joined);
       setRole(side);
@@ -198,21 +263,46 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     }
   }
 
+  async function applyQuality(session: PeerSession, presetId: string) {
+    const preset = QUALITY_PRESETS.find((p) => p.id === presetId) ?? QUALITY_PRESETS[1];
+    const sender = session.peer?.getSenders().find((s) => s.track?.kind === 'video');
+    if (sender) {
+      const params = sender.getParameters();
+      params.encodings = params.encodings?.length ? params.encodings : [{}];
+      params.encodings[0].maxBitrate = preset.maxBitrate;
+      params.degradationPreference = 'maintain-framerate';
+      await sender.setParameters(params).catch(() => {});
+    }
+    const track = session.capture?.getVideoTracks()[0];
+    if (track) {
+      await track.applyConstraints({
+        width: { ideal: preset.width },
+        height: { ideal: preset.height },
+        frameRate: { ideal: preset.frameRate },
+      }).catch(() => {});
+    }
+  }
+
   async function capture() {
     const session = current.current;
     if (!session || session.role !== 'host' || state !== 'requested' || busy) return;
     setBusy(true);
     try {
       // Must be the first asynchronous step from the host's click. The browser picker supplies consent.
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate } },
+        audio: withAudio,
+      });
       if (current.current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
       session.capture = stream;
       const track = stream.getVideoTracks()[0];
       if (!track) { end(session, 'Browser tidak memberikan video layar.'); return; }
       track.addEventListener('ended', () => end(session, 'Host berhenti membagikan layar.'), { once: true });
+      if (preview.current) preview.current.srcObject = stream;
       await api('/' + session.id + '/approve', 'POST', session.capability);
       const peer = await peerFor(session);
-      peer.addTrack(track, stream);
+      for (const t of stream.getTracks()) peer.addTrack(t, stream);
+      await applyQuality(session, qualityId);
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       await send(session, { type: 'offer', sdp: offer.sdp ?? '' });
@@ -234,32 +324,101 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     }
   }
 
+  async function extend() {
+    const session = current.current;
+    if (!session) return;
+    try {
+      const r = await api<{ expiresAt: number }>('/' + session.id + '/extend', 'POST', session.capability);
+      session.expiresAt = r.expiresAt;
+      setExpiresAt(r.expiresAt);
+      window.clearTimeout(session.expiry);
+      session.expiry = window.setTimeout(() => end(session, 'Waktu berbagi layar habis.'), Math.max(0, r.expiresAt - Date.now()));
+      setNotice('Sesi diperpanjang 15 menit.');
+    } catch {
+      setNotice('Tidak bisa memperpanjang sesi.');
+    }
+  }
+
   if (!enabled) return null;
+  const hasAudio = !!remote?.getAudioTracks().length;
   return (
-    <section className="space-y-3 rounded-xl border border-line p-4" aria-label="Streaming layar">
-      <h2 className="font-semibold">Streaming layar <small>(lihat saja)</small></h2>
-      <p className="text-sm">Gunakan akun dan workspace yang sama di kedua perangkat. Host memilih layar sendiri. Audio, mouse, dan keyboard tidak dikirim.</p>
+    <section className="glass-card space-y-3 rounded-lg p-4 sm:p-5" aria-label="Streaming layar">
+      <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface">
+        <MonitorUp size={18} aria-hidden /> Streaming layar <small className="font-body text-body-sm text-on-surface-variant">(lihat saja)</small>
+      </h2>
+      <p className="font-body text-body-sm text-on-surface-variant">Gunakan akun dan workspace yang sama di kedua perangkat. Host memilih layar sendiri dan menyetujui penonton. Mouse dan keyboard tidak dikirim.</p>
       {!grant && (
         <div className="flex flex-wrap items-end gap-3">
-          <button type="button" className="rounded border px-3 py-2" disabled={busy || !captureAvailable} onClick={() => void setup('host')}>Buat sesi host</button>
-          <label className="text-sm">Kode dari host
-            <input className="ml-2 rounded border px-2 py-1" value={code} autoComplete="off" spellCheck={false} maxLength={24} onChange={e => setCode(e.target.value)} />
+          <Button type="button" disabled={busy || !captureAvailable} onClick={() => void setup('host')}>Buat sesi host</Button>
+          <label className="font-body text-body-sm text-on-surface">Kode dari host
+            <input className="glass-input ml-2 rounded-md px-2 py-1.5" value={code} autoComplete="off" spellCheck={false} maxLength={24} onChange={e => setCode(e.target.value)} />
           </label>
-          <button type="button" className="rounded border px-3 py-2" disabled={busy || !/^[a-f0-9]{24}$/i.test(code.trim())} onClick={() => void setup('viewer')}>Lihat layar</button>
+          <Button type="button" disabled={busy || !/^[a-f0-9]{24}$/i.test(code.trim())} onClick={() => void setup('viewer')}>Lihat layar</Button>
         </div>
       )}
-      {!captureAvailable && !grant && <p className="text-sm">Untuk host, buka halaman ini di browser desktop yang mendukung berbagi layar melalui HTTPS atau localhost.</p>}
+      {!captureAvailable && !grant && <p className="font-body text-body-sm text-on-surface-variant">Untuk host, buka halaman ini di browser desktop yang mendukung berbagi layar melalui HTTPS atau localhost.</p>}
       {grant && (
         <div className="space-y-3">
-          {role === 'host' && state !== 'approved' && <p className="text-sm">Kode undangan (sekali pakai): <code className="select-all">{grant.id}</code></p>}
-          {state === 'waiting' && <p className="text-sm">Menunggu perangkat penonton.</p>}
-          {state === 'requested' && role === 'viewer' && <p className="text-sm">Menunggu host memilih layar.</p>}
-          {state === 'requested' && role === 'host' && <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={() => void capture()}>Pilih layar dan izinkan</button>}
-          {role === 'viewer' && <video ref={video} className="w-full rounded bg-black" autoPlay muted playsInline controls={false} aria-label="Layar host" />}
-          <button type="button" className="rounded border px-3 py-2" onClick={() => { if (current.current) end(current.current, 'Sesi dihentikan.'); }}>Hentikan sesi</button>
+          {role === 'host' && state !== 'approved' && <p className="font-body text-body-sm text-on-surface">Kode undangan (sekali pakai): <code className="select-all font-mono">{grant.id}</code></p>}
+          {state === 'waiting' && <p className="font-body text-body-sm text-on-surface-variant">Menunggu perangkat penonton.</p>}
+          {state === 'requested' && role === 'viewer' && <p className="font-body text-body-sm text-on-surface-variant">Menunggu host memilih layar.</p>}
+          {role === 'host' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="font-body text-body-sm text-on-surface">Kualitas
+                <select
+                  className="glass-input ml-2 rounded-md px-2 py-1.5"
+                  value={qualityId}
+                  aria-label="Kualitas streaming"
+                  onChange={(e) => { setQualityId(e.target.value); if (current.current) void applyQuality(current.current, e.target.value); }}
+                >
+                  {QUALITY_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-2 font-body text-body-sm text-on-surface">
+                <input type="checkbox" checked={withAudio} disabled={state === 'approved'} onChange={(e) => setWithAudio(e.target.checked)} className="accent-[var(--primary)]" />
+                Kirim audio tab
+              </label>
+            </div>
+          )}
+          {state === 'requested' && role === 'host' && <Button type="button" disabled={busy} onClick={() => void capture()}>Pilih layar dan izinkan</Button>}
+          {role === 'host' && state === 'approved' && (
+            <video ref={preview} className="w-full max-w-sm rounded-md bg-black" autoPlay muted playsInline aria-label="Pratinjau layar yang dibagikan" />
+          )}
+          {role === 'viewer' && (
+            <div className="relative">
+              <video ref={video} className="w-full rounded-md bg-black" autoPlay muted={muted} playsInline controls={false} aria-label="Layar host" />
+              {stats && state === 'approved' && (
+                <p className="tnum absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 font-mono text-mono-sm text-white" aria-label="Statistik streaming">
+                  {stats.width}×{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps
+                  {stats.rttMs !== null ? ` · ${stats.rttMs} ms` : ''} · {stats.path === 'relay' ? 'Relay TURN' : stats.path === 'direct' ? 'Langsung' : '—'}
+                </p>
+              )}
+              <div className="absolute right-2 top-2 flex gap-2">
+                {hasAudio && (
+                  <button type="button" aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'} onClick={() => setMuted((m) => !m)} className="rounded bg-black/60 p-2 text-white">
+                    {muted ? <VolumeX size={16} aria-hidden /> : <Volume2 size={16} aria-hidden />}
+                  </button>
+                )}
+                <button type="button" aria-label="Layar penuh" onClick={() => void video.current?.requestFullscreen().catch(() => {})} className="rounded bg-black/60 p-2 text-white">
+                  <Maximize size={16} aria-hidden />
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" onClick={() => { if (current.current) end(current.current, 'Sesi dihentikan.'); }}>
+              <Square size={15} aria-hidden /> Hentikan sesi
+            </Button>
+            {state === 'approved' && expiresAt && (
+              <>
+                <span className="tnum flex items-center gap-1 font-body text-body-sm text-on-surface-variant"><Clock size={14} aria-hidden /> Sisa {formatCountdown(expiresAt, now)}</span>
+                <Button type="button" onClick={() => void extend()}><RefreshCw size={15} aria-hidden /> Perpanjang 15 menit</Button>
+              </>
+            )}
+          </div>
         </div>
       )}
-      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {notice && <p role="status" className="font-body text-body-sm text-on-surface">{notice}</p>}
     </section>
   );
 }
