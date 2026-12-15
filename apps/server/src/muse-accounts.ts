@@ -1694,10 +1694,12 @@ export class MuseSessionManager {
     this.ownedRow(id, userId);
     return this.queue.run(id, async () => {
       let release: (() => Promise<void>) | null = null;
+      let sessionRef: LiveSession | null = null;
       try {
         const acquired = await this.acquireSession(id);
         release = acquired.release;
         const session = acquired.session;
+        sessionRef = session;
         const cookies = await session.context.cookies().catch(() => []);
         if (!hasHatchSession(cookies)) {
           this.setStatus(id, 'expired', museErrorMessage('session_expired'));
@@ -1720,6 +1722,7 @@ export class MuseSessionManager {
         this.setStatus(id, 'connected');
         return this.getAccount(id)!;
       } catch (err) {
+        if (sessionRef) await this.captureDebug(sessionRef.page, id, 'verify-failed');
         const code = err instanceof MuseBrainError ? err.code : classifyMuseError({ message: String(err) });
         const status: MuseAccountStatus =
           code === 'session_expired' ? 'expired' : code === 'quota_exhausted' ? 'quota_exhausted' : 'error';
@@ -1830,6 +1833,37 @@ export class MuseSessionManager {
     };
   }
 
+  /** Best-effort failure capture (screenshot + page text) for diagnosis. Never throws. */
+  private async captureDebug(page: Page, id: string, tag: string): Promise<void> {
+    try {
+      const dir = join(this.opts.profileRoot, '..', 'muse-debug');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stamp = `${id}-${tag}-${Date.now()}`;
+      const sessionStatus = await page
+        .evaluate(async (url: string) => {
+          const r = await fetch(url, { credentials: 'include' });
+          return r.status;
+        }, `${this.baseUrl()}/api/session`)
+        .catch(() => -1);
+      const bodyText = await page
+        .evaluate(() => document.body?.innerText?.slice(0, 3000) ?? '')
+        .catch(() => '');
+      const meta = {
+        at: new Date().toISOString(),
+        tag,
+        url: page.url(),
+        title: await page.title().catch(() => ''),
+        sessionStatus,
+        bodyText,
+      };
+      writeFileSync(join(dir, `${stamp}.json`), JSON.stringify(meta, null, 2), { mode: 0o600 });
+      await page.screenshot({ path: join(dir, `${stamp}.png`) }).catch(() => {});
+      this.opts.log?.(`muse-debug capture ${stamp} session=${sessionStatus} url=${meta.url}`);
+    } catch {
+      // diagnosis must never break the flow it observes
+    }
+  }
+
   private async findFirst(page: Page, selectors: string[], timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -1880,9 +1914,21 @@ export class MuseSessionManager {
     page: Page,
     prompt: string,
     selectors: MuseSelectors,
+    accountId = 'unknown',
   ): Promise<void> {
-    const composer = await this.findFirst(page, selectors.composer, 12_000);
+    // SPA settle: domcontentloaded fires long before the chat UI renders.
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+    let composer = await this.findFirst(page, selectors.composer, 12_000);
     if (!composer) {
+      // Root may land on a home view without a composer: open a new chat first.
+      const newChat = await this.findFirst(page, selectors.newChat, 2_500);
+      if (newChat) {
+        await newChat.click({ timeout: 5000 }).catch(() => {});
+        composer = await this.findFirst(page, selectors.composer, 15_000);
+      }
+    }
+    if (!composer) {
+      await this.captureDebug(page, accountId, 'composer-missing');
       const probe = await this.probeSession({ context: page.context(), page });
       if (probe === 'expired') throw new MuseBrainError('session_expired', museErrorMessage('session_expired'));
       throw new MuseBrainError('ui_changed', museErrorMessage('ui_changed'));
@@ -1944,7 +1990,7 @@ export class MuseSessionManager {
         }
       }
       const before = await this.readBubble(page, selectors);
-      await this.typeAndSend(page, prompt, selectors);
+      await this.typeAndSend(page, prompt, selectors, id);
 
       const tracker = new SettleTracker();
       const startedAt = Date.now();
