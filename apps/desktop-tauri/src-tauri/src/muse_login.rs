@@ -82,11 +82,37 @@ pub struct NativeProxy {
     pub password: String,
 }
 
-impl NativeProxy {
-    /// Argumen --proxy-server tanpa kredensial (auth lewat CDP).
-    fn server_arg(&self) -> String {
-        format!("--proxy-server={}://{}:{}", self.protocol, self.host, self.port)
+/// Argumen browser untuk login ber-proxy. Chromium hanya bicara ke
+/// relay SOCKS5 lokal tanpa auth (127.0.0.1 = IP literal, tidak
+/// butuh DNS); relay yang mengautentikasi ke upstream http/socks5.
+/// Aturan MAP * ~NOTFOUND tetap aman: hostname target diteruskan
+/// Chromium ke relay sebagai ATYP domain dan di-resolve upstream,
+/// bukan resolver lokal. Kredensial tidak pernah masuk argv.
+fn proxy_browser_args(relay_port: u16) -> Vec<String> {
+    vec![
+        format!("--proxy-server=socks5://127.0.0.1:{relay_port}"),
+        "--proxy-bypass-list=localhost,127.0.0.1,::1".to_string(),
+        "--disable-quic".to_string(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1".to_string(),
+    ]
+}
+
+/// Nyalakan relay + buktikan upstream bisa mencapai muse.ai
+/// sebelum browser dibuka (fail-closed: gagal = login tidak dibuka).
+fn start_proxy_relay(proxy: &NativeProxy) -> Result<crate::proxy_relay::ProxyRelay, String> {
+    let relay = crate::proxy_relay::ProxyRelay::start(crate::proxy_relay::UpstreamProxy {
+        protocol: proxy.protocol.clone(),
+        host: proxy.host.clone(),
+        port: proxy.port,
+        username: proxy.username.clone(),
+        password: proxy.password.clone(),
+    })?;
+    if let Err(kind) = relay.test_connect("muse.ai", 443) {
+        relay.stop();
+        return Err(kind.message().to_string());
     }
+    Ok(relay)
 }
 
 fn parse_native_proxy(body: &str) -> Result<Option<NativeProxy>, String> {
@@ -245,8 +271,11 @@ fn cdp_send(socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStr
         .map_err(|_| "Koneksi DevTools terputus.".to_string())
 }
 
-/// Sesi CDP persisten untuk login ber-proxy: Fetch auth proxy ditangani
-/// sebelum navigasi, cookie dipoll pada koneksi yang sama.
+/// Sesi CDP persisten untuk login ber-proxy: navigasi dimulai sesudah
+/// Fetch aktif, cookie dipoll pada koneksi yang sama. Autentikasi
+/// upstream ditangani relay lokal, jadi Fetch.authRequired sumber
+/// Proxy seharusnya tidak muncul; handler dipertahankan sebagai
+/// pertahanan berlapis.
 fn cdp_proxy_login_session(
     ws_url: &str,
     proxy: &NativeProxy,
@@ -391,23 +420,26 @@ fn login_via_system_browser(
     let _ = fs::remove_file(profile.join("DevToolsActivePort"));
     kill_child(state, account_id);
 
+    // Relay lokal dinyalakan (dan upstream dibuktikan) sebelum
+    // browser dibuka; relay hidup selama sesi login lalu dimatikan.
+    let relay = match proxy {
+        Some(proxy) => Some(start_proxy_relay(proxy)?),
+        None => None,
+    };
+
     let mut command = Command::new(browser);
     command
         .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
         .arg("--remote-debugging-port=0")
         .arg("--no-first-run")
         .arg("--no-default-browser-check");
-    if let Some(proxy) = proxy {
-        // Kredensial tidak masuk argv: auth ditangani CDP Fetch.
-        // Navigasi dimulai dari about:blank agar handler auth aktif
-        // sebelum halaman muse.ai meminta proxy.
-        command
-            .arg(proxy.server_arg())
-            .arg("--proxy-bypass-list=localhost,127.0.0.1")
-            .arg("--disable-quic")
-            .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
-            .arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1")
-            .arg("about:blank");
+    if let Some(relay) = &relay {
+        // Navigasi dimulai dari about:blank agar sesi CDP aktif
+        // sebelum halaman muse.ai dimuat lewat relay.
+        for arg in proxy_browser_args(relay.port()) {
+            command.arg(arg);
+        }
+        command.arg("about:blank");
     } else {
         command.arg(LOGIN_URL);
     }
@@ -477,6 +509,15 @@ fn login_via_system_browser(
     // Sukses: tutup browser agar profil bersih untuk sinkron cadangan.
     // Gagal/batal: browser juga ditutup — sesi parsial tetap di profil.
     kill_child(state, account_id);
+    // Upstream gagal di tengah sesi: pesan relay lebih jujur daripada
+    // "jendela ditutup" (user menutup halaman error proxy).
+    let result = match (result, relay.as_ref().and_then(|r| r.last_error())) {
+        (Err(_), Some(kind)) => Err(kind.message().to_string()),
+        (result, _) => result,
+    };
+    if let Some(relay) = relay {
+        relay.stop();
+    }
     if let Ok(mut cancelled) = state.cancelled.lock() {
         cancelled.remove(account_id);
     }
@@ -493,10 +534,18 @@ fn login_via_webview(app: &AppHandle, account_id: &str, proxy: Option<&NativePro
         .map_err(|e| e.to_string())?
         .join("muse-login-webview")
         .join(account_id);
+    // Jalur cadangan webview juga lewat relay lokal yang sama:
+    // WebView2 tidak bisa auth SOCKS5 dan aturan anti-bocor DNS
+    // memblokir hostname upstream, persis seperti Chrome sistem.
+    let relay = match proxy {
+        Some(proxy) => Some(start_proxy_relay(proxy)?),
+        None => None,
+    };
+    let proxy_args = relay.as_ref().map(|r| proxy_browser_args(r.port()).join(" "));
+
     let build_app = app.clone();
     let build_label = label.clone();
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    let proxy_arg = proxy.map(|p| p.server_arg());
     app.run_on_main_thread(move || {
         let mut builder = WebviewWindowBuilder::new(
             &build_app,
@@ -506,22 +555,28 @@ fn login_via_webview(app: &AppHandle, account_id: &str, proxy: Option<&NativePro
         .title("Login Muse")
         .inner_size(1100.0, 800.0)
         .data_directory(data_dir);
-        // WebView2: proxy diterapkan lewat argumen browser; autentikasi
-        // proxy pada jalur cadangan ini mungkin meminta kredensial lewat
-        // prompt sistem (jalur utama Chrome/Edge menangani auth via CDP).
-        if let Some(arg) = proxy_arg {
-            builder = builder.additional_browser_args(&arg);
+        if let Some(args) = proxy_args {
+            builder = builder.additional_browser_args(&args);
         }
         let result = builder.build().map(|_| ()).map_err(|e| e.to_string());
         let _ = tx.send(result);
     })
     .map_err(|e| e.to_string())?;
-    rx.recv_timeout(Duration::from_secs(15))
-        .map_err(|_| "Jendela login gagal dibuka.".to_string())??;
+    let opened = rx
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(|_| "Jendela login gagal dibuka.".to_string())
+        .and_then(|r| r);
+    if let Err(err) = opened {
+        if let Some(relay) = relay {
+            relay.stop();
+        }
+        return Err(err);
+    }
 
     let url = Url::parse(LOGIN_URL).expect("url login valid");
     let deadline = Instant::now() + LOGIN_TIMEOUT;
-    loop {
+    let result = (|| -> Result<Vec<NativeCookie>, String> {
+        loop {
         let window = match app.get_webview_window(&label) {
             Some(w) => w,
             None => return Err("Jendela login ditutup sebelum selesai.".to_string()),
@@ -555,8 +610,13 @@ fn login_via_webview(app: &AppHandle, account_id: &str, proxy: Option<&NativePro
                 return Ok(mapped);
             }
         }
-        std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    })();
+    if let Some(relay) = relay {
+        relay.stop();
     }
+    result
 }
 
 // ---------- perintah Tauri ----------
@@ -715,18 +775,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_server_arg_tanpa_kredensial() {
-        let proxy = NativeProxy {
-            protocol: "socks5".to_string(),
-            host: "proxies.example.com".to_string(),
-            port: 1080,
-            username: "rotator-country-us".to_string(),
-            password: "rahasia".to_string(),
-        };
-        let arg = proxy.server_arg();
-        assert_eq!(arg, "--proxy-server=socks5://proxies.example.com:1080");
-        assert!(!arg.contains("rahasia"));
-        assert!(!arg.contains("rotator"));
+    fn argumen_browser_menunjuk_relay_lokal() {
+        // Chromium hanya bicara ke relay 127.0.0.1 tanpa auth; host
+        // upstream dan kredensial tidak pernah masuk argv, jadi
+        // aturan MAP * ~NOTFOUND tidak lagi memblokir proxy.
+        let args = proxy_browser_args(43123);
+        assert_eq!(args[0], "--proxy-server=socks5://127.0.0.1:43123");
+        assert!(args.iter().any(|a| a == "--proxy-bypass-list=localhost,127.0.0.1,::1"));
+        assert!(args.iter().any(|a| a == "--disable-quic"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(args.iter().any(|a| a
+            == "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"));
+        for arg in &args {
+            assert!(!arg.contains("proxies.example.com"), "host upstream bocor ke argv: {arg}");
+            assert!(!arg.contains("rahasia"), "password bocor ke argv: {arg}");
+            assert!(!arg.contains("rotator"), "username bocor ke argv: {arg}");
+        }
     }
 
     #[test]

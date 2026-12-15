@@ -19,6 +19,7 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 mod muse_login;
+mod proxy_relay;
 
 const REMOTE_ENGINE_URL: &str = "https://mesh.astastore.id";
 

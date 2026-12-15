@@ -8,6 +8,7 @@ import { useStore } from '../lib/store';
 import { Avatar, Chip, agentColor, cx } from './ui';
 import { MarkdownText } from './Markdown';
 import { fmtDuration, fmtTime } from '../lib/format';
+import { actorDisplayLabel, actorHandleLabel, isSystemMessage } from '../lib/message-labels';
 
 const AI_STATE_LABEL: Record<string, string> = {
   idle: '', composing: 'menyusun', thinking: 'berpikir', streaming: 'menulis',
@@ -132,9 +133,11 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const sender = s.agentById(message.senderId);
   const isMe = message.senderId === s.meId;
+  const isSystem = isSystemMessage(message);
   // Author may have been deleted: history stays readable with a fallback
   // label, and mention-based actions are hidden for the missing sender.
-  const deletedAuthor = !sender && !isMe;
+  // System messages (senderId 'system') are not deleted authors.
+  const deletedAuthor = !sender && !isMe && !isSystem;
   const color = agentColor(sender);
   const stateLabel = sender && !isMe ? AI_STATE_LABEL[sender.aiState] : '';
   const elapsed = useElapsedSeconds(Boolean(message.streaming), message.createdAt);
@@ -148,11 +151,16 @@ export const MessageItem = memo(function MessageItem({
     return <PassGroupLine messages={[message]} />;
   }
 
-  if (message.kind === 'system') {
+  // Pesan sistem hub (kind system/approval_request/memory_note/…)
+  // tampil sebagai catatan tengah berlabel "Sistem", bukan bubble
+  // agent berlabel "Agent terhapus".
+  if (isSystem && message.kind !== 'error') {
     return (
       <div className="flex items-center justify-center gap-2 py-1" role="note">
         <span className="h-px flex-1 bg-outline-variant" aria-hidden />
-        <span className="px-2 font-label text-label-sm text-on-surface-variant">{message.text}</span>
+        <span className="px-2 font-label text-label-sm text-on-surface-variant">
+          <span className="font-medium text-on-surface">Sistem</span> · {message.text}
+        </span>
         <span className="h-px flex-1 bg-outline-variant" aria-hidden />
       </div>
     );
@@ -164,6 +172,7 @@ export const MessageItem = memo(function MessageItem({
         <span className="flex min-w-0 items-center gap-2">
           <AlertCircle size={16} className="shrink-0 text-on-error-container" aria-hidden />
           <span className="min-w-0 truncate font-body text-body-sm text-on-error-container">
+            {isSystem && <span className="font-medium">Sistem · </span>}
             {message.errorId && <span className="font-mono text-mono-sm font-medium">{message.errorId}</span>}
             {message.errorId ? ' · ' : ''}{message.text}
           </span>
@@ -231,7 +240,7 @@ export const MessageItem = memo(function MessageItem({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="flex flex-wrap items-baseline gap-2">
-              <span className="font-label text-label-lg" style={{ color }}>{sender?.displayName ?? 'Agent terhapus'}</span>
+              <span className="font-label text-label-lg" style={{ color }}>{actorDisplayLabel(message.senderId, sender)}</span>
               <span className="font-mono text-mono-sm text-on-surface-variant">
                 {sender ? <>{sender.handle} · </> : null}<span className="tnum">{fmtTime(message.createdAt)}</span>
               </span>
@@ -265,9 +274,9 @@ export const MessageItem = memo(function MessageItem({
                 {hop != null && (
                   <span className="rounded-xs bg-surface-container px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">Hop #{hop}</span>
                 )}
-                <span className="font-mono text-mono-sm font-medium" style={{ color }}>{sender?.handle ?? 'Agent terhapus'}</span>
+                <span className="font-mono text-mono-sm font-medium" style={{ color }}>{actorHandleLabel(message.senderId, sender)}</span>
                 <ArrowRight size={14} className="shrink-0 text-on-surface-variant" aria-hidden />
-                <span className="font-mono text-mono-sm font-medium" style={{ color: agentColor(handoffTarget) }}>{handoffTarget?.handle ?? 'Agent terhapus'}</span>
+                <span className="font-mono text-mono-sm font-medium" style={{ color: agentColor(handoffTarget) }}>{actorHandleLabel(message.handoffTo ?? '', handoffTarget)}</span>
                 <span className="truncate font-body text-body-sm text-on-surface-variant">Intent: Handoff</span>
               </span>
               <Chip tone="success"><Check size={12} aria-hidden /> Diterima</Chip>

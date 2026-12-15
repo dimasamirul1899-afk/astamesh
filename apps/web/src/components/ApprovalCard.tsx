@@ -4,6 +4,7 @@ import type { Approval } from '../lib/types';
 import { useStore } from '../lib/store';
 import { Button } from './ui';
 import { fmtCountdown } from '../lib/format';
+import { actorDisplayLabel } from '../lib/message-labels';
 
 export function ApprovalCard({ approval }: { approval: Approval }) {
   const s = useStore();
@@ -53,7 +54,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
           <strong className="text-on-surface">Pratinjau konsekuensi:</strong> {approval.consequence}
         </p>
         <p className="font-body text-body-sm text-on-surface-variant">
-          Diminta oleh {requester?.displayName ?? 'Agent terhapus'}{requester ? ` (${requester.handle})` : ''}.
+          Diminta oleh {actorDisplayLabel(approval.requestedBy, requester)}{requester ? ` (${requester.handle})` : ''}.
           Persetujuan terikat pada aksi persis ini dan hanya dieksekusi sekali.
         </p>
       </div>
