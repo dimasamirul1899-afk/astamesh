@@ -459,6 +459,30 @@ describe('fail-closed + browser lewat proxy', () => {
     expect(newConnects.every((c) => c.username === '' || c.username === 'rotator-country-us')).toBe(true);
   });
 
+  it('browser login jarak jauh memuat Muse lewat SOCKS5 berpassword (relay loopback)', async () => {
+    const profile = await api<{ profile: { id: string } }>('POST', '/api/proxy-profiles', ani.token, {
+      name: 'Socks Browser', protocol: 'socks5', host: '127.0.0.1', port: socksProxy.port,
+      username: 'socksuser', password: 'rahasia-socks-1',
+    });
+    expect(profile.status).toBe(201);
+    await api('PATCH', `/api/muse-accounts/${aniAccountId}/network`, ani.token,
+      { mode: 'proxy', proxyProfileId: profile.json.profile.id });
+    const authsBefore = socksProxy.auths.length;
+    const connectsBefore = socksProxy.connects.length;
+    museRequests = 0;
+    const handle = await built.muse.openRemoteLoginContext(aniAccountId, ani.user.id);
+    try {
+      expect(await handle.page.textContent('body')).toContain('fake muse');
+    } finally {
+      await handle.close();
+    }
+    expect(museRequests).toBeGreaterThan(0);
+    expect(socksProxy.auths.slice(authsBefore).some((a) => a.username === 'socksuser')).toBe(true);
+    expect(socksProxy.connects.slice(connectsBefore).some((c) => c.includes('muse.test'))).toBe(true);
+    await api('PATCH', `/api/muse-accounts/${aniAccountId}/network`, ani.token,
+      { mode: 'proxy', proxyProfileId: defaultProfileId });
+  });
+
   it('browser slot manual mode proxy membuka muse.ai lewat proxy', async () => {
     const slot = await api<{ account: { id: string } }>('POST', '/api/muse-accounts', ani.token,
       { label: 'Slot Proxy', mode: 'manual' });

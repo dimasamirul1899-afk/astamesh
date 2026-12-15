@@ -12,7 +12,7 @@
 // - Fail-closed: proxy terkonfigurasi tapi tak terjangkau / auth gagal
 //   menghasilkan error terbaca (proxy_unreachable / proxy_auth_failed),
 //   tidak pernah jatuh diam-diam ke koneksi langsung.
-import { connect as netConnect, type Socket } from 'node:net';
+import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net';
 import { SocksClient } from 'socks';
 import { nowIso, uuidv7, type CreateProxyProfile, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { tx, type Db } from './db.js';
@@ -89,7 +89,9 @@ function parseProxyEnvUrl(
   try {
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'socks5:') return { status: 'invalid' };
-    const port = Number(url.port);
+    // WHATWG URL mengosongkan port default (http:80) — port kosong
+    // berarti port bawaan protokol, bukan konfigurasi rusak.
+    const port = url.port === '' ? (url.protocol === 'socks5:' ? 1080 : 80) : Number(url.port);
     if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return { status: 'invalid' };
     const username = url.username ? decodeURIComponent(url.username) : '';
     const password = url.password ? decodeURIComponent(url.password) : '';
@@ -300,33 +302,54 @@ export class ProxyProfiles {
 
 // ------------------------------------------------------------ koneksi proxy
 
-async function connectHttpProxy(p: ResolvedProxy, host: string, port: number): Promise<Socket> {
+const MAX_PROXY_HEADER_BYTES = 16_384;
+
+async function connectHttpProxy(
+  p: ResolvedProxy,
+  host: string,
+  port: number,
+  opts: { timeoutMs?: number } = {},
+): Promise<Socket> {
+  const timeoutMs = opts.timeoutMs ?? CONNECT_TIMEOUT;
   return new Promise<Socket>((resolve, reject) => {
     const socket = netConnect({ host: p.host, port: p.port });
     let settled = false;
     let buffer = Buffer.alloc(0);
+    // Deadline absolut untuk connect + handshake: socket yang diam di
+    // tengah header tidak boleh menggantung pemanggil selamanya.
+    const deadline = setTimeout(() => fail('proxy_unreachable'), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(deadline);
+      socket.removeListener('data', onData);
+      socket.removeListener('error', onError);
+      socket.removeListener('end', onEnd);
+      socket.removeListener('close', onEnd);
+      socket.removeListener('connect', onConnect);
+    };
     const fail = (code: ProxyErrorCode) => {
       if (settled) return;
       settled = true;
+      cleanup();
       socket.destroy();
       reject(new ProxyError(code, proxyErrorMessage(code)));
     };
-    socket.setTimeout(CONNECT_TIMEOUT, () => fail('proxy_unreachable'));
-    socket.once('error', () => fail('proxy_unreachable'));
-    socket.once('connect', () => {
+    const onError = () => fail('proxy_unreachable');
+    const onEnd = () => fail('proxy_unreachable');
+    const onConnect = () => {
       const auth = p.username
         ? `Proxy-Authorization: Basic ${Buffer.from(`${p.username}:${p.password ?? ''}`).toString('base64')}\r\n`
         : '';
       socket.write(
         `CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n`,
+        (err) => { if (err) fail('proxy_unreachable'); },
       );
-    });
-    socket.on('data', (chunk: Buffer) => {
+    };
+    const onData = (chunk: Buffer) => {
       if (settled) return;
       buffer = Buffer.concat([buffer, chunk]);
       const end = buffer.indexOf('\r\n\r\n');
       if (end === -1) {
-        if (buffer.length > 16_384) fail('proxy_unreachable');
+        if (buffer.length > MAX_PROXY_HEADER_BYTES) fail('proxy_unreachable');
         return;
       }
       const head = buffer.subarray(0, end).toString('latin1');
@@ -334,13 +357,23 @@ async function connectHttpProxy(p: ResolvedProxy, host: string, port: number): P
       if (status === 407) return fail('proxy_auth_failed');
       if (status !== 200) return fail('proxy_unreachable');
       settled = true;
-      socket.setTimeout(0);
-      socket.removeAllListeners('data');
-      socket.removeAllListeners('error');
+      cleanup();
       const rest = buffer.subarray(end + 4);
-      if (rest.length > 0) socket.unshift(rest);
+      if (rest.length > 0) {
+        // Pause dulu: unshift dalam mode mengalir bisa mengemisi byte
+        // sebelum pemanggil memasang listener data (byte hilang).
+        // Soket kembali dalam keadaan paused; konsumen pipe/HTTP/TLS
+        // me-resume-nya, byte tunnel tidak hilang.
+        socket.pause();
+        socket.unshift(rest);
+      }
       resolve(socket);
-    });
+    };
+    socket.on('error', onError);
+    socket.on('end', onEnd);
+    socket.on('close', onEnd);
+    socket.once('connect', onConnect);
+    socket.on('data', onData);
   });
 }
 
@@ -366,8 +399,144 @@ async function connectSocks5Proxy(p: ResolvedProxy, host: string, port: number):
 }
 
 /** Buka soket TCP ke host:port lewat proxy; gagal = ProxyError. */
-export async function connectThroughProxy(p: ResolvedProxy, host: string, port: number): Promise<Socket> {
-  return p.protocol === 'socks5' ? connectSocks5Proxy(p, host, port) : connectHttpProxy(p, host, port);
+export async function connectThroughProxy(
+  p: ResolvedProxy,
+  host: string,
+  port: number,
+  opts: { timeoutMs?: number } = {},
+): Promise<Socket> {
+  return p.protocol === 'socks5' ? connectSocks5Proxy(p, host, port) : connectHttpProxy(p, host, port, opts);
+}
+
+// ------------------------------------------------- adapter proxy browser
+
+export interface BrowserProxyAdapter {
+  proxyOption: { server: string; username?: string; password?: string; bypass: string };
+  close: () => Promise<void>;
+}
+
+/**
+ * Adapter proxy untuk browser Playwright. Proxy HTTP dan SOCKS5 tanpa
+ * auth langsung menjadi opsi Playwright. SOCKS5 berpassword tidak
+ * didukung Chromium, jadi dibuka relay HTTP loopback (127.0.0.1 saja)
+ * yang meneruskan CONNECT dan permintaan bentuk absolut lewat
+ * connectThroughProxy — kredensial SOCKS tidak pernah sampai browser,
+ * dan kegagalan upstream dijawab 502 tanpa trafik langsung.
+ */
+export async function openBrowserProxy(p: ResolvedProxy): Promise<BrowserProxyAdapter> {
+  if (p.protocol === 'http' || !p.username) {
+    return { proxyOption: playwrightProxy(p), close: async () => {} };
+  }
+  const sockets = new Set<Socket>();
+  const server = createNetServer((client) => {
+    client.on('error', () => {});
+    sockets.add(client);
+    client.once('close', () => sockets.delete(client));
+    void handleRelayClient(p, client, sockets);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const port = (server.address() as { port: number }).port;
+  let closed = false;
+  return {
+    proxyOption: { server: `http://127.0.0.1:${port}`, bypass: 'localhost,127.0.0.1' },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function readRelayHeader(client: Socket): Promise<{ head: string; rest: Buffer } | null> {
+  return new Promise((resolve) => {
+    let buffer = Buffer.alloc(0);
+    const timer = setTimeout(() => done(null), CONNECT_TIMEOUT);
+    const done = (value: { head: string; rest: Buffer } | null) => {
+      clearTimeout(timer);
+      client.removeListener('data', onData);
+      client.removeListener('end', onEnd);
+      client.removeListener('close', onEnd);
+      resolve(value);
+    };
+    const onEnd = () => done(null);
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      const end = buffer.indexOf('\r\n\r\n');
+      if (end === -1) {
+        if (buffer.length > MAX_PROXY_HEADER_BYTES) done(null);
+        return;
+      }
+      done({ head: buffer.subarray(0, end).toString('latin1'), rest: buffer.subarray(end + 4) });
+    };
+    client.on('data', onData);
+    client.once('end', onEnd);
+    client.once('close', onEnd);
+  });
+}
+
+async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<Socket>): Promise<void> {
+  const request = await readRelayHeader(client);
+  if (!request) { client.destroy(); return; }
+  const lines = request.head.split('\r\n');
+  const requestLine = lines[0] ?? '';
+
+  const pipePair = (upstream: Socket) => {
+    sockets.add(upstream);
+    upstream.on('error', () => client.destroy());
+    upstream.once('close', () => { sockets.delete(upstream); client.destroy(); });
+    client.once('close', () => upstream.destroy());
+    upstream.pipe(client);
+    client.pipe(upstream);
+  };
+
+  const connectMatch = /^CONNECT ([^:\s]+):(\d+) HTTP\/1\.[01]$/.exec(requestLine);
+  if (connectMatch) {
+    let upstream: Socket;
+    try {
+      upstream = await connectThroughProxy(p, connectMatch[1], Number(connectMatch[2]));
+    } catch {
+      client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      return;
+    }
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (request.rest.length > 0) upstream.write(request.rest);
+    pipePair(upstream);
+    return;
+  }
+
+  const absoluteMatch = /^([A-Z]+) (https?:\/\/\S+) HTTP\/1\.[01]$/.exec(requestLine);
+  if (absoluteMatch) {
+    let target: URL;
+    try {
+      target = new URL(absoluteMatch[2]);
+    } catch {
+      client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      return;
+    }
+    if (target.protocol !== 'http:') {
+      client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      return;
+    }
+    let upstream: Socket;
+    try {
+      upstream = await connectThroughProxy(p, target.hostname, Number(target.port || 80));
+    } catch {
+      client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      return;
+    }
+    const originForm = `${absoluteMatch[1]} ${target.pathname || '/'}${target.search} HTTP/1.1`;
+    const headers = lines.slice(1).filter((line) => !/^proxy-(authorization|connection):/i.test(line));
+    upstream.write(`${originForm}\r\n${headers.join('\r\n')}\r\n\r\n`);
+    if (request.rest.length > 0) upstream.write(request.rest);
+    pipePair(upstream);
+    return;
+  }
+
+  client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
 }
 
 /** Fail-closed: target harus terjangkau lewat proxy sebelum browser dibuka. */

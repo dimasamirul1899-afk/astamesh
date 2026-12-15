@@ -31,9 +31,9 @@ import {
   checkProxy,
   defaultProxyPublicInfo,
   fetchEgressIpViaProxy,
+  openBrowserProxy,
   parseDefaultProxyEnv,
   parseServerProxyEnv,
-  playwrightProxy,
   proxyErrorMessage,
   type ResolvedProxy,
 } from './muse-proxy.js';
@@ -950,11 +950,18 @@ export class MuseSessionManager {
         throw this.asMuseProxyError(err);
       }
       if (this.closed) throw new Error('Engine dihentikan.');
+      // Adapter dimiliki pemanggil lewat handle.close(): SOCKS5
+      // berpassword membuka relay loopback selama browser hidup.
+      const adapter = await openBrowserProxy(proxy);
+      if (this.closed) {
+        await adapter.close();
+        throw new Error('Engine dihentikan.');
+      }
       return {
-        proxyOption: playwrightProxy(proxy),
+        proxyOption: adapter.proxyOption,
         proxy,
         proxied: true,
-        close: async () => {},
+        close: () => adapter.close(),
       };
     }
     if (!row.user_id) throw new Error('Profil VPN memerlukan pemilik slot.');
