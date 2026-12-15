@@ -355,8 +355,10 @@ describe('shutdown menutup WS login jarak jauh nyata', () => {
         setTimeout(() => resolve(false), 10_000);
       });
       await app2.close();
-      expect(client.readyState).toBe(WsClient.CLOSED);
+      // Event close di sisi klien tiba asinkron setelah terminate server;
+      // tunggu event-nya dulu, baru periksa readyState (balapan timing di Linux).
       await expect(clientClosed).resolves.toBe(true);
+      expect(client.readyState).toBe(WsClient.CLOSED);
       rmSync(tmp2, { recursive: true, force: false });
     } finally {
       fixture.close();
