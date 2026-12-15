@@ -47,4 +47,4 @@ AstaMesh is in active production use (v0.11.x) by ASTA Group. Expect fast iterat
 
 ## License
 
-No license yet — all rights reserved. A license will be added before external contributions open.
+[MIT](LICENSE) © 2026 Dimas Amirul Pratama
