@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUALITY_PRESETS, formatCountdown, summarizeStats } from './screenShare';
+import { QUALITY_PRESETS, formatCountdown, summarizeStats } from '../src/lib/screenShare';
 
 describe('summarizeStats', () => {
   it('menghitung fps, bitrate, resolusi, RTT, dan jalur relay', () => {

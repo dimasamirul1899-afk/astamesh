@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_SKILL_DOCS, mergeSkillDocs, parseSkillMarkdown } from './skillDoc';
+import { MAX_SKILL_DOCS, mergeSkillDocs, parseSkillMarkdown } from '../src/lib/skillDoc';
 
 describe('parseSkillMarkdown', () => {
   it('mengambil nama dari heading pertama', () => {

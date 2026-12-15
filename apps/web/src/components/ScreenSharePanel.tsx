@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Maximize, MonitorUp, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
+import { Clock, Maximize, MonitorUp, MousePointer2, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
 import { Button } from './ui';
 import { QUALITY_PRESETS, formatCountdown, summarizeStats, type StreamStats } from '../lib/screenShare';
+import { MoveCoalescer, normalizePointer, type RemoteInputEvent } from '../lib/remoteInput';
+import { isTauriApp, tauriInvoke } from '../lib/native-login';
 
 type Signal =
   | { type: 'offer' | 'answer'; sdp: string }
@@ -25,6 +27,7 @@ type PeerSession = Grant & {
   expiresAt?: number;
   restarts: number;
   statsSample: { bytes: number; at: number } | null;
+  inputChannel?: RTCDataChannel;
 };
 
 const messages: Record<string, string> = {
@@ -51,6 +54,13 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
   const [stats, setStats] = useState<StreamStats | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [controlEnabled, setControlEnabled] = useState(false);
+  const [hostControlEnabled, setHostControlEnabled] = useState(false);
+  const [controlMode, setControlMode] = useState(false);
+  const [surfaceMonitor, setSurfaceMonitor] = useState(false);
+  const controlRef = useRef(false);
+  const coalescer = useRef<MoveCoalescer | null>(null);
+  const pressedButtons = useRef(new Set<number>());
   const current = useRef<PeerSession | null>(null);
   const generation = useRef(0);
   const video = useRef<HTMLVideoElement>(null);
@@ -127,12 +137,21 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     current.current = null;
     generation.current++;
     dispose(session);
+    coalescer.current?.dispose();
+    coalescer.current = null;
+    pressedButtons.current.clear();
+    controlRef.current = false;
+    void tauriInvoke('set_remote_control', { enabled: false }).catch(() => {});
     setGrant(null);
     setRole(null);
     setState(null);
     setRemote(null);
     setStats(null);
     setExpiresAt(null);
+    setControlEnabled(false);
+    setHostControlEnabled(false);
+    setControlMode(false);
+    setSurfaceMonitor(false);
     setBusy(false);
     setNotice(label);
     if (notify) void api('/' + session.id, 'DELETE', session.capability).catch(() => {});
@@ -161,6 +180,36 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     if (current.current !== session) throw new Error('share_not_found');
     const peer = new RTCPeerConnection({ iceServers });
     session.peer = peer;
+    if (session.role === 'host') {
+      const channel = peer.createDataChannel('input');
+      session.inputChannel = channel;
+      channel.onopen = () => {
+        channel.send(JSON.stringify({ t: 'control', enabled: controlRef.current }));
+      };
+      channel.onmessage = (event) => {
+        if (current.current !== session || !controlRef.current) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as RemoteInputEvent;
+          if (msg.t === 'move' || msg.t === 'down' || msg.t === 'up' || msg.t === 'wheel' || msg.t === 'key') {
+            void tauriInvoke('remote_input', { event: msg }).catch(() => {});
+          }
+        } catch { /* abaikan pesan rusak */ }
+      };
+    } else {
+      peer.ondatachannel = (event) => {
+        if (current.current !== session) return;
+        session.inputChannel = event.channel;
+        event.channel.onmessage = (msg) => {
+          try {
+            const data = JSON.parse(String(msg.data)) as { t?: string; enabled?: boolean };
+            if (data.t === 'control') {
+              setHostControlEnabled(!!data.enabled);
+              if (!data.enabled) setControlMode(false);
+            }
+          } catch { /* abaikan pesan rusak */ }
+        };
+      };
+    }
     peer.onicecandidate = event => {
       if (event.candidate && current.current === session) {
         void send(session, { type: 'ice', candidate: event.candidate.toJSON() })
@@ -290,13 +339,14 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     try {
       // Must be the first asynchronous step from the host's click. The browser picker supplies consent.
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate } },
+        video: { width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate }, cursor: 'always' } as MediaTrackConstraints,
         audio: withAudio,
       });
       if (current.current !== session) { stream.getTracks().forEach(t => t.stop()); return; }
       session.capture = stream;
       const track = stream.getVideoTracks()[0];
       if (!track) { end(session, 'Browser tidak memberikan video layar.'); return; }
+      setSurfaceMonitor((track.getSettings() as { displaySurface?: string }).displaySurface === 'monitor');
       track.addEventListener('ended', () => end(session, 'Host berhenti membagikan layar.'), { once: true });
       if (preview.current) preview.current.srcObject = stream;
       await api('/' + session.id + '/approve', 'POST', session.capability);
@@ -324,6 +374,35 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
     }
   }
 
+  async function toggleControl(enabled: boolean) {
+    controlRef.current = enabled;
+    setControlEnabled(enabled);
+    await tauriInvoke('set_remote_control', { enabled }).catch(() => {});
+    const channel = current.current?.inputChannel;
+    if (channel?.readyState === 'open') channel.send(JSON.stringify({ t: 'control', enabled }));
+    setNotice(enabled
+      ? 'Kontrol aktif — penonton dapat menggerakkan mouse & keyboard. Matikan kapan saja.'
+      : 'Kontrol dimatikan. Penonton kembali lihat-saja.');
+  }
+
+  function sendInput(event: RemoteInputEvent) {
+    const session = current.current;
+    if (!session?.inputChannel || session.inputChannel.readyState !== 'open') return;
+    if (!coalescer.current) {
+      coalescer.current = new MoveCoalescer((e) => {
+        const ch = current.current?.inputChannel;
+        if (ch?.readyState === 'open') ch.send(JSON.stringify(e));
+      });
+    }
+    coalescer.current.push(event);
+  }
+
+  function pointerPos(event: React.PointerEvent): { x: number; y: number } | null {
+    const el = video.current;
+    if (!el) return null;
+    return normalizePointer(el.getBoundingClientRect(), el.videoWidth, el.videoHeight, event.clientX, event.clientY);
+  }
+
   async function extend() {
     const session = current.current;
     if (!session) return;
@@ -344,9 +423,9 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
   return (
     <section className="glass-card space-y-3 rounded-lg p-4 sm:p-5" aria-label="Streaming layar">
       <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface">
-        <MonitorUp size={18} aria-hidden /> Streaming layar <small className="font-body text-body-sm text-on-surface-variant">(lihat saja)</small>
+        <MonitorUp size={18} aria-hidden /> Streaming layar <small className="font-body text-body-sm text-on-surface-variant">(lihat + kontrol opsional)</small>
       </h2>
-      <p className="font-body text-body-sm text-on-surface-variant">Gunakan akun dan workspace yang sama di kedua perangkat. Host memilih layar sendiri dan menyetujui penonton. Mouse dan keyboard tidak dikirim.</p>
+      <p className="font-body text-body-sm text-on-surface-variant">Gunakan akun dan workspace yang sama di kedua perangkat. Host memilih layar sendiri dan menyetujui penonton. Kontrol mouse &amp; keyboard hanya bila host mengizinkannya dari aplikasi desktop.</p>
       {!grant && (
         <div className="flex flex-wrap items-end gap-3">
           <Button type="button" disabled={busy || !captureAvailable} onClick={() => void setup('host')}>Buat sesi host</Button>
@@ -378,15 +457,76 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
                 <input type="checkbox" checked={withAudio} disabled={state === 'approved'} onChange={(e) => setWithAudio(e.target.checked)} className="accent-[var(--primary)]" />
                 Kirim audio tab
               </label>
+              {state === 'approved' && (
+                <label className="flex items-center gap-2 font-body text-body-sm text-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={controlEnabled}
+                    disabled={!isTauriApp() || !surfaceMonitor}
+                    onChange={(e) => void toggleControl(e.target.checked)}
+                    className="accent-[var(--primary)]"
+                    aria-label="Izinkan penonton mengontrol mouse dan keyboard"
+                  />
+                  Izinkan penonton mengontrol mouse &amp; keyboard
+                </label>
+              )}
             </div>
+          )}
+          {role === 'host' && state === 'approved' && !isTauriApp() && (
+            <p className="font-body text-body-sm text-on-surface-variant">Kontrol jarak jauh hanya tersedia bila host memakai aplikasi desktop AstaMesh.</p>
+          )}
+          {role === 'host' && state === 'approved' && isTauriApp() && !surfaceMonitor && (
+            <p className="font-body text-body-sm text-on-surface-variant">Kontrol akurat hanya untuk berbagi seluruh layar (bukan jendela/tab). Bagikan ulang dengan memilih layar penuh untuk mengaktifkannya.</p>
           )}
           {state === 'requested' && role === 'host' && <Button type="button" disabled={busy} onClick={() => void capture()}>Pilih layar dan izinkan</Button>}
           {role === 'host' && state === 'approved' && (
             <video ref={preview} className="w-full max-w-sm rounded-md bg-black" autoPlay muted playsInline aria-label="Pratinjau layar yang dibagikan" />
           )}
           {role === 'viewer' && (
-            <div className="relative">
-              <video ref={video} className="w-full rounded-md bg-black" autoPlay muted={muted} playsInline controls={false} aria-label="Layar host" />
+            <div
+              className="relative outline-none"
+              tabIndex={controlMode ? 0 : -1}
+              aria-label={controlMode ? 'Area kontrol layar host' : undefined}
+              onContextMenu={(e) => { if (controlMode) e.preventDefault(); }}
+              onPointerDown={(e) => {
+                if (!controlMode) return;
+                const pos = pointerPos(e);
+                if (!pos) return;
+                (e.target as HTMLElement).setPointerCapture(e.pointerId);
+                sendInput({ t: 'move', ...pos });
+                pressedButtons.current.add(e.button);
+                sendInput({ t: 'down', b: e.button });
+              }}
+              onPointerMove={(e) => {
+                if (!controlMode) return;
+                const pos = pointerPos(e);
+                if (pos) sendInput({ t: 'move', ...pos });
+              }}
+              onPointerUp={(e) => {
+                if (!controlMode) return;
+                pressedButtons.current.delete(e.button);
+                sendInput({ t: 'up', b: e.button });
+              }}
+              onPointerCancel={() => {
+                for (const b of pressedButtons.current) sendInput({ t: 'up', b });
+                pressedButtons.current.clear();
+              }}
+              onWheel={(e) => {
+                if (!controlMode) return;
+                sendInput({ t: 'wheel', dx: Math.sign(e.deltaX) * Math.min(5, Math.abs(e.deltaX) / 40 + 1), dy: Math.sign(e.deltaY) * Math.min(5, Math.abs(e.deltaY) / 40 + 1) });
+              }}
+              onKeyDown={(e) => {
+                if (!controlMode) return;
+                e.preventDefault();
+                if (!e.repeat) sendInput({ t: 'key', code: e.code, key: e.key, down: true });
+              }}
+              onKeyUp={(e) => {
+                if (!controlMode) return;
+                e.preventDefault();
+                sendInput({ t: 'key', code: e.code, key: e.key, down: false });
+              }}
+            >
+              <video ref={video} className="w-full rounded-md bg-black" style={{ cursor: controlMode ? 'none' : 'default', touchAction: controlMode ? 'none' : 'auto' }} autoPlay muted={muted} playsInline controls={false} aria-label="Layar host" />
               {stats && state === 'approved' && (
                 <p className="tnum absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 font-mono text-mono-sm text-white" aria-label="Statistik streaming">
                   {stats.width}×{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps
@@ -394,6 +534,17 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
                 </p>
               )}
               <div className="absolute right-2 top-2 flex gap-2">
+                {hostControlEnabled && (
+                  <button
+                    type="button"
+                    aria-label={controlMode ? 'Keluar dari mode kontrol' : 'Masuk mode kontrol'}
+                    aria-pressed={controlMode}
+                    onClick={() => setControlMode((m) => !m)}
+                    className={`rounded p-2 text-white ${controlMode ? 'bg-primary' : 'bg-black/60'}`}
+                  >
+                    <MousePointer2 size={16} aria-hidden />
+                  </button>
+                )}
                 {hasAudio && (
                   <button type="button" aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'} onClick={() => setMuted((m) => !m)} className="rounded bg-black/60 p-2 text-white">
                     {muted ? <VolumeX size={16} aria-hidden /> : <Volume2 size={16} aria-hidden />}
@@ -404,6 +555,15 @@ export function ScreenSharePanel({ baseUrl, token }: { baseUrl: string; token: s
                 </button>
               </div>
             </div>
+          )}
+          {role === 'viewer' && state === 'approved' && (
+            <p className="font-body text-body-sm text-on-surface-variant">
+              {hostControlEnabled
+                ? controlMode
+                  ? 'Mode kontrol aktif: gerakkan mouse, klik, scroll, dan ketik langsung di video. Klik ikon kursor untuk keluar.'
+                  : 'Host mengizinkan kontrol. Klik ikon kursor di video untuk mengendalikan layar host.'
+                : 'Host belum mengizinkan kontrol (lihat-saja).'}
+            </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
             <Button type="button" onClick={() => { if (current.current) end(current.current, 'Sesi dihentikan.'); }}>

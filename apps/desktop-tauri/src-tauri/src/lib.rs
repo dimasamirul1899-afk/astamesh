@@ -20,6 +20,7 @@ use tauri_plugin_shell::ShellExt;
 
 mod muse_login;
 mod proxy_relay;
+mod remote_input;
 
 const REMOTE_ENGINE_URL: &str = "https://mesh.astastore.id";
 
@@ -445,12 +446,15 @@ pub fn run() {
             }),
         })
         .manage(muse_login::MuseLoginState::default())
+        .manage(remote_input::RemoteControlState::default())
         .invoke_handler(tauri::generate_handler![
             get_engine_info,
             set_engine_mode_command,
             muse_login::muse_login_cookies,
             muse_login::muse_login_cancel,
-            muse_login::muse_profile_sync
+            muse_login::muse_profile_sync,
+            remote_input::set_remote_control,
+            remote_input::remote_input
         ])
         .setup(|app| {
             let handle = app.handle().clone();

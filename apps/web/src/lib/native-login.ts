@@ -34,6 +34,17 @@ function tauriInternals(): TauriInternals | null {
   return w.__TAURI_INTERNALS__?.invoke ? w.__TAURI_INTERNALS__ : null;
 }
 
+export function isTauriApp(): boolean {
+  return tauriInternals() !== null;
+}
+
+/** Panggil command Tauri; mengembalikan null di luar aplikasi desktop. */
+export async function tauriInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
+  const tauri = tauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke(cmd, args);
+}
+
 function capacitor(): CapacitorGlobal | null {
   const w = window as unknown as { Capacitor?: CapacitorGlobal };
   const cap = w.Capacitor;
