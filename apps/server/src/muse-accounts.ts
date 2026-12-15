@@ -17,7 +17,7 @@
 // in API responses, UI, or logs.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
@@ -480,27 +480,105 @@ const PROXY_SECRET_PREFIX = 'muse_proxy_password_';
 const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
 const CONNECT_POLL_TIMEOUT_MS = 10 * 60_000;
 
-export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export interface ChromiumDiscoveryOptions {
+  platform?: NodeJS.Platform;
+  home?: string;
+  localAppData?: string;
+  programFiles?: string;
+  programFilesX86?: string;
+  pathExists?: (p: string) => boolean;
+  readDir?: (p: string) => string[];
+}
+
+/**
+ * Temukan browser Chromium untuk jalur Muse: override env, lalu cache
+ * Playwright per platform, lalu Chrome/Edge/Chromium terpasang.
+ * Tidak pernah mengunduh browser diam-diam; tidak ada = undefined dan
+ * pemanggil menampilkan error jujur.
+ */
+export function findChromiumPath(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: ChromiumDiscoveryOptions = {},
+): string | undefined {
+  const platform = opts.platform ?? process.platform;
+  const pathExists = opts.pathExists ?? existsSync;
+  const readDir = opts.readDir ?? ((p: string) => {
+    try { return readdirSync(p); } catch { return []; }
+  });
+  const j = platform === 'win32' ? win32.join : posix.join;
+  const home = opts.home ?? homedir();
+
   const fromEnv = env.ASTAMESH_CHROMIUM_PATH?.trim() || env.ASTAMESH_MUSE_BROWSER_PATH?.trim();
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const cacheRoot = join(homedir(), '.cache', 'ms-playwright');
-  if (!existsSync(cacheRoot)) return undefined;
-  const dirs = readdirSync(cacheRoot)
-    .filter((d) => d.startsWith('chromium'))
-    .sort()
-    .reverse();
-  const relCandidates = [
-    join('chrome-linux64', 'chrome'),
-    join('chrome-linux', 'headless_shell'),
-    join('chrome-linux', 'chrome'),
-    join('chrome-win', 'chrome.exe'),
-    join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-  ];
-  for (const dir of dirs) {
-    for (const rel of relCandidates) {
-      const p = join(cacheRoot, dir, rel);
-      if (existsSync(p)) return p;
+  if (fromEnv && pathExists(fromEnv)) return fromEnv;
+
+  // Cache Playwright per platform (layout berbeda-beda).
+  const localAppData = opts.localAppData ?? env.LOCALAPPDATA;
+  const cacheRoots: string[] = platform === 'win32'
+    ? [
+        ...(localAppData ? [j(localAppData, 'ms-playwright')] : []),
+        j(home, '.cache', 'ms-playwright'),
+      ]
+    : platform === 'darwin'
+      ? [j(home, 'Library', 'Caches', 'ms-playwright'), j(home, '.cache', 'ms-playwright')]
+      : [j(home, '.cache', 'ms-playwright')];
+  const relCandidates: string[][] = platform === 'win32'
+    ? [
+        ['chrome-win', 'chrome.exe'],
+        ['chrome-win64', 'chrome.exe'],
+        ['chrome-headless-shell-win64', 'chrome-headless-shell.exe'],
+      ]
+    : platform === 'darwin'
+      ? [
+          ['chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'],
+          ['chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'],
+          ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
+          ['chrome-headless-shell-mac-x64', 'chrome-headless-shell'],
+        ]
+      : [
+          ['chrome-linux64', 'chrome'],
+          ['chrome-linux', 'chrome'],
+          ['chrome-linux', 'headless_shell'],
+          ['chrome-headless-shell-linux64', 'chrome-headless-shell'],
+        ];
+  for (const cacheRoot of cacheRoots) {
+    if (!pathExists(cacheRoot)) continue;
+    const dirs = readDir(cacheRoot)
+      .filter((d) => d.startsWith('chromium'))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      for (const rel of relCandidates) {
+        const p = j(cacheRoot, dir, ...rel);
+        if (pathExists(p)) return p;
+      }
     }
+  }
+
+  // Browser terpasang di sistem.
+  const installed: string[] = platform === 'win32'
+    ? [
+        j(opts.programFiles ?? env.ProgramFiles ?? 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        j(opts.programFilesX86 ?? env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ...(localAppData ? [j(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
+        j(opts.programFiles ?? env.ProgramFiles ?? 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        j(opts.programFilesX86 ?? env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        ...(localAppData ? [j(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe')] : []),
+      ]
+    : platform === 'darwin'
+      ? [
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+          '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        ]
+      : [
+          '/usr/bin/google-chrome',
+          '/usr/bin/google-chrome-stable',
+          '/usr/bin/chromium',
+          '/usr/bin/chromium-browser',
+          '/usr/bin/microsoft-edge',
+        ];
+  for (const p of installed) {
+    if (pathExists(p)) return p;
   }
   return undefined;
 }

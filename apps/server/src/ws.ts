@@ -219,9 +219,23 @@ export class WsHub {
     }
   }
 
-  close(): void {
-    for (const client of this.clients) client.ws.close();
-    void this.remoteLogin?.closeAll();
-    this.wss.close();
+  private closePromise: Promise<void> | null = null;
+
+  /**
+   * Tutup hub dan tunggu sesi login jarak jauh selesai (termasuk
+   * peluncuran/verifikasi yang sedang berjalan) sebelum kembali —
+   * pemanggil menutup Muse/DB sesudah ini.
+   */
+  close(): Promise<void> {
+    if (!this.closePromise) {
+      this.closePromise = (async () => {
+        for (const client of this.clients) client.ws.close();
+        await this.remoteLogin?.closeAll();
+        for (const client of this.clients) client.ws.terminate();
+        this.clients.clear();
+        await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+      })();
+    }
+    return this.closePromise;
   }
 }

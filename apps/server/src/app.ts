@@ -186,7 +186,9 @@ export function buildApp(opts: AppOptions): BuiltApp {
     devices,
     close: async () => {
       devices.close();
-      ws?.close();
+      // Hub ditunggu: sesi login jarak jauh (browser + verifikasi)
+      // harus selesai sebelum Muse dan DB ditutup.
+      await ws?.close();
       await muse.closeAll();
       await app.close();
       db.close();
