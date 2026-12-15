@@ -164,10 +164,10 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
   const workingInRoom = (memberIds: string[]) =>
     s.agents.filter((a) => memberIds.includes(a.id) && (a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking')).length;
 
-  const navItem = (key: string, view: View, label: string, Icon: typeof MessageSquare, badge?: ReactNode, markActive = true, mobileHidden = false) => {
+  const navItem = (key: string, view: View, label: string, Icon: typeof MessageSquare, badge?: ReactNode, markActive = true) => {
     const active = markActive && s.view === view;
     return (
-      <li key={key} className={mobileHidden ? 'max-md:hidden' : undefined}>
+      <li key={key}>
         <button
           type="button"
           aria-current={active ? 'page' : undefined}
@@ -246,11 +246,10 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
           </button>
 
           <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
-            {/* Ruang/Tugas ada di bottom nav mobile — disembunyikan di
-                drawer mobile. Memori tidak lagi di bottom nav, jadi
-                ditampilkan di sini agar tetap bisa dijangkau. */}
-            {navItem('ruang', 'chat', 'Ruang', MessageSquare, undefined, true, true)}
-            {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined, true, true)}
+            {/* Navigasi utama lewat drawer (navbar bawah mobile sudah
+                dihapus) — semua item tampil di semua ukuran layar. */}
+            {navItem('ruang', 'chat', 'Ruang', MessageSquare)}
+            {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined)}
             {navItem('memori', 'memory', 'Memori', Brain)}
             {navItem('agent', 'agents', 'Agent', Bot)}
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}

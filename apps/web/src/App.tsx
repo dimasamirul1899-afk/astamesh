@@ -13,7 +13,6 @@ import { DevicesView } from './components/DevicesView';
 import { SettingsView } from './components/SettingsView';
 import { CommandPalette } from './components/CommandPalette';
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
-import { MobileNav } from './components/MobileNav';
 import { CreateRoomDialog } from './components/CreateRoomDialog';
 import { Button, ErrorState } from './components/ui';
 
@@ -82,14 +81,6 @@ function Shell() {
   const [pendingAgentCreate, setPendingAgentCreate] = useState(false);
   const [pendingTaskCreate, setPendingTaskCreate] = useState(false);
 
-  const openRoomsDrawer = () => {
-    setSidebarOpen(true);
-    setTimeout(() => document.getElementById('ruang-aktif')?.scrollIntoView({ block: 'start' }), 80);
-  };
-  const openDrawer = () => {
-    setSidebarOpen(true);
-    setTimeout(() => document.getElementById('drawer-scroll')?.scrollTo({ top: 0 }), 80);
-  };
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('astamesh.sidebarCollapsed') === '1');
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((v) => {
@@ -127,7 +118,7 @@ function Shell() {
   return (
     <div className="flex h-dvh overflow-hidden text-on-background">
       <Sidebar mobileOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebarCollapsed} onCreateRoom={() => setCreateRoomOpen(true)} />
-      <div className="flex min-w-0 flex-1 flex-col pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-0">
+      <div className="flex min-w-0 flex-1 flex-col pb-[env(safe-area-inset-bottom)] md:pb-0">
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebarCollapsed} />
         <VerifyBanner />
         {!s.online && (
@@ -156,18 +147,10 @@ function Shell() {
           {s.view === 'chat' && <RightPanel />}
         </div>
       </div>
-      <MobileNav
-        drawerOpen={sidebarOpen}
-        onOpenRooms={openRoomsDrawer}
-        onOpenDrawer={openDrawer}
-        onCreateRoom={() => setCreateRoomOpen(true)}
-        onCreateAgent={() => { s.setView('agents'); setPendingAgentCreate(true); }}
-        onCreateTask={() => { s.setView('tasks'); setPendingTaskCreate(true); }}
-      />
       <CreateRoomDialog open={createRoomOpen} onOpenChange={setCreateRoomOpen} />
       <CommandPalette />
 
-      <div className="pointer-events-none fixed right-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[80] flex w-[min(360px,90vw)] flex-col gap-2 md:bottom-4" aria-live="polite">
+      <div className="pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[80] flex w-[min(360px,90vw)] flex-col gap-2 md:bottom-4" aria-live="polite">
         {s.toasts.map((t) => (
           <div
             key={t.id}
