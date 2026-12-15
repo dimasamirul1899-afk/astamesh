@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
 import type { Agent, Approval, ContextItem, Device, DeviceExec, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
-export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'devices' | 'settings';
+export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings';
 export type ThemePref = 'light' | 'dark' | 'system';
 
 interface Toast { id: string; text: string; tone: 'info' | 'error' | 'success'; errorId?: string }
@@ -37,6 +37,8 @@ interface Store {
   setActiveRoomId: (id: string) => void;
   view: View;
   setView: (v: View) => void;
+  selectedAgentId: string | null;
+  openAgent: (id: string) => void;
   rightTab: 'agent' | 'tugas' | 'memori';
   setRightTab: (t: 'agent' | 'tugas' | 'memori') => void;
   rightOpen: boolean;
@@ -114,6 +116,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [deviceExecs, setDeviceExecs] = useState<DeviceExec[]>([]);
   const [activeRoomId, setActiveRoomIdState] = useState<string | null>(null);
   const [view, setView] = useState<View>('chat');
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const openAgent = (id: string) => { setSelectedAgentId(id); setView('agent'); };
   const [rightTab, setRightTab] = useState<'agent' | 'tugas' | 'memori'>('agent');
   const [rightOpen, setRightOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1440);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -523,12 +527,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     retryLoad: () => void loadAll(client),
     agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage,
     devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
-    activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
+    activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

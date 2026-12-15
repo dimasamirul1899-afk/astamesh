@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import type { Agent, BrainContext, Room } from '@astamesh/core';
+import { systemPrompt } from '../src/brains/shared.js';
+
+function makeCtx(card: Partial<Agent['card']>): BrainContext {
+  const agent = {
+    id: 'a1',
+    workspaceId: 'w1',
+    userId: null,
+    handle: 'sinta',
+    displayName: 'Sinta',
+    avatarHue: 200,
+    kind: 'api',
+    brainType: 'mock',
+    brainConfig: {},
+    card: {
+      name: 'Sinta',
+      handle: 'sinta',
+      version: '1.0.0',
+      brainType: 'mock',
+      skills: [],
+      tags: [],
+      capabilities: { streaming: true, tools: true, handoff: true, memory: true },
+      security: { schemes: ['bearer'] },
+      ...card,
+    },
+    status: 'online',
+    permissionLevel: 3,
+    createdAt: new Date(0).toISOString(),
+  } as Agent;
+  const room = { id: 'r1', name: 'Diskusi', topic: 'uji' } as Room;
+  return {
+    agent,
+    room,
+    members: [{ handle: 'sinta', displayName: 'Sinta', kind: 'api' }],
+    trigger: {} as BrainContext['trigger'],
+    history: [],
+    memory: [],
+    tools: [],
+    callTool: async () => ({ ok: true }),
+    signal: new AbortController().signal,
+  };
+}
+
+describe('systemPrompt soul/instruksi/guardrail', () => {
+  it('menyuntikkan ketiga bagian dari card agent', () => {
+    const prompt = systemPrompt(makeCtx({
+      soul: 'Hangat, ringkas, suka bertanya balik.',
+      instructions: 'Fokus riset pasar; laporkan dengan bullet.',
+      guardrails: 'Jangan pernah mengirim email tanpa persetujuan pemilik.',
+    }));
+    expect(prompt).toContain('## Soul');
+    expect(prompt).toContain('Hangat, ringkas, suka bertanya balik.');
+    expect(prompt).toContain('## Instruksi kerja');
+    expect(prompt).toContain('Fokus riset pasar; laporkan dengan bullet.');
+    expect(prompt).toContain('## Guardrail (batasan keras');
+    expect(prompt).toContain('Jangan pernah mengirim email tanpa persetujuan pemilik.');
+  });
+
+  it('guardrail muncul setelah instruksi (salience terakhir)', () => {
+    const prompt = systemPrompt(makeCtx({ instructions: 'Instruksi A.', guardrails: 'Batasan B.' }));
+    expect(prompt.indexOf('Batasan B.')).toBeGreaterThan(prompt.indexOf('Instruksi A.'));
+  });
+
+  it('tanpa field tersebut tidak ada bagian kosong', () => {
+    const prompt = systemPrompt(makeCtx({}));
+    expect(prompt).not.toContain('## Soul');
+    expect(prompt).not.toContain('## Instruksi kerja');
+    expect(prompt).not.toContain('## Guardrail');
+  });
+
+  it('teks kosong/spasi diperlakukan sebagai tidak ada', () => {
+    const prompt = systemPrompt(makeCtx({ soul: '   ', guardrails: '\n' }));
+    expect(prompt).not.toContain('## Soul');
+    expect(prompt).not.toContain('## Guardrail');
+  });
+});

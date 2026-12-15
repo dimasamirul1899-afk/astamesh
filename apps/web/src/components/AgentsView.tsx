@@ -385,7 +385,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
   );
 }
 
-const PERMISSION_OPTIONS: Array<{ value: number; label: string }> = [
+export const PERMISSION_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 1, label: '1 — Bicara saja' },
   { value: 2, label: '2 — + Cari memori' },
   { value: 3, label: '3 — + Tulis memori, tugas, handoff (bawaan)' },
@@ -393,7 +393,7 @@ const PERMISSION_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 5, label: '5 — Penuh' },
 ];
 
-const BRAIN_LABELS: Record<string, string> = {
+export const BRAIN_LABELS: Record<string, string> = {
   'openai-compat': 'API OpenAI-compat',
   anthropic: 'API Anthropic',
   gemini: 'API Gemini',
@@ -408,7 +408,7 @@ const BRAIN_LABELS: Record<string, string> = {
  * buat baru untuk mengganti otak); API key write-only — kolom kosong
  * mempertahankan key tersimpan.
  */
-function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) {
+export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) {
   const s = useStore();
   const brainType = agent.brainType ?? 'openai-compat';
   const isApi = brainType === 'openai-compat' || brainType === 'anthropic' || brainType === 'gemini';
@@ -748,7 +748,16 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
         ) : (
           <div className="card-grid mt-4">
             {agents.map((a) => (
-              <article key={a.id} className="glass-card rounded-lg p-4" aria-label={`Kartu agent ${a.displayName}`}>
+              <article
+                key={a.id}
+                className="glass-card cursor-pointer rounded-lg p-4 transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                aria-label={`Kartu agent ${a.displayName} — buka halaman agent`}
+                role="button"
+                tabIndex={0}
+                title="Buka halaman agent"
+                onClick={() => s.openAgent(a.id)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); s.openAgent(a.id); } }}
+              >
                 <div className="flex items-start gap-3">
                   <Avatar agent={a} size={44} />
                   <div className="min-w-0 flex-1">
@@ -768,13 +777,13 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
                 )}
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
-                  <Button size="sm" variant="primary" disabled={openingRoom === a.id} onClick={() => void openPrivateRoom(a)}>
+                  <Button size="sm" variant="primary" disabled={openingRoom === a.id} onClick={(e) => { e.stopPropagation(); void openPrivateRoom(a); }}>
                     <MessageCircle size={13} aria-hidden /> {openingRoom === a.id ? 'Membuka…' : 'Ruang pribadi'}
                   </Button>
-                  <Button size="sm" variant="ghost" disabled={testing === a.id} onClick={() => void test(a.id)}>
+                  <Button size="sm" variant="ghost" disabled={testing === a.id} onClick={(e) => { e.stopPropagation(); void test(a.id); }}>
                     <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji koneksi'}
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>
+                  <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setEditing(a); }}>
                     <Pencil size={13} aria-hidden /> Edit
                   </Button>
                   {results[a.id] && <span className="font-body text-body-sm text-on-surface-variant" role="status">{results[a.id]}</span>}

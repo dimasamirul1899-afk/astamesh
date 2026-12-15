@@ -34,6 +34,12 @@ export interface AgentCard {
   tags: string[];
   capabilities: string[];
   description?: string;
+  /** Persona agent (karakter, gaya bicara, nilai) — masuk system prompt. */
+  soul?: string;
+  /** Instruksi kerja sistem — masuk system prompt. */
+  instructions?: string;
+  /** Batasan keras agent — masuk system prompt. */
+  guardrails?: string;
 }
 
 export interface Agent {

@@ -22,7 +22,7 @@ interface AgentPayload {
   displayName: string;
   brainType: string;
   brainConfig: Record<string, unknown>;
-  card: { name: string; handle: string; skills: { id: string; name: string }[] };
+  card: { name: string; handle: string; skills: { id: string; name: string }[]; soul?: string; instructions?: string; guardrails?: string; tags?: string[]; description?: string };
   permissionLevel: number;
   hasApiKey?: boolean;
 }
@@ -292,5 +292,29 @@ describe('edit agent terdaftar', () => {
 
     const run = await runEditedBrain();
     expect(run.requests[0].headers.authorization).toBe(`Bearer ${NEW_KEY}`);
+  });
+
+  it('PATCH card menyimpan soul/instruksi/guardrail dan menolak teks kepanjangan', async () => {
+    const res = await api<{ agent: AgentPayload }>('PATCH', `/api/agents/${opoId}`, owner.token, {
+      card: {
+        soul: 'Tegas tapi hangat.',
+        instructions: 'Prioritaskan ringkasan eksekutif.',
+        guardrails: 'Tidak boleh membocorkan data workspace lain.',
+        tags: ['riset'],
+        description: 'Agent riset pasar.',
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.agent.card.soul).toBe('Tegas tapi hangat.');
+    expect(res.json.agent.card.instructions).toBe('Prioritaskan ringkasan eksekutif.');
+    expect(res.json.agent.card.guardrails).toBe('Tidak boleh membocorkan data workspace lain.');
+    expect(res.json.agent.card.tags).toEqual(['riset']);
+    // Field card lama (skills) tidak hilang oleh patch parsial.
+    expect(res.json.agent.card.skills.map((s) => s.name)).toEqual(['riset', 'coding']);
+
+    const tooLong = await api('PATCH', `/api/agents/${opoId}`, owner.token, {
+      card: { soul: 'x'.repeat(4001) },
+    });
+    expect(tooLong.status).toBe(400);
   });
 });

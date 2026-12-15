@@ -276,6 +276,14 @@ export interface UpdateAgentInput {
   permissionLevel: number;
   /** Write-only: kosong = key lama dipertahankan. */
   apiKey?: string;
+  /** Field halaman agent (opsional; tidak diisi = tidak diubah). */
+  avatarHue?: number;
+  description?: string;
+  tags?: string[];
+  soul?: string;
+  instructions?: string;
+  guardrails?: string;
+  capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean };
 }
 
 export interface AstaClient {
@@ -399,6 +407,9 @@ function mapAgent(raw: Raw, tokensToday = 0, tokensEstimated = false): Agent {
       tags: arr(card.tags).map((t) => str(t)),
       capabilities: Object.entries(caps).filter(([, v]) => v === true).map(([k]) => k),
       description: str(card.description) || undefined,
+      soul: str(card.soul) || undefined,
+      instructions: str(card.instructions) || undefined,
+      guardrails: str(card.guardrails) || undefined,
     },
     tokensToday,
     tokensEstimated,
@@ -999,11 +1010,18 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({
         displayName: input.displayName,
         handle,
+        ...(input.avatarHue !== undefined ? { avatarHue: input.avatarHue } : {}),
         brainConfig,
         card: {
           name: input.displayName,
           handle,
           skills: input.skills.map((s) => ({ id: s.toLowerCase().replace(/\s+/g, '-'), name: s })),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
+          ...(input.soul !== undefined ? { soul: input.soul } : {}),
+          ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+          ...(input.guardrails !== undefined ? { guardrails: input.guardrails } : {}),
+          ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
         },
         permissionLevel: input.permissionLevel,
         ...(input.apiKey ? { apiKey: input.apiKey } : {}),

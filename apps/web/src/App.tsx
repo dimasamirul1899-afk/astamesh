@@ -9,6 +9,7 @@ import { RightPanel } from './components/RightPanel';
 import { TaskBoard } from './components/TaskBoard';
 import { MemoryBrowser } from './components/MemoryBrowser';
 import { AgentsView } from './components/AgentsView';
+import { AgentDetail } from './components/AgentDetail';
 import { DevicesView } from './components/DevicesView';
 import { SettingsView } from './components/SettingsView';
 import { CommandPalette } from './components/CommandPalette';
@@ -137,6 +138,8 @@ function Shell() {
             <TaskBoard openCreate={pendingTaskCreate} onCreateHandled={() => setPendingTaskCreate(false)} />
           ) : s.view === 'memory' ? (
             <MemoryBrowser />
+          ) : s.view === 'agent' ? (
+            <AgentDetail />
           ) : s.view === 'agents' ? (
             <AgentsView openCreate={pendingAgentCreate} onCreateHandled={() => setPendingAgentCreate(false)} />
           ) : s.view === 'devices' ? (

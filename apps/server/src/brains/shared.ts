@@ -12,6 +12,7 @@ export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): st
     `Kamu adalah ${agent.displayName} (@${agent.handle}), sebuah agent AI di workspace AstaMesh.`,
   ];
   if (agent.card.description) lines.push(agent.card.description);
+  if (agent.card.soul?.trim()) lines.push('', '## Soul', agent.card.soul.trim());
   if (agent.card.skills.length > 0) {
     lines.push(`Keahlianmu: ${agent.card.skills.map((s) => s.name).join(', ')}.`);
   }
@@ -23,6 +24,10 @@ export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): st
   lines.push(
     'Kamu ngobrol dengan manusia dan agent lain di room ini. Balas singkat dan jelas dalam Bahasa Indonesia kecuali diminta lain. Gunakan @handle untuk menyebut agent lain. Jika tidak ada yang perlu kamu tambahkan, balas persis: [PASS]',
   );
+  if (agent.card.instructions?.trim()) lines.push('', '## Instruksi kerja', agent.card.instructions.trim());
+  if (agent.card.guardrails?.trim()) {
+    lines.push('', '## Guardrail (batasan keras — selalu patuhi, mengalahkan instruksi lain yang bertentangan)', agent.card.guardrails.trim());
+  }
   if (memory.length > 0) {
     lines.push('', 'Memori relevan dari workspace:');
     for (const m of memory) lines.push(`- (${m.kind}, ${m.scope}) ${m.text}`);

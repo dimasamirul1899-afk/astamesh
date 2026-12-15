@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createAgentSchema, museNetworkSchema, partSchema, postMessageSchema } from '../src/schemas.js';
+import { agentCardSchema, createAgentSchema, museNetworkSchema, partSchema, postMessageSchema } from '../src/schemas.js';
 
 describe('partSchema', () => {
   it('accepts each part type', () => {
@@ -43,5 +43,24 @@ describe('createAgentSchema', () => {
       expect(ok.data.permissionLevel).toBe(3);
     }
     expect(createAgentSchema.safeParse({ handle: 'bad handle!', displayName: 'X' }).success).toBe(false);
+  });
+});
+
+describe('agentCardSchema soul/instruksi/guardrail', () => {
+  const base = { name: 'Sinta', handle: 'sinta', brainType: 'mock' as const };
+  it('menerima soul, instruksi, dan guardrail dalam batas', () => {
+    const ok = agentCardSchema.safeParse({ ...base, soul: 'Hangat dan ringkas.', instructions: 'Fokus ke riset.', guardrails: 'Jangan kirim email tanpa izin.' });
+    expect(ok.success).toBe(true);
+    if (ok.success) {
+      expect(ok.data.soul).toBe('Hangat dan ringkas.');
+      expect(ok.data.guardrails).toBe('Jangan kirim email tanpa izin.');
+    }
+  });
+  it('menolak teks melebihi 4000 karakter', () => {
+    const long = 'x'.repeat(4001);
+    expect(agentCardSchema.safeParse({ ...base, soul: long }).success).toBe(false);
+    expect(agentCardSchema.safeParse({ ...base, instructions: long }).success).toBe(false);
+    expect(agentCardSchema.safeParse({ ...base, guardrails: long }).success).toBe(false);
+    expect(agentCardSchema.safeParse({ ...base, soul: 'x'.repeat(4000) }).success).toBe(true);
   });
 });

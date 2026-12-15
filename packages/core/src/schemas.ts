@@ -56,7 +56,10 @@ export const agentSkillSchema = z.object({
 export const agentCardSchema = z.object({
   name: z.string().min(1),
   handle: z.string().min(1),
-  description: z.string().optional(),
+  description: z.string().max(1000).optional(),
+  soul: z.string().max(4000).optional(),
+  instructions: z.string().max(4000).optional(),
+  guardrails: z.string().max(4000).optional(),
   version: z.string().default('1.0.0'),
   brainType: z.enum(BRAIN_TYPES),
   skills: z.array(agentSkillSchema).default([]),

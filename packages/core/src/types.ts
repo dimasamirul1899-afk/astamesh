@@ -39,6 +39,12 @@ export interface AgentCard {
   name: string;
   handle: string;
   description?: string;
+  /** Persona agent: karakter, gaya bicara, nilai. Disuntikkan ke system prompt. */
+  soul?: string;
+  /** Instruksi kerja sistem untuk agent. Disuntikkan ke system prompt. */
+  instructions?: string;
+  /** Batasan keras yang selalu dipatuhi agent. Disuntikkan ke system prompt. */
+  guardrails?: string;
   version: string;
   brainType: BrainType;
   skills: AgentSkill[];
