@@ -51,6 +51,8 @@ export const agentSkillSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
+  /** Isi dokumen skill (markdown dari upload .md); disuntikkan ke system prompt. */
+  content: z.string().max(20_000).optional(),
 });
 
 export const agentCardSchema = z.object({

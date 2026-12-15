@@ -25,6 +25,9 @@ export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): st
     'Kamu ngobrol dengan manusia dan agent lain di room ini. Balas singkat dan jelas dalam Bahasa Indonesia kecuali diminta lain. Gunakan @handle untuk menyebut agent lain. Jika tidak ada yang perlu kamu tambahkan, balas persis: [PASS]',
   );
   if (agent.card.instructions?.trim()) lines.push('', '## Instruksi kerja', agent.card.instructions.trim());
+  for (const skill of agent.card.skills) {
+    if (skill.content?.trim()) lines.push('', `## Skill: ${skill.name}`, skill.content.trim());
+  }
   if (agent.card.guardrails?.trim()) {
     lines.push('', '## Guardrail (batasan keras — selalu patuhi, mengalahkan instruksi lain yang bertentangan)', agent.card.guardrails.trim());
   }

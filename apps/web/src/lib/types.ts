@@ -31,6 +31,8 @@ export type AiState = 'idle' | 'composing' | 'thinking' | 'streaming' | 'tool-ca
 
 export interface AgentCard {
   skills: string[];
+  /** Skill dari upload .md: nama + isi markdown (masuk system prompt). */
+  skillDocs: Array<{ name: string; content: string }>;
   tags: string[];
   capabilities: string[];
   description?: string;

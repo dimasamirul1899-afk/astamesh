@@ -74,4 +74,18 @@ describe('systemPrompt soul/instruksi/guardrail', () => {
     expect(prompt).not.toContain('## Soul');
     expect(prompt).not.toContain('## Guardrail');
   });
+
+  it('menyuntikkan isi skill dokumen (.md) sebelum guardrail', () => {
+    const prompt = systemPrompt(makeCtx({
+      skills: [
+        { id: 'riset', name: 'Riset' },
+        { id: 'seo', name: 'SEO', content: '## Checklist SEO\n- Title 50-60 karakter.' },
+      ],
+      guardrails: 'Batasan B.',
+    }));
+    expect(prompt).toContain('## Skill: SEO');
+    expect(prompt).toContain('Title 50-60 karakter.');
+    expect(prompt).not.toContain('## Skill: Riset');
+    expect(prompt.indexOf('Batasan B.')).toBeGreaterThan(prompt.indexOf('## Skill: SEO'));
+  });
 });

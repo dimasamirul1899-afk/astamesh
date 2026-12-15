@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeft, Brain, MessageCircle, Pencil, PlugZap, Save, ShieldCheck, Sparkles, UserRound } from 'lucide-react';
+import { ArrowLeft, Brain, FileUp, MessageCircle, Pencil, PlugZap, Save, ShieldCheck, Sparkles, Trash2, UserRound } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { MAX_SKILL_DOC_CHARS, MAX_SKILL_DOCS, mergeSkillDocs, parseSkillMarkdown, type SkillDoc } from '../lib/skillDoc';
 import type { Agent } from '../lib/types';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { BRAIN_LABELS, EditAgentForm, PERMISSION_OPTIONS } from './AgentsView';
@@ -15,6 +16,7 @@ export interface AgentConfigValues {
   description: string;
   tags: string[];
   skills: string[];
+  skillDocs: SkillDoc[];
   soul: string;
   instructions: string;
   guardrails: string;
@@ -62,6 +64,32 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
   const [description, setDescription] = useState(agent.card.description ?? '');
   const [tags, setTags] = useState(agent.card.tags.join(', '));
   const [skills, setSkills] = useState(agent.card.skills.join(', '));
+  const [skillDocs, setSkillDocs] = useState<SkillDoc[]>(agent.card.skillDocs ?? []);
+  const [skillDocError, setSkillDocError] = useState('');
+
+  const onSkillFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const incoming: SkillDoc[] = [];
+    for (const file of Array.from(files)) {
+      if (!/\.(md|markdown)$/i.test(file.name)) {
+        setSkillDocError(`"${file.name}" bukan file .md.`);
+        return;
+      }
+      const text = await file.text();
+      if (text.length > MAX_SKILL_DOC_CHARS) {
+        setSkillDocError(`"${file.name}" melebihi ${MAX_SKILL_DOC_CHARS.toLocaleString('id-ID')} karakter.`);
+        return;
+      }
+      incoming.push(parseSkillMarkdown(file.name, text));
+    }
+    const merged = mergeSkillDocs(skillDocs, incoming);
+    if (merged.length >= MAX_SKILL_DOCS && skillDocs.length + incoming.length > MAX_SKILL_DOCS) {
+      setSkillDocError(`Maksimal ${MAX_SKILL_DOCS} skill dokumen.`);
+    } else {
+      setSkillDocError('');
+    }
+    setSkillDocs(merged);
+  };
   const [soul, setSoul] = useState(agent.card.soul ?? '');
   const [instructions, setInstructions] = useState(agent.card.instructions ?? '');
   const [guardrails, setGuardrails] = useState(agent.card.guardrails ?? '');
@@ -88,6 +116,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
       description: description.trim(),
       tags: tags.split(',').map((x) => x.trim()).filter(Boolean),
       skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
+      skillDocs,
       soul: soul.trim(),
       instructions: instructions.trim(),
       guardrails: guardrails.trim(),
@@ -125,6 +154,39 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
         </Field>
         <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card dan system prompt.">
           <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
+        </Field>
+        <Field label="Skill dokumen (.md)" hint="Upload file markdown: isinya masuk system prompt sebagai skill. Nama skill diambil dari heading pertama atau nama file.">
+          <div className="space-y-2">
+            {skillDocs.map((doc) => (
+              <div key={doc.name} className="flex items-center justify-between gap-3 rounded-md border border-outline-variant px-3 py-2">
+                <span className="min-w-0">
+                  <span className="block truncate font-body text-body-md text-on-surface">{doc.name}</span>
+                  <span className="font-body text-body-sm text-on-surface-variant">{doc.content.length.toLocaleString('id-ID')} karakter</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Hapus skill ${doc.name}`}
+                  onClick={() => setSkillDocs((docs) => docs.filter((d) => d.name !== doc.name))}
+                  className="shrink-0 rounded-md p-2 text-on-surface-variant transition-colors hover:text-error"
+                >
+                  <Trash2 size={16} aria-hidden />
+                </button>
+              </div>
+            ))}
+            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-outline-variant px-3 py-3 font-body text-body-md text-primary transition-colors hover:border-primary">
+              <FileUp size={16} aria-hidden />
+              Upload .md
+              <input
+                type="file"
+                accept=".md,.markdown,text/markdown"
+                multiple
+                className="hidden"
+                aria-label="Upload skill markdown"
+                onChange={(e) => { void onSkillFiles(e.target.files); e.target.value = ''; }}
+              />
+            </label>
+            {skillDocError && <p className="font-body text-body-sm text-error" role="alert">{skillDocError}</p>}
+          </div>
         </Field>
       </Section>
 
@@ -214,6 +276,7 @@ export function AgentDetail() {
         accountId: agent.brainConfig?.accountId,
         threadMode: agent.brainConfig?.threadMode === 'main' ? 'main' : 'side',
         skills: values.skills,
+        skillDocs: values.skillDocs,
         permissionLevel: values.permissionLevel,
         avatarHue: values.avatarHue,
         description: values.description,

@@ -24,6 +24,8 @@ export interface AgentSkill {
   name: string;
   description?: string;
   tags?: string[];
+  /** Isi dokumen skill (markdown dari upload .md); masuk system prompt. */
+  content?: string;
 }
 
 export interface AgentCardCapabilities {

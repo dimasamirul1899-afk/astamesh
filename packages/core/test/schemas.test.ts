@@ -63,4 +63,11 @@ describe('agentCardSchema soul/instruksi/guardrail', () => {
     expect(agentCardSchema.safeParse({ ...base, guardrails: long }).success).toBe(false);
     expect(agentCardSchema.safeParse({ ...base, soul: 'x'.repeat(4000) }).success).toBe(true);
   });
+  it('menerima skill dengan isi markdown (.md) dalam batas 20000', () => {
+    const ok = agentCardSchema.safeParse({ ...base, skills: [{ id: 'seo', name: 'SEO', content: '# SEO\nChecklist.' }] });
+    expect(ok.success).toBe(true);
+    if (ok.success) expect(ok.data.skills[0].content).toContain('Checklist.');
+    const tooLong = agentCardSchema.safeParse({ ...base, skills: [{ id: 'seo', name: 'SEO', content: 'x'.repeat(20_001) }] });
+    expect(tooLong.success).toBe(false);
+  });
 });

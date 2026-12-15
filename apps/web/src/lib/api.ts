@@ -273,6 +273,8 @@ export interface UpdateAgentInput {
   accountId?: string;
   threadMode?: 'side' | 'main';
   skills: string[];
+  /** Skill dokumen (.md) — digabung ke card.skills dengan isi markdown. */
+  skillDocs?: Array<{ name: string; content: string }>;
   permissionLevel: number;
   /** Write-only: kosong = key lama dipertahankan. */
   apiKey?: string;
@@ -404,6 +406,9 @@ function mapAgent(raw: Raw, tokensToday = 0, tokensEstimated = false): Agent {
     permissionLevel: typeof raw.permissionLevel === 'number' ? raw.permissionLevel : undefined,
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
+      skillDocs: arr(card.skills)
+        .map((s) => ({ name: str((s as Raw).name), content: str((s as Raw).content) }))
+        .filter((s) => s.name && s.content),
       tags: arr(card.tags).map((t) => str(t)),
       capabilities: Object.entries(caps).filter(([, v]) => v === true).map(([k]) => k),
       description: str(card.description) || undefined,
@@ -1015,7 +1020,21 @@ class EngineClient implements AstaClient {
         card: {
           name: input.displayName,
           handle,
-          skills: input.skills.map((s) => ({ id: s.toLowerCase().replace(/\s+/g, '-'), name: s })),
+          skills: (() => {
+            const docs = new Map((input.skillDocs ?? []).map((d) => [d.name.trim().toLowerCase(), d]));
+            const merged = input.skills.map((s) => {
+              const doc = docs.get(s.trim().toLowerCase());
+              return doc
+                ? { id: doc.name.toLowerCase().replace(/\s+/g, '-'), name: doc.name, content: doc.content }
+                : { id: s.toLowerCase().replace(/\s+/g, '-'), name: s };
+            });
+            for (const doc of docs.values()) {
+              if (!input.skills.some((s) => s.trim().toLowerCase() === doc.name.trim().toLowerCase())) {
+                merged.push({ id: doc.name.toLowerCase().replace(/\s+/g, '-'), name: doc.name, content: doc.content });
+              }
+            }
+            return merged;
+          })(),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.tags !== undefined ? { tags: input.tags } : {}),
           ...(input.soul !== undefined ? { soul: input.soul } : {}),
