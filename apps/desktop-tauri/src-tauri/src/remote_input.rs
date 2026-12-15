@@ -93,7 +93,34 @@ fn special_key(code: &str) -> Option<Key> {
     })
 }
 
-/// KeyboardEvent.code huruf/angka -> char dasar (tanpa shift).
+/// KeyboardEvent.code huruf/angka -> Key VK (agar Ctrl+A dsb. bekerja).
+/// Di Windows enigo punya varian huruf/angka berbasis virtual-key;
+/// di platform lain jatuh ke Unicode.
+fn letter_key(code: &str) -> Option<Key> {
+    #[cfg(target_os = "windows")]
+    {
+        return Some(match code {
+            "KeyA" => Key::A, "KeyB" => Key::B, "KeyC" => Key::C, "KeyD" => Key::D,
+            "KeyE" => Key::E, "KeyF" => Key::F, "KeyG" => Key::G, "KeyH" => Key::H,
+            "KeyI" => Key::I, "KeyJ" => Key::J, "KeyK" => Key::K, "KeyL" => Key::L,
+            "KeyM" => Key::M, "KeyN" => Key::N, "KeyO" => Key::O, "KeyP" => Key::P,
+            "KeyQ" => Key::Q, "KeyR" => Key::R, "KeyS" => Key::S, "KeyT" => Key::T,
+            "KeyU" => Key::U, "KeyV" => Key::V, "KeyW" => Key::W, "KeyX" => Key::X,
+            "KeyY" => Key::Y, "KeyZ" => Key::Z,
+            "Digit0" => Key::Num0, "Digit1" => Key::Num1, "Digit2" => Key::Num2,
+            "Digit3" => Key::Num3, "Digit4" => Key::Num4, "Digit5" => Key::Num5,
+            "Digit6" => Key::Num6, "Digit7" => Key::Num7, "Digit8" => Key::Num8,
+            "Digit9" => Key::Num9,
+            _ => return None,
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        code_char(code).map(Key::Unicode)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn code_char(code: &str) -> Option<char> {
     if let Some(rest) = code.strip_prefix("Key") {
         let mut chars = rest.chars();
@@ -132,9 +159,8 @@ fn apply(enigo: &mut Enigo, event: &InputEvent) {
             let dir = if *down { Direction::Press } else { Direction::Release };
             if let Some(k) = special_key(code) {
                 let _ = enigo.key(k, dir);
-            } else if let Some(c) = code_char(code) {
-                // Key::Unicode agar kombinasi modifier (Ctrl+C dsb.) bekerja.
-                let _ = enigo.key(Key::Unicode(c), dir);
+            } else if let Some(k) = letter_key(code) {
+                let _ = enigo.key(k, dir);
             } else if *down && key.chars().count() == 1 {
                 let _ = enigo.text(key);
             }
