@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 pub struct RemoteControlState {
     enabled: AtomicBool,
     window: Mutex<(Instant, u32)>,
+    // Satu instance Enigo dipakai ulang: Drop enigo melepas tombol yang
+    // sedang ditahan, jadi instance per-event akan membatalkan modifier.
+    enigo: Mutex<Option<Enigo>>,
 }
 
 impl Default for RemoteControlState {
@@ -22,6 +25,7 @@ impl Default for RemoteControlState {
         Self {
             enabled: AtomicBool::new(false),
             window: Mutex::new((Instant::now(), 0)),
+            enigo: Mutex::new(None),
         }
     }
 }
@@ -174,6 +178,12 @@ fn apply(enigo: &mut Enigo, event: &InputEvent) {
 #[tauri::command]
 pub fn set_remote_control(state: tauri::State<'_, RemoteControlState>, enabled: bool) {
     state.enabled.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        // Lepas semua tombol tertahan agar tidak ada modifier nyangkut.
+        if let Ok(mut slot) = state.enigo.lock() {
+            *slot = None;
+        }
+    }
 }
 
 #[tauri::command]
@@ -192,8 +202,11 @@ pub fn remote_input(state: tauri::State<'_, RemoteControlState>, event: InputEve
             return Ok(());
         }
     }
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    apply(&mut enigo, &event);
+    let mut slot = state.enigo.lock().map_err(|_| "remote_control_lock")?;
+    if slot.is_none() {
+        *slot = Some(Enigo::new(&Settings::default()).map_err(|e| e.to_string())?);
+    }
+    apply(slot.as_mut().expect("enigo siap"), &event);
     Ok(())
 }
 
