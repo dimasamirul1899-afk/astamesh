@@ -18,6 +18,7 @@ import {
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
 import { createBrain } from './brains/index.js';
+import { brainConfigPolicyError } from './brain-policy.js';
 import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
@@ -416,7 +417,10 @@ export class Hub implements ToolHost {
     }
 
     // CLI brains are risky: require a standing approval for agent+command.
-    if (agent.brainType === 'cli') {
+    // Kebijakan kemampuan host didahulukan: brain cli non-owner gagal
+    // tertutup di factory, jadi persetujuan workspace tidak pernah
+    // diminta (dan tidak dapat mengesampingkan batas pemilik engine).
+    if (agent.brainType === 'cli' && !brainConfigPolicyError(this.db, agent.userId, agent.brainType, agent.brainConfig ?? {})) {
       const action = {
         type: 'cli.run',
         summary: `Izinkan ${agent.displayName} menjalankan CLI: ${String(agent.brainConfig.command ?? '')} ${(Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : []).join(' ')}`,

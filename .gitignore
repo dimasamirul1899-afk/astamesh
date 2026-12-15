@@ -18,3 +18,6 @@ apps/desktop-tauri/src-tauri/target/
 apps/desktop-tauri/src-tauri/gen/
 apps/desktop-tauri/src-tauri/sidecar/
 apps/desktop-tauri/src-tauri/binaries/
+
+# Ledger progres rencana implementasi (lokal, tidak di-commit)
+.superpowers-progress.md

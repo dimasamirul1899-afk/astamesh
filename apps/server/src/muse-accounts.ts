@@ -470,6 +470,10 @@ interface AccountRow {
 const VPN_SCOPE = 'muse-vpn';
 const slotVpn = (id: string) => 'muse_vpn_slot_' + id;
 const defaultVpn = (user: string) => 'muse_vpn_default_' + user;
+// Cookie sesi Muse hidup di namespace vault internal khusus, bukan
+// secret global: lookup API key generik tidak pernah bisa membacanya.
+// Nama secret lama dipertahankan agar migrasi cukup memindahkan scope.
+const COOKIE_SCOPE = 'muse-cookies';
 const COOKIE_SECRET_PREFIX = 'muse_cookies_';
 const PROXY_SECRET_PREFIX = 'muse_proxy_password_';
 const MANUAL_PROFILE_MARKER = '.astamesh-manual-profile';
@@ -524,6 +528,70 @@ export class MuseSessionManager {
     this.manualBrowser = new MuseManualBrowser(this.env);
     this.proxies = new ProxyProfiles(db, vault);
     this.log = opts.log ?? (() => {});
+    this.migrateLegacyCookies();
+  }
+
+  // ---- cookie sesi: namespace internal + migrasi dari global lama ----
+
+  private cookieSecretName(id: string): string {
+    return `${COOKIE_SECRET_PREFIX}${id}`;
+  }
+
+  /**
+   * Pindahkan satu cookie global lama ke namespace internal secara
+   * transaksional: salinan global hanya dihapus setelah pengganti
+   * terenkripsi terbaca kembali. Idempoten — tanpa global lama,
+   * fungsi ini no-op.
+   */
+  private migrateCookieSecret(name: string): void {
+    tx(this.db, () => {
+      const legacy = this.vault.getSecret(this.db, null, name);
+      if (legacy === null) return;
+      const existing = this.vault.getSecret(this.db, COOKIE_SCOPE, name);
+      if (existing === null) {
+        this.vault.setSecret(this.db, COOKIE_SCOPE, name, legacy);
+        if (this.vault.getSecret(this.db, COOKIE_SCOPE, name) !== legacy) {
+          throw new Error('migrasi cookie gagal diverifikasi');
+        }
+      }
+      this.vault.deleteSecret(this.db, null, name);
+    });
+  }
+
+  /** Migrasi startup: semua cookie Muse global lama → muse-cookies. */
+  private migrateLegacyCookies(): void {
+    try {
+      const rows = this.db
+        .prepare("SELECT name FROM secrets WHERE agent_id IS NULL AND name LIKE ?")
+        .all(`${COOKIE_SECRET_PREFIX}%`) as { name: string }[];
+      for (const row of rows) this.migrateCookieSecret(row.name);
+    } catch {
+      // Baca cookie memakai migrasi read-through di bawah, jadi kegagalan
+      // startup tidak menghilangkan sesi; catat tanpa nilai cookie.
+      this.log('[muse] migrasi cookie lama belum tuntas; dilanjutkan saat cookie dibaca');
+    }
+  }
+
+  /** Baca cookie sesi akun dari namespace internal (migrasi read-through). */
+  private readCookieSecret(id: string): string | null {
+    const name = this.cookieSecretName(id);
+    const scoped = this.vault.getSecret(this.db, COOKIE_SCOPE, name);
+    if (scoped !== null) return scoped;
+    try {
+      this.migrateCookieSecret(name);
+    } catch {
+      return null;
+    }
+    return this.vault.getSecret(this.db, COOKIE_SCOPE, name);
+  }
+
+  private writeCookieSecret(id: string, value: string): void {
+    this.vault.setSecret(this.db, COOKIE_SCOPE, this.cookieSecretName(id), value);
+  }
+
+  private deleteCookieSecret(id: string): void {
+    this.vault.deleteSecret(this.db, COOKIE_SCOPE, this.cookieSecretName(id));
+    this.vault.deleteSecret(this.db, null, this.cookieSecretName(id));
   }
 
   /** Pemilik engine (bootstrap owner / allowlist env) — pola auth.ts. */
@@ -977,7 +1045,7 @@ export class MuseSessionManager {
     // Restore the encrypted cookie backup when the profile lost its session.
     const cookies = await context.cookies().catch(() => []);
     if (!hasHatchSession(cookies)) {
-      const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+      const backup = this.readCookieSecret(id);
       if (backup) {
         try {
           const restored = filterMuseCookies(parseCookiesInput(backup), this.baseUrl());
@@ -1032,7 +1100,7 @@ export class MuseSessionManager {
         viewport: { width: 1280, height: 900 },
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
       });
-      const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+      const backup = this.readCookieSecret(id);
       if (backup) {
         try {
           const restored = filterMuseCookies(parseCookiesInput(backup), this.baseUrl());
@@ -1076,7 +1144,7 @@ export class MuseSessionManager {
 
   /** Cookie sesi tersimpan di vault untuk akun ini (mode cookie). */
   private vaultSessionCookies(id: string): ParsedCookie[] {
-    const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+    const backup = this.readCookieSecret(id);
     if (!backup) return [];
     try {
       return filterMuseCookies(parseCookiesInput(backup), this.baseUrl());
@@ -1132,7 +1200,7 @@ export class MuseSessionManager {
         this.baseUrl(),
       );
       if (hasHatchSession(filtered)) {
-        this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+        this.writeCookieSecret(id, JSON.stringify(filtered));
       }
     } catch {
       this.log(`[muse] gagal mencadangkan cookie akun ${id}`);
@@ -1200,7 +1268,7 @@ export class MuseSessionManager {
     }
     await this.closeLiveSession(id);
     this.setStatus(id, 'connecting');
-    this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+    this.writeCookieSecret(id, JSON.stringify(filtered));
     this.setSessionMode(id, 'cookie');
     return this.verify(id);
   }
@@ -1332,7 +1400,7 @@ export class MuseSessionManager {
       recursive: true,
       filter: (src) => !skip.has(src.split(/[\\/]/).pop() ?? ''),
     });
-    this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+    this.writeCookieSecret(id, JSON.stringify(filtered));
     this.setSessionMode(id, 'profile');
     return this.verify(id);
   }
@@ -1442,7 +1510,7 @@ export class MuseSessionManager {
       this.baseUrl(),
     );
     if (hasHatchSession(filtered)) {
-      this.vault.setSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`, JSON.stringify(filtered));
+      this.writeCookieSecret(id, JSON.stringify(filtered));
     }
   }
 
@@ -1810,7 +1878,7 @@ export class MuseSessionManager {
       this.live.delete(id);
     }
     rmSync(row.profile_dir, { recursive: true, force: true });
-    this.vault.deleteSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
+    this.deleteCookieSecret(id);
     this.vault.deleteSecret(this.db, null, `${PROXY_SECRET_PREFIX}${id}`);
     this.vault.deleteSecret(this.db, VPN_SCOPE, slotVpn(id));
     this.db.prepare('DELETE FROM muse_usage_daily WHERE account_id = ?').run(id);

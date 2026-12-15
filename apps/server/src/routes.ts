@@ -138,6 +138,7 @@ import {
   updateUserDisplayName,
 } from './users.js';
 import { createBrain } from './brains/index.js';
+import { brainConfigPolicyError, isInternalSecretName } from './brain-policy.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
 import { RemoteLoginBusyError, type RemoteLoginManager } from './muse-remote-login.js';
 import { rowToDevice, type DeviceHub } from './devices.js';
@@ -620,6 +621,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         return fail(reply, 400, 'brain Gemini CLI butuh brainConfig.accountId akun Gemini CLI milikmu sendiri');
       }
     }
+    // Kebijakan kemampuan host: CLI host hanya pemilik engine, override
+    // Gemini tenant ditolak, secret internal tidak dapat dipilih.
+    const policyError = brainConfigPolicyError(
+      db, req.auth!.userId, parsed.data.brainType, parsed.data.brainConfig ?? {},
+    );
+    if (policyError) return fail(reply, parsed.data.brainType === 'cli' ? 403 : 400, policyError);
     try {
       const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId, userId: req.auth!.userId });
       return reply.code(201).send({ agent: serializeAgent(agent) });
@@ -675,6 +682,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (parsed.data.brainConfig !== undefined) {
       const configError = validateBrainConfig(nextBrain, nextConfig);
       if (configError) return fail(reply, 400, configError);
+      const policyError = brainConfigPolicyError(db, req.auth!.userId, nextBrain, nextConfig);
+      if (policyError) return fail(reply, nextBrain === 'cli' ? 403 : 400, policyError);
     }
 
     if (nextBrain === 'muse-session') {
@@ -795,6 +804,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
     const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
+    const policyError = brainConfigPolicyError(db, agent.userId, agent.brainType, agent.brainConfig ?? {});
+    if (policyError && agent.brainType !== 'gemini-cli') {
+      return fail(reply, agent.brainType === 'cli' ? 403 : 400, policyError);
+    }
     const brain = createBrain(agent, { db, vault, muse, geminiCli, geminiAccounts });
     const caps = brain.capabilities();
     const quota = await brain.quota();
@@ -824,6 +837,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const parsed = secretSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload secret tidak valid');
     const agentId = parsed.data.agentId ?? null;
+    if (isInternalSecretName(parsed.data.name)) {
+      return fail(reply, 400, 'nama secret internal engine tidak dapat diatur lewat API');
+    }
     if (agentId !== null && !agentInWs(req, agentId)) return fail(reply, 404, 'agent tidak ditemukan');
     if (agentId === null && !req.auth!.isEngineOwner) {
       return fail(reply, 403, 'secret global hanya untuk owner engine');
