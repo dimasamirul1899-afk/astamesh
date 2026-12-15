@@ -93,6 +93,23 @@ fn special_key(code: &str) -> Option<Key> {
     })
 }
 
+/// KeyboardEvent.code huruf/angka -> char dasar (tanpa shift).
+fn code_char(code: &str) -> Option<char> {
+    if let Some(rest) = code.strip_prefix("Key") {
+        let mut chars = rest.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return Some(c.to_ascii_lowercase());
+        }
+    }
+    if let Some(rest) = code.strip_prefix("Digit") {
+        let mut chars = rest.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 fn apply(enigo: &mut Enigo, event: &InputEvent) {
     match event {
         InputEvent::Move { x, y } => {
@@ -112,8 +129,12 @@ fn apply(enigo: &mut Enigo, event: &InputEvent) {
             let _ = enigo.scroll(dy.round() as i32, enigo::Axis::Vertical);
         }
         InputEvent::Key { code, key, down } => {
+            let dir = if *down { Direction::Press } else { Direction::Release };
             if let Some(k) = special_key(code) {
-                let _ = enigo.key(k, if *down { Direction::Press } else { Direction::Release });
+                let _ = enigo.key(k, dir);
+            } else if let Some(c) = code_char(code) {
+                // Key::Unicode agar kombinasi modifier (Ctrl+C dsb.) bekerja.
+                let _ = enigo.key(Key::Unicode(c), dir);
             } else if *down && key.chars().count() == 1 {
                 let _ = enigo.text(key);
             }
