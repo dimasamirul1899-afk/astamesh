@@ -289,7 +289,7 @@ describe('unit proxy', () => {
     expect(applyCountry('rotator', 'US')).toBe('rotator-country-us');
     expect(applyCountry('rotator', null)).toBe('rotator');
     expect(applyCountry('', 'us')).toBe('');
-    expect(maskHost('proxies.example.com')).toBe('pr***ovh');
+    expect(maskHost('proxies.example.com')).toBe('pr***com');
     expect(parseDefaultProxyEnv({}).status).toBe('none');
     expect(parseDefaultProxyEnv({ ASTAMESH_DEFAULT_PROXY: 'bukan-url' }).status).toBe('invalid');
     expect(parseDefaultProxyEnv({ ASTAMESH_DEFAULT_PROXY: 'ftp://x:21' }).status).toBe('invalid');
