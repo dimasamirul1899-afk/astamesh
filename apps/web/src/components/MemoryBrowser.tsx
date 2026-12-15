@@ -85,7 +85,7 @@ export function MemoryBrowser() {
                     <p className="mt-2 flex flex-wrap items-center gap-x-3 font-mono text-mono-sm text-on-surface-variant tnum">
                       <span>Tingkat penting {m.importance}/10</span>
                       <span>{fmtRelative(m.createdAt)}</span>
-                      {m.sourceAgentId && <span>oleh {s.agentById(m.sourceAgentId)?.displayName}</span>}
+                      {m.sourceAgentId && <span>oleh {s.agentById(m.sourceAgentId)?.displayName ?? 'Agent terhapus'}</span>}
                       {m.feedback === 'used' && <span className="text-success">pernah dipakai</span>}
                       {m.feedback === 'incorrect' && <span className="text-error">ditandai keliru</span>}
                     </p>
@@ -112,7 +112,7 @@ export function MemoryBrowser() {
                 <p className="font-label text-label-lg text-on-surface">{k.title}</p>
                 <p className="mt-1 font-body text-body-sm text-on-surface-variant">{k.body}</p>
                 <p className="mt-2 flex flex-wrap items-center gap-2 font-label text-label-sm text-on-surface-variant">
-                  <span>Diajukan {s.agentById(k.proposedBy)?.displayName} · {fmtRelative(k.createdAt)}</span>
+                  <span>Diajukan {s.agentById(k.proposedBy)?.displayName ?? 'Agent terhapus'} · {fmtRelative(k.createdAt)}</span>
                   {k.status === 'approved' ? <Chip tone="success">disetujui</Chip> : k.status === 'rejected' ? <Chip tone="error">ditolak</Chip> : <Chip tone="warning">menunggu tinjauan</Chip>}
                 </p>
                 {k.status === 'proposed' && (

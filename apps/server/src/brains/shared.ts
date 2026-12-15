@@ -6,7 +6,7 @@ export interface ChatMessage {
   content: string;
 }
 
-export function systemPrompt(ctx: BrainContext): string {
+export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): string {
   const { agent, room, memory } = ctx;
   const lines: string[] = [
     `Kamu adalah ${agent.displayName} (@${agent.handle}), sebuah agent AI di workspace AstaMesh.`,
@@ -28,13 +28,13 @@ export function systemPrompt(ctx: BrainContext): string {
     for (const m of memory) lines.push(`- (${m.kind}, ${m.scope}) ${m.text}`);
   }
   if (ctx.tools.length > 0) {
-    lines.push('', `Tool tersedia: ${ctx.tools.map((t) => t.name).join(', ')}. Gunakan bila perlu.`);
+    lines.push('', `Tool tersedia: ${(displayToolNames ?? ctx.tools.map((t) => t.name)).join(', ')}. Gunakan bila perlu.`);
   }
   return lines.join('\n');
 }
 
-export function historyToChat(ctx: BrainContext, limit = 30): ChatMessage[] {
-  const out: ChatMessage[] = [{ role: 'system', content: systemPrompt(ctx) }];
+export function historyToChat(ctx: BrainContext, limit = 30, displayToolNames?: string[]): ChatMessage[] {
+  const out: ChatMessage[] = [{ role: 'system', content: systemPrompt(ctx, displayToolNames) }];
   for (const m of ctx.history.slice(-limit)) {
     const text = messageText(m);
     if (!text) continue;
@@ -53,10 +53,51 @@ export function flatPrompt(ctx: BrainContext): string {
   return chat.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n') + '\n\nASSISTANT:';
 }
 
-export function openAiTools(tools: ToolSpec[]): unknown[] {
+/**
+ * Provider tool names must match ^[a-zA-Z0-9_-]+$ (DeepSeek and OpenAI both
+ * enforce it). AstaMesh tool names contain dots (memory.search), so each
+ * request carries a collision-free original→provider name map; provider
+ * tool_call names are mapped back before execution.
+ */
+export interface ToolNameMap {
+  toProvider: Map<string, string>;
+  fromProvider: Map<string, string>;
+}
+
+const TOOL_NAME_MAX = 64;
+
+export function buildToolNameMap(tools: ToolSpec[]): ToolNameMap {
+  const toProvider = new Map<string, string>();
+  const fromProvider = new Map<string, string>();
+  for (const t of tools) {
+    if (toProvider.has(t.name)) continue;
+    let safe = t.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, TOOL_NAME_MAX) || 'tool';
+    if (fromProvider.has(safe)) {
+      let n = 2;
+      for (;;) {
+        const suffix = `_${n}`;
+        const candidate = safe.slice(0, TOOL_NAME_MAX - suffix.length) + suffix;
+        if (!fromProvider.has(candidate)) {
+          safe = candidate;
+          break;
+        }
+        n++;
+      }
+    }
+    toProvider.set(t.name, safe);
+    fromProvider.set(safe, t.name);
+  }
+  return { toProvider, fromProvider };
+}
+
+export function openAiTools(tools: ToolSpec[], nameMap?: ToolNameMap): unknown[] {
   return tools.map((t) => ({
     type: 'function',
-    function: { name: t.name, description: t.description, parameters: t.parameters },
+    function: {
+      name: nameMap?.toProvider.get(t.name) ?? t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
   }));
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "astamesh",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "description": "AstaMesh \u2014 multi-agent workspace: many AI agents, one room, shared memory.",
   "workspaces": [

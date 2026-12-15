@@ -29,6 +29,7 @@ export type StreamEvent =
       delta: string;
     }
   | { type: 'agent.status'; agentId: string; status: AgentStatus }
+  | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; roomId: string; task: Task }
   | { type: 'approval.requested'; roomId: string | null; approval: Approval }
   | { type: 'approval.decided'; roomId: string | null; approval: Approval }

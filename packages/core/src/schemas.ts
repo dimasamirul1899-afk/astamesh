@@ -92,6 +92,9 @@ export const createAgentSchema = z.object({
 
 export const updateAgentSchema = createAgentSchema.partial().extend({
   status: z.enum(['online', 'busy', 'offline', 'limited']).optional(),
+  /** Write-only API key: stored in the vault, never echoed in responses.
+   *  Absent or empty keeps the stored key. */
+  apiKey: z.string().max(500).optional(),
 });
 
 export const createRoomSchema = z.object({

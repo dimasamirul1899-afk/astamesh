@@ -65,6 +65,7 @@ interface RoomRuntime {
   stretchId: string | null;
   stopRequested: boolean;
   activeController: AbortController | null;
+  activeAgentId: string | null;
 }
 
 export interface PostMessageInput {
@@ -81,6 +82,8 @@ export class Hub implements ToolHost {
   readonly tools: ToolGateway;
   private queues = new Map<string, Promise<void>>();
   private runtime = new Map<string, RoomRuntime>();
+  /** Agents whose runs were canceled for deletion — suppress error noise. */
+  private canceledAgents = new Set<string>();
 
   constructor(
     private db: Db,
@@ -96,7 +99,7 @@ export class Hub implements ToolHost {
   private rt(roomId: string): RoomRuntime {
     let r = this.runtime.get(roomId);
     if (!r) {
-      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null };
+      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null };
       this.runtime.set(roomId, r);
     }
     return r;
@@ -135,6 +138,33 @@ export class Hub implements ToolHost {
     r.stretchRuns = 0;
     this.postSystem(roomId, 'Rantai agent dihentikan oleh pengguna.', 'system');
     this.emit({ type: 'error', roomId, message: 'rantai agent dihentikan' });
+  }
+
+  /**
+   * Abort the agent's in-flight run ahead of deletion so no orphan
+   * process keeps working for a deleted agent. Returns affected rooms;
+   * callers await whenIdle(roomId) before deleting rows.
+   */
+  cancelAgentRuns(agentId: string): string[] {
+    this.canceledAgents.add(agentId);
+    const affected: string[] = [];
+    for (const [roomId, r] of this.runtime) {
+      if (r.activeAgentId === agentId) {
+        r.stopRequested = true;
+        r.activeController?.abort();
+        affected.push(roomId);
+      }
+    }
+    return affected;
+  }
+
+  /** Post a system note (e.g. task canceled because its agent was deleted). */
+  postSystemNote(roomId: string, text: string): void {
+    this.postSystem(roomId, text, 'system');
+  }
+
+  announceAgentDeleted(agentId: string, privateRoomIds: string[]): void {
+    this.emit({ type: 'agent.deleted', agentId, privateRoomIds });
   }
 
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
@@ -396,6 +426,7 @@ export class Hub implements ToolHost {
     const controller = new AbortController();
     const rtRoom = this.rt(room.id);
     rtRoom.activeController = controller;
+    rtRoom.activeAgentId = agent.id;
     let text = '';
     let usage: { tokensIn: number; tokensOut: number } | undefined;
     const traces: string[] = [];
@@ -451,12 +482,18 @@ export class Hub implements ToolHost {
       errorMessage = String(err);
     }
 
+    rtRoom.activeController = null;
+    rtRoom.activeAgentId = null;
     setAgentStatus(this.db, agent.id, 'online');
     this.emit({ type: 'agent.status', agentId: agent.id, status: 'online' });
 
     if (outcome === 'error') {
       release(this.db, reserveId, agent.id, room.id);
-      this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
+      // A run canceled for agent deletion ends quietly — the deletion
+      // flow posts its own system notes.
+      if (!this.canceledAgents.has(agent.id)) {
+        this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
+      }
       if (isHandoffTarget) failHandoff(this.db, handoff.id);
       return 'error';
     }

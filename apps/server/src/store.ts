@@ -127,6 +127,7 @@ export function updateAgent(
   id: string,
   patch: Partial<{
     displayName: string;
+    handle: string;
     avatarHue: number;
     brainType: BrainType;
     brainConfig: Record<string, unknown>;
@@ -141,6 +142,7 @@ export function updateAgent(
   const next: Agent = {
     ...current,
     displayName: patch.displayName ?? current.displayName,
+    handle: patch.handle ?? current.handle,
     avatarHue: patch.avatarHue ?? current.avatarHue,
     brainType: patch.brainType ?? current.brainType,
     brainConfig: patch.brainConfig ?? current.brainConfig,
@@ -150,9 +152,10 @@ export function updateAgent(
     userId: patch.userId !== undefined ? patch.userId : current.userId,
   };
   db.prepare(
-    `UPDATE agents SET display_name = ?, avatar_hue = ?, brain_type = ?, brain_config = ?, card = ?, status = ?, permission_level = ?, user_id = ? WHERE id = ?`,
+    `UPDATE agents SET display_name = ?, handle = ?, avatar_hue = ?, brain_type = ?, brain_config = ?, card = ?, status = ?, permission_level = ?, user_id = ? WHERE id = ?`,
   ).run(
     next.displayName,
+    next.handle,
     next.avatarHue,
     next.brainType,
     JSON.stringify(next.brainConfig),
@@ -165,18 +168,102 @@ export function updateAgent(
   return next;
 }
 
+export function renameRoom(db: Db, id: string, name: string): void {
+  db.prepare('UPDATE rooms SET name = ? WHERE id = ?').run(name, id);
+}
+
 export function setAgentStatus(db: Db, id: string, status: Agent['status']): void {
   db.prepare('UPDATE agents SET status = ? WHERE id = ?').run(status, id);
 }
 
-/** Delete agent = delete session partitions + related secrets/tokens (muse-desk lesson). */
-export function deleteAgent(db: Db, id: string): boolean {
+export interface AgentDeletionResult {
+  privateRoomIds: string[];
+  /** Active tasks canceled by the deletion (notes are posted by the caller). */
+  canceledTasks: { id: string; title: string; roomId: string }[];
+  canceledApprovals: number;
+}
+
+/**
+ * Delete an agent and everything that belongs to it alone:
+ * - the agent row, its room memberships, API tokens, and vault secrets
+ *   (brain API key included);
+ * - its private rooms (sole non-human member) with their messages and
+ *   room-scoped memory;
+ * - agent-scoped memory (`/agent/<id>`);
+ * - active tasks it owns/verifies → canceled; pending approvals it
+ *   requested (or that sit in its private rooms) → rejected; open
+ *   handoffs to/from it → failed.
+ * Shared-room messages, workspace/room memory, completed tasks, and the
+ * brain accounts (Muse/Gemini CLI) it used are left untouched.
+ */
+export function deleteAgentCascade(db: Db, agent: Agent): AgentDeletionResult {
   return tx(db, () => {
-    db.prepare('DELETE FROM secrets WHERE agent_id = ?').run(id);
-    db.prepare('DELETE FROM api_tokens WHERE agent_id = ?').run(id);
-    db.prepare('DELETE FROM room_members WHERE agent_id = ?').run(id);
-    const res = db.prepare('DELETE FROM agents WHERE id = ?').run(id);
-    return Number(res.changes) > 0;
+    const ws = agent.workspaceId;
+    const now = nowIso();
+    const privateRoomIds = (
+      db
+        .prepare(
+          `SELECT r.id AS id FROM rooms r
+           JOIN room_members m ON m.room_id = r.id AND m.agent_id = ?
+           WHERE r.workspace_id = ?
+             AND (SELECT COUNT(*) FROM room_members m2 JOIN agents a2 ON a2.id = m2.agent_id
+                  WHERE m2.room_id = r.id AND a2.kind <> 'human') = 1`,
+        )
+        .all(agent.id, ws) as { id: string }[]
+    ).map((r) => r.id);
+
+    const deleteMemoryScope = (scope: string) => {
+      db.prepare(
+        'DELETE FROM context_fts WHERE id IN (SELECT id FROM context_items WHERE workspace_id = ? AND scope = ?)',
+      ).run(ws, scope);
+      db.prepare('DELETE FROM context_items WHERE workspace_id = ? AND scope = ?').run(ws, scope);
+    };
+
+    const canceledTasks = db
+      .prepare(
+        `SELECT id, title, room_id AS roomId FROM tasks
+         WHERE workspace_id = ? AND (owner_agent = ? OR verifier_agent = ?)
+           AND status IN ('submitted', 'working', 'input_required')`,
+      )
+      .all(ws, agent.id, agent.id) as { id: string; title: string; roomId: string }[];
+    for (const t of canceledTasks) {
+      db.prepare("UPDATE tasks SET status = 'canceled', updated_at = ? WHERE id = ?").run(now, t.id);
+    }
+
+    const roomClause = privateRoomIds.length > 0 ? ` OR room_id IN (${privateRoomIds.map(() => '?').join(',')})` : '';
+    const approvals = db
+      .prepare(
+        `UPDATE approvals SET status = 'rejected', decided_by = 'system'
+         WHERE workspace_id = ? AND status = 'pending' AND (requested_by = ?${roomClause})`,
+      )
+      .run(ws, agent.id, ...privateRoomIds);
+
+    db.prepare(
+      "UPDATE handoffs SET status = 'failed', completed_at = ? WHERE (from_agent = ? OR to_agent = ?) AND status IN ('stored', 'delivered', 'acknowledged')",
+    ).run(now, agent.id, agent.id);
+
+    for (const roomId of privateRoomIds) {
+      deleteMemoryScope(`/room/${roomId}`);
+      // Rows that reference the room/messages by foreign key must go first:
+      // the private room's tasks (already canceled above when active) and
+      // per-message routing/admission records are part of the room being
+      // deleted, so they are removed with it.
+      db.prepare('DELETE FROM task_evidence WHERE task_id IN (SELECT id FROM tasks WHERE room_id = ?)').run(roomId);
+      db.prepare('DELETE FROM tasks WHERE room_id = ?').run(roomId);
+      db.prepare('DELETE FROM routing_decisions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)').run(roomId);
+      db.prepare('DELETE FROM admissions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)').run(roomId);
+      db.prepare('DELETE FROM handoffs WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)').run(roomId);
+      db.prepare('DELETE FROM messages WHERE room_id = ?').run(roomId);
+      db.prepare('DELETE FROM room_members WHERE room_id = ?').run(roomId);
+      db.prepare('DELETE FROM rooms WHERE id = ?').run(roomId);
+    }
+    deleteMemoryScope(`/agent/${agent.id}`);
+
+    db.prepare('DELETE FROM secrets WHERE agent_id = ?').run(agent.id);
+    db.prepare('DELETE FROM api_tokens WHERE agent_id = ?').run(agent.id);
+    db.prepare('DELETE FROM room_members WHERE agent_id = ?').run(agent.id);
+    db.prepare('DELETE FROM agents WHERE id = ?').run(agent.id);
+    return { privateRoomIds, canceledTasks, canceledApprovals: Number(approvals.changes) };
   });
 }
 

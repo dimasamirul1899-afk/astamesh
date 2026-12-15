@@ -123,7 +123,7 @@ function TasksTab() {
               </span>
               <span className="mt-1 block font-label text-label-lg text-on-surface">{t.title}</span>
               <span className="mt-1 flex items-center gap-1.5 font-body text-body-sm text-on-surface-variant">
-                <Avatar agent={owner} size={16} /> {owner?.displayName}
+                <Avatar agent={owner} size={16} /> {owner?.displayName ?? (t.ownerId ? 'Agent terhapus' : 'Belum ditugaskan')}
                 {t.progress && <span className="tnum">· langkah {t.progress.done}/{t.progress.total}</span>}
               </span>
               {t.progress && (

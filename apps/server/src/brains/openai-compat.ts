@@ -1,4 +1,4 @@
-// OpenAI-compatible brain: OpenAI, OpenRouter, Ollama /v1, 9Router, LM Studio…
+// OpenAI-compatible brain: OpenAI, OpenRouter, DeepSeek, Ollama /v1, 9Router, LM Studio…
 // Streaming SSE + tool-calling loop (max 5 iterations).
 import type {
   Brain,
@@ -7,7 +7,13 @@ import type {
   BrainEvent,
   QuotaSnapshot,
 } from '@astamesh/core';
-import { historyToChat, openAiTools, sseJson, type ChatMessage } from './shared.js';
+import {
+  buildToolNameMap,
+  historyToChat,
+  openAiTools,
+  sseJson,
+  type ChatMessage,
+} from './shared.js';
 
 export interface OpenAiCompatConfig {
   baseUrl: string;
@@ -15,6 +21,43 @@ export interface OpenAiCompatConfig {
   apiKey?: string;
   temperature?: number;
   maxTokens?: number;
+}
+
+/**
+ * Normalize a user-entered base URL into the chat-completions endpoint.
+ * Accepts the bare host (https://api.deepseek.com), a versioned base
+ * (https://api.deepseek.com/v1), or the full endpoint
+ * (https://api.deepseek.com/chat/completions) without doubling the path.
+ */
+export function chatCompletionsUrl(baseUrl: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/.test(base)) return base;
+  return `${base}/chat/completions`;
+}
+
+/** Turn a provider error body into a short, readable room message. */
+export function summarizeProviderError(status: number, bodyText: string): string {
+  let detail = '';
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: { message?: string } | string; message?: string };
+    detail =
+      (typeof parsed.error === 'object' ? parsed.error?.message : parsed.error) ??
+      parsed.message ??
+      '';
+  } catch {
+    detail = bodyText;
+  }
+  detail = detail.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const lower = detail.toLowerCase();
+  let summary: string;
+  if (status === 404) summary = 'endpoint tidak ditemukan — periksa Base URL';
+  else if (status === 400 && (lower.includes('function.name') || lower.includes('tools') || lower.includes('pattern')))
+    summary = 'nama tool ditolak provider';
+  else if (status === 401 || status === 403) summary = 'API key ditolak provider';
+  else if (status === 429) summary = 'provider membatasi laju permintaan (rate limit)';
+  else if (status >= 500) summary = 'provider sedang bermasalah';
+  else summary = 'permintaan ditolak provider';
+  return `endpoint HTTP ${status}: ${summary}${detail ? ` (${detail})` : ''}`;
 }
 
 interface ToolCallAcc {
@@ -36,18 +79,20 @@ export class OpenAiCompatBrain implements Brain {
   }
 
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
-    const messages: Record<string, unknown>[] = historyToChat(ctx).map((m: ChatMessage) => ({
-      role: m.role,
-      content: m.content,
-    }));
-    const tools = openAiTools(ctx.tools);
+    const nameMap = buildToolNameMap(ctx.tools);
+    const providerToolNames = ctx.tools.map((t) => nameMap.toProvider.get(t.name) ?? t.name);
+    const messages: Record<string, unknown>[] = historyToChat(ctx, 30, providerToolNames).map(
+      (m: ChatMessage) => ({ role: m.role, content: m.content }),
+    );
+    const tools = openAiTools(ctx.tools, nameMap);
+    const url = chatCompletionsUrl(this.cfg.baseUrl);
     let tokensIn = 0;
     let tokensOut = 0;
 
     for (let iter = 0; iter < 5; iter++) {
       let res: Response;
       try {
-        res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        res = await fetch(url, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -70,12 +115,13 @@ export class OpenAiCompatBrain implements Brain {
       }
       if (!res.ok || !res.body) {
         const body = await res.text().catch(() => '');
-        yield { type: 'brain.error', message: `endpoint HTTP ${res.status}: ${body.slice(0, 300)}` };
+        yield { type: 'brain.error', message: summarizeProviderError(res.status, body) };
         return;
       }
 
       const toolCalls = new Map<number, ToolCallAcc>();
       let assistantText = '';
+      let assistantReasoning = '';
       let finishReason: string | null = null;
 
       for await (const payload of sseJson(res.body)) {
@@ -83,6 +129,7 @@ export class OpenAiCompatBrain implements Brain {
           choices?: {
             delta?: {
               content?: string;
+              reasoning_content?: string;
               tool_calls?: {
                 index: number;
                 id?: string;
@@ -101,6 +148,9 @@ export class OpenAiCompatBrain implements Brain {
         if (!choice) continue;
         if (choice.finish_reason) finishReason = choice.finish_reason;
         const delta = choice.delta;
+        // Thinking-mode reasoning (DeepSeek V4 default) is kept for the tool
+        // loop only — never streamed to the room as the answer.
+        if (delta?.reasoning_content) assistantReasoning += delta.reasoning_content;
         if (delta?.content) {
           assistantText += delta.content;
           yield { type: 'brain.delta', text: delta.content };
@@ -120,10 +170,13 @@ export class OpenAiCompatBrain implements Brain {
       }
 
       // Tool loop: record assistant tool calls, execute, append results.
+      // DeepSeek thinking mode requires reasoning_content to be passed back
+      // on the assistant message that carries tool_calls.
       const calls = [...toolCalls.values()];
       messages.push({
         role: 'assistant',
         content: assistantText || null,
+        ...(assistantReasoning ? { reasoning_content: assistantReasoning } : {}),
         tool_calls: calls.map((c) => ({
           id: c.id,
           type: 'function',
@@ -137,8 +190,9 @@ export class OpenAiCompatBrain implements Brain {
         } catch {
           args = {};
         }
-        yield { type: 'brain.tool_call', callId: call.id, name: call.name, args };
-        const result = await ctx.callTool(call.name, args);
+        const originalName = nameMap.fromProvider.get(call.name) ?? call.name;
+        yield { type: 'brain.tool_call', callId: call.id, name: originalName, args };
+        const result = await ctx.callTool(originalName, args);
         messages.push({
           role: 'tool',
           tool_call_id: call.id,

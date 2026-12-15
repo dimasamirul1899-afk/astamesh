@@ -31,6 +31,8 @@ function TaskCard({ task }: { task: Task }) {
   const s = useStore();
   const owner = s.agentById(task.ownerId);
   const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
+  const ownerLabel = owner?.displayName ?? (task.ownerId ? 'Agent terhapus' : 'Belum ditugaskan');
+  const verifierLabel = task.verifierId ? (verifier?.displayName ?? 'Agent terhapus') : null;
   return (
     <button
       type="button"
@@ -41,8 +43,8 @@ function TaskCard({ task }: { task: Task }) {
       <span className="font-mono text-mono-sm text-on-surface-variant">{task.id.slice(0, 8).toUpperCase()}</span>
       <span className="mt-0.5 block font-label text-label-lg text-on-surface">{task.title}</span>
       <span className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-body text-body-sm text-on-surface-variant">
-        <Avatar agent={owner} size={16} /> <span className="whitespace-nowrap">{owner?.displayName}</span>
-        {verifier && <span className="whitespace-nowrap">· verifier {verifier.displayName}</span>}
+        <Avatar agent={owner} size={16} /> <span className="whitespace-nowrap">{ownerLabel}</span>
+        {verifierLabel && <span className="whitespace-nowrap">· verifier {verifierLabel}</span>}
       </span>
       {task.progress && (
         <>
@@ -64,6 +66,8 @@ function TaskDetail({ task }: { task: Task }) {
   const [busy, setBusy] = useState(false);
   const owner = s.agentById(task.ownerId);
   const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
+  const ownerLabel = owner?.displayName ?? (task.ownerId ? 'Agent terhapus' : 'Belum ditugaskan');
+  const verifierLabel = task.verifierId ? (verifier?.displayName ?? 'Agent terhapus') : null;
   useEffect(() => { void s.refreshTask(task.id); }, [task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const iAmOwner = task.ownerId === s.meId;
   const canVerify = task.status !== 'completed' && task.status !== 'failed' && !iAmOwner && task.evidence.length > 0;
@@ -103,7 +107,7 @@ function TaskDetail({ task }: { task: Task }) {
             <h2 className="font-headline text-headline-md text-on-surface">{task.title}</h2>
             <p className="mt-1 flex flex-wrap items-center gap-2 font-body text-body-sm text-on-surface-variant">
               {statusChip(task.status)}
-              <span>Owner {owner?.displayName}{verifier && <> · Verifier {verifier.displayName}</>}</span>
+              <span>Owner {ownerLabel}{verifierLabel && <> · Verifier {verifierLabel}</>}</span>
             </p>
           </div>
           <IconButton label="Tutup detail tugas" onClick={() => s.setSelectedTaskId(null)}><X size={18} /></IconButton>
@@ -147,7 +151,7 @@ function TaskDetail({ task }: { task: Task }) {
                 {task.evidence.map((ev) => (
                   <li key={ev.id} className="glass-soft rounded-lg p-3">
                     <p className="flex items-center gap-2 font-label text-label-sm text-on-surface-variant">
-                      <FileText size={13} aria-hidden /> {ev.kind} · {s.agentById(ev.agentId)?.displayName} · {fmtRelative(ev.createdAt)}
+                      <FileText size={13} aria-hidden /> {ev.kind} · {s.agentById(ev.agentId)?.displayName ?? 'Agent terhapus'} · {fmtRelative(ev.createdAt)}
                     </p>
                     <p className="mt-1.5 font-mono text-mono-md break-words whitespace-pre-wrap text-on-surface">{ev.payload}</p>
                   </li>
@@ -180,7 +184,7 @@ function TaskDetail({ task }: { task: Task }) {
           <section aria-label="Verifikasi" className="glass-soft rounded-lg p-3.5">
             {task.status === 'completed' ? (
               <p className="flex items-center gap-2 font-label text-label-lg text-success">
-                <CheckCircle2 size={16} aria-hidden /> Terverifikasi oleh {s.agentById(task.verifiedBy ?? '')?.displayName ?? 'verifier'}
+                <CheckCircle2 size={16} aria-hidden /> Terverifikasi oleh {s.agentById(task.verifiedBy ?? '')?.displayName ?? 'Agent terhapus'}
               </p>
             ) : (
               <>

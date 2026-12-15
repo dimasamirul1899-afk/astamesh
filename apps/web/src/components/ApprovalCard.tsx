@@ -53,7 +53,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
           <strong className="text-on-surface">Pratinjau konsekuensi:</strong> {approval.consequence}
         </p>
         <p className="font-body text-body-sm text-on-surface-variant">
-          Diminta oleh {requester?.displayName ?? approval.requestedBy} ({requester?.handle ?? approval.requestedBy}).
+          Diminta oleh {requester?.displayName ?? 'Agent terhapus'}{requester ? ` (${requester.handle})` : ''}.
           Persetujuan terikat pada aksi persis ini dan hanya dieksekusi sekali.
         </p>
       </div>

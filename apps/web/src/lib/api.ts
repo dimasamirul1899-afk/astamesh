@@ -250,6 +250,22 @@ export interface CreateAgentInput {
   apiKey?: string;
 }
 
+export interface UpdateAgentInput {
+  displayName: string;
+  handle: string;
+  /** Brain type saat ini (tidak diganti lewat edit) — menentukan bentuk brainConfig. */
+  brainType: string;
+  endpoint?: string;
+  model?: string;
+  command?: string;
+  accountId?: string;
+  threadMode?: 'side' | 'main';
+  skills: string[];
+  permissionLevel: number;
+  /** Write-only: kosong = key lama dipertahankan. */
+  apiKey?: string;
+}
+
 export interface AstaClient {
   health(): Promise<{ ok: boolean; latencyMs: number }>;
   me(): Promise<MeInfo>;
@@ -287,6 +303,8 @@ export interface AstaClient {
   decideApproval(id: string, approve: boolean): Promise<Approval>;
   usage(): Promise<UsageSummary>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
+  updateAgent(id: string, input: UpdateAgentInput): Promise<Agent>;
+  deleteAgent(id: string): Promise<{ privateRooms: number; privateRoomIds: string[]; canceledTasks: number; canceledApprovals: number }>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
   museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }>;
@@ -348,6 +366,14 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
     model: str(raw.kind) === 'human' ? undefined : str(raw.brainType) === 'muse-session' ? 'Sesi Muse' : str(raw.brainType) === 'gemini-cli' ? str(brainConfig.model) || 'Gemini CLI' : str(brainConfig.model) || str(raw.brainType),
     brainType: str(raw.brainType) || undefined,
     museAccountId: str(raw.brainType) === 'muse-session' ? str(brainConfig.accountId) || undefined : undefined,
+    brainConfig: {
+      baseUrl: str(brainConfig.baseUrl) || undefined,
+      model: str(brainConfig.model) || undefined,
+      command: str(brainConfig.command) || undefined,
+      accountId: str(brainConfig.accountId) || undefined,
+      threadMode: str(brainConfig.threadMode) || undefined,
+    },
+    permissionLevel: typeof raw.permissionLevel === 'number' ? raw.permissionLevel : undefined,
     card: {
       skills: arr(card.skills).map((s) => str((s as Raw).name)).filter(Boolean),
       tags: arr(card.tags).map((t) => str(t)),
@@ -355,7 +381,7 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
       description: str(card.description) || undefined,
     },
     tokensToday,
-    secretStored: str(raw.brainType) === 'mock' ? false : undefined,
+    secretStored: raw.hasApiKey === true ? true : str(raw.brainType) === 'mock' ? false : undefined,
   };
 }
 
@@ -602,6 +628,9 @@ class EngineClient implements AstaClient {
         emit({ type: 'agent.status', agentId: str(raw.agentId), status, aiState: status === 'busy' ? 'thinking' : 'idle' });
         break;
       }
+      case 'agent.deleted':
+        emit({ type: 'agent.deleted', agentId: str(raw.agentId), privateRoomIds: arr(raw.privateRoomIds).map((x) => str(x)) });
+        break;
       case 'presence':
         for (const a of arr(raw.agents) as Raw[]) {
           const status = str(a.status, 'offline') as Agent['status'];
@@ -898,6 +927,50 @@ class EngineClient implements AstaClient {
       agent.secretStored = true;
     }
     return agent;
+  }
+
+  async updateAgent(id: string, input: UpdateAgentInput): Promise<Agent> {
+    const brainConfig: Record<string, unknown> = {};
+    if (input.brainType === 'cli') brainConfig.command = input.command ?? '';
+    else if (input.brainType === 'muse-session') {
+      brainConfig.accountId = input.accountId ?? '';
+      brainConfig.threadMode = input.threadMode ?? 'side';
+    } else if (input.brainType === 'gemini-cli') {
+      brainConfig.accountId = input.accountId ?? '';
+      if (input.model) brainConfig.model = input.model;
+    } else if (input.brainType === 'openai-compat') {
+      brainConfig.baseUrl = input.endpoint || 'https://api.openai.com/v1';
+      brainConfig.model = input.model || 'gpt-4o-mini';
+    } else if (input.brainType === 'anthropic' || input.brainType === 'gemini') {
+      brainConfig.model = input.model || '';
+    }
+    const handle = input.handle.replace(/^@/, '');
+    const r = await this.req<{ agent: Raw }>(`/api/agents/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        displayName: input.displayName,
+        handle,
+        brainConfig,
+        card: {
+          name: input.displayName,
+          handle,
+          skills: input.skills.map((s) => ({ id: s.toLowerCase().replace(/\s+/g, '-'), name: s })),
+        },
+        permissionLevel: input.permissionLevel,
+        ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+      }),
+    });
+    return mapAgent(r.agent);
+  }
+
+  async deleteAgent(id: string) {
+    const r = await this.req<{ ok: boolean; deleted?: { privateRooms?: number; privateRoomIds?: string[]; canceledTasks?: number; canceledApprovals?: number } }>(`/api/agents/${id}`, { method: 'DELETE' });
+    return {
+      privateRooms: r.deleted?.privateRooms ?? 0,
+      privateRoomIds: r.deleted?.privateRoomIds ?? [],
+      canceledTasks: r.deleted?.canceledTasks ?? 0,
+      canceledApprovals: r.deleted?.canceledApprovals ?? 0,
+    };
   }
 
   async testAgent(id: string) {

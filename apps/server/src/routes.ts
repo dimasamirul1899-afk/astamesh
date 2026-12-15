@@ -92,8 +92,9 @@ import {
   addMember,
   createAgent,
   createRoom,
-  deleteAgent,
+  deleteAgentCascade,
   getAgent,
+  getAgentByHandle,
   getAgentInWorkspace,
   getMember,
   getRoomInWorkspace,
@@ -102,6 +103,7 @@ import {
   listMessages,
   listRooms,
   removeMember,
+  renameRoom,
   updateAgent,
   updateSeenSeq,
 } from './store.js';
@@ -245,7 +247,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.10.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.10.1' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -542,14 +544,50 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.10.0',
+    version: '0.10.1',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
 
   // ---- agents ----
+  /**
+   * Agent serialization for API responses: the API key itself never leaves
+   * the vault — clients only learn whether one is stored (hasApiKey), and
+   * a stray brainConfig.apiKey from legacy data is stripped defensively.
+   */
+  const serializeAgent = (agent: Agent) => {
+    const secretName =
+      typeof agent.brainConfig.apiKeySecret === 'string' ? agent.brainConfig.apiKeySecret : 'api_key';
+    const { apiKey: _stripped, ...brainConfig } = agent.brainConfig as Record<string, unknown>;
+    return { ...agent, brainConfig, hasApiKey: vault.hasSecret(db, agent.id, secretName) };
+  };
+
+  /** Brain-config validation for agent edits; returns an error message or null. */
+  const validateBrainConfig = (brainType: string, cfg: Record<string, unknown>): string | null => {
+    if (brainType === 'openai-compat') {
+      const baseUrl = String(cfg.baseUrl ?? '');
+      let parsed: URL;
+      try {
+        parsed = new URL(baseUrl);
+      } catch {
+        return 'Base URL tidak valid — isi URL lengkap, mis. https://api.deepseek.com';
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return 'Base URL harus diawali http:// atau https://';
+      }
+      if (!String(cfg.model ?? '').trim()) return 'model wajib diisi untuk brain API';
+    }
+    if (brainType === 'anthropic' || brainType === 'gemini') {
+      if (!String(cfg.model ?? '').trim()) return 'model wajib diisi untuk brain API';
+    }
+    if (brainType === 'cli') {
+      if (!String(cfg.command ?? '').trim()) return 'brain cli butuh brainConfig.command';
+    }
+    return null;
+  };
+
   app.get('/api/agents', { preHandler: authGuard }, async (req) => ({
-    agents: listAgents(db, req.auth!.workspaceId),
+    agents: listAgents(db, req.auth!.workspaceId).map(serializeAgent),
   }));
 
   app.post('/api/agents', { preHandler: ownerOnly }, async (req, reply) => {
@@ -579,7 +617,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     try {
       const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId, userId: req.auth!.userId });
-      return reply.code(201).send({ agent });
+      return reply.code(201).send({ agent: serializeAgent(agent) });
     } catch (err) {
       return fail(reply, 409, `gagal membuat agent: ${String(err)}`);
     }
@@ -588,24 +626,57 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/api/agents/:id', { preHandler: authGuard }, async (req, reply) => {
     const agent = agentInWs(req, (req.params as { id: string }).id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
-    return { agent, quota: latestQuota(db, agent.id) };
+    return { agent: serializeAgent(agent), quota: latestQuota(db, agent.id) };
   });
 
   app.patch('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
-    const parsed = updateAgentSchema.safeParse(req.body);
+    // Accept handles typed with a leading @ (the UI shows @handle).
+    const rawBody = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof rawBody.handle === 'string') {
+      rawBody.handle = rawBody.handle.trim().replace(/^@/, '').toLowerCase();
+    }
+    const parsed = updateAgentSchema.safeParse(rawBody);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const id = (req.params as { id: string }).id;
     const current = agentInWs(req, id);
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
-    const nextBrain = parsed.data.brainType ?? current.brainType;
+
+    // The brain type is fixed at creation; switching brains means
+    // deleting the agent and creating a new one.
+    if (parsed.data.brainType !== undefined && parsed.data.brainType !== current.brainType) {
+      return fail(reply, 400, 'jenis otak tidak bisa diganti lewat edit — hapus agent ini dan buat baru untuk mengganti otak');
+    }
+    const nextBrain = current.brainType;
+
+    // Handle: editable with format + workspace-uniqueness validation.
+    // Human agents keep their account handle.
+    let nextHandle = current.handle;
+    if (parsed.data.handle !== undefined && parsed.data.handle !== current.handle) {
+      if (current.kind === 'human') {
+        return fail(reply, 400, 'handle agent manusia mengikuti akun pengguna dan tidak bisa diganti');
+      }
+      const clash = getAgentByHandle(db, req.auth!.workspaceId, parsed.data.handle);
+      if (clash && clash.id !== id) {
+        return fail(reply, 409, `handle @${parsed.data.handle} sudah dipakai agent lain di workspace ini`);
+      }
+      nextHandle = parsed.data.handle;
+    }
+
+    // Merge brain config so partial edits keep untouched fields; a stray
+    // plaintext apiKey inside brainConfig is dropped (keys live in vault).
+    const { apiKey: _droppedKey, ...incomingConfig } = (parsed.data.brainConfig ?? {}) as Record<string, unknown>;
+    const nextConfig: Record<string, unknown> = { ...current.brainConfig, ...incomingConfig };
+    delete nextConfig.apiKey;
+    if (parsed.data.brainConfig !== undefined) {
+      const configError = validateBrainConfig(nextBrain, nextConfig);
+      if (configError) return fail(reply, 400, configError);
+    }
+
     if (nextBrain === 'muse-session') {
-      // Enforce account ownership when the patch sets the brain or the
-      // account; a rename-only patch on an existing muse-session agent
-      // must not break.
-      const touchesBrain =
-        parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
-      if (touchesBrain) {
-        const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
+      // Enforce account ownership when the patch sets the account; a
+      // rename-only patch on an existing muse-session agent must not break.
+      if (parsed.data.brainConfig !== undefined) {
+        const accountId = String(nextConfig.accountId ?? '');
         if (!accountId || !muse.getAccount(accountId, req.auth!.userId)) {
           return fail(reply, 400, 'brain Sesi Muse butuh brainConfig.accountId akun Muse milikmu sendiri');
         }
@@ -616,11 +687,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     if (nextBrain === 'gemini-cli') {
       // Same rule as muse-session: enforce account ownership when the
-      // patch sets the brain or the account; rename-only patches pass.
-      const touchesBrain =
-        parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
-      if (touchesBrain) {
-        const accountId = String(parsed.data.brainConfig?.accountId ?? current.brainConfig.accountId ?? '');
+      // patch sets the account; rename-only patches pass.
+      if (parsed.data.brainConfig !== undefined) {
+        const accountId = String(nextConfig.accountId ?? '');
         if (!accountId || !(await geminiAccounts.getAccount(accountId, req.auth!.userId))) {
           return fail(reply, 400, 'brain Gemini CLI butuh brainConfig.accountId akun Gemini CLI milikmu sendiri');
         }
@@ -630,25 +699,53 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       ...current.card,
       ...(parsed.data.card ?? {}),
       name: parsed.data.displayName ?? current.card.name,
-      brainType: parsed.data.brainType ?? current.brainType,
+      handle: nextHandle,
+      brainType: nextBrain,
     } as AgentCard;
-    const brainTouched =
-      parsed.data.brainType !== undefined || parsed.data.brainConfig !== undefined;
-    const agent = updateAgent(db, id, {
-      displayName: parsed.data.displayName,
-      avatarHue: parsed.data.avatarHue,
-      brainType: parsed.data.brainType,
-      brainConfig: parsed.data.brainConfig,
-      card,
-      status: parsed.data.status,
-      permissionLevel: parsed.data.permissionLevel,
-      // Login-brain agents run on the patching user's own account, so
-      // agent ownership follows the account owner when the brain is set.
-      ...(brainTouched && (nextBrain === 'gemini-cli' || nextBrain === 'muse-session')
-        ? { userId: req.auth!.userId }
-        : {}),
-    });
-    return { agent };
+    const brainTouched = parsed.data.brainConfig !== undefined;
+    let agent: Agent | null;
+    try {
+      agent = updateAgent(db, id, {
+        displayName: parsed.data.displayName,
+        handle: nextHandle,
+        avatarHue: parsed.data.avatarHue,
+        brainConfig: parsed.data.brainConfig !== undefined ? nextConfig : undefined,
+        card,
+        status: parsed.data.status,
+        permissionLevel: parsed.data.permissionLevel,
+        // Login-brain agents run on the patching user's own account, so
+        // agent ownership follows the account owner when the brain is set.
+        ...(brainTouched && (nextBrain === 'gemini-cli' || nextBrain === 'muse-session')
+          ? { userId: req.auth!.userId }
+          : {}),
+      });
+    } catch (err) {
+      // UNIQUE(workspace_id, handle) backstop for racing renames.
+      return fail(reply, 409, `gagal mengubah agent: ${String(err)}`);
+    }
+    if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
+
+    // Private rooms follow the handle: "Ruang @lama" → "Ruang @baru" where
+    // this agent is the only non-human member.
+    if (nextHandle !== current.handle) {
+      const oldRoomName = `Ruang @${current.handle}`;
+      for (const room of listRooms(db, req.auth!.workspaceId)) {
+        if (room.name !== oldRoomName) continue;
+        const nonHuman = listMembers(db, room.id).filter((m) => getAgent(db, m.agentId)?.kind !== 'human');
+        if (nonHuman.length === 1 && nonHuman[0].agentId === id) {
+          renameRoom(db, room.id, `Ruang @${nextHandle}`);
+        }
+      }
+    }
+
+    // Write-only API key: a non-empty value replaces the stored secret;
+    // absent/empty keeps it. The value is never echoed back.
+    if (typeof parsed.data.apiKey === 'string' && parsed.data.apiKey.length > 0) {
+      const secretName =
+        typeof nextConfig.apiKeySecret === 'string' ? nextConfig.apiKeySecret : 'api_key';
+      vault.setSecret(db, id, secretName, parsed.data.apiKey);
+    }
+    return { agent: serializeAgent(agent) };
   });
 
   app.delete('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
@@ -656,8 +753,32 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const agent = agentInWs(req, id);
     if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
     if (agent.kind === 'human') return fail(reply, 400, 'agent manusia tidak bisa dihapus');
-    if (!deleteAgent(db, id)) return fail(reply, 404, 'agent tidak ditemukan');
-    return { ok: true };
+    // Cancel any in-flight run first so no orphan process keeps working
+    // for the deleted agent; bounded wait, deletion proceeds regardless.
+    const affectedRooms = hub.cancelAgentRuns(id);
+    if (affectedRooms.length > 0) {
+      await Promise.race([
+        Promise.all(affectedRooms.map((roomId) => hub.whenIdle(roomId))),
+        new Promise((resolve) => setTimeout(resolve, 8000)),
+      ]);
+    }
+    const result = deleteAgentCascade(db, agent);
+    const survivingRooms = new Set(listRooms(db, req.auth!.workspaceId).map((r) => r.id));
+    for (const task of result.canceledTasks) {
+      if (survivingRooms.has(task.roomId)) {
+        hub.postSystemNote(task.roomId, `Tugas "${task.title}" dibatalkan karena agent @${agent.handle} dihapus.`);
+      }
+    }
+    hub.announceAgentDeleted(id, result.privateRoomIds);
+    return {
+      ok: true,
+      deleted: {
+        privateRooms: result.privateRoomIds.length,
+        privateRoomIds: result.privateRoomIds,
+        canceledTasks: result.canceledTasks.length,
+        canceledApprovals: result.canceledApprovals,
+      },
+    };
   });
 
   app.get('/api/agents/:id/card', { preHandler: authGuard }, async (req, reply) => {

@@ -79,6 +79,8 @@ function TaskUpdateCard({ message }: { message: Message }) {
   if (!task) return null;
   const owner = s.agentById(task.ownerId);
   const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
+  const ownerLabel = owner?.handle ?? (task.ownerId ? 'Agent terhapus' : '—');
+  const verifierLabel = task.verifierId ? (verifier?.handle ?? 'Agent terhapus') : null;
   const chip =
     task.status === 'completed' ? <Chip tone="success"><Check size={12} aria-hidden /> Selesai</Chip> :
     task.status === 'failed' || task.status === 'rejected' ? <Chip tone="error">Gagal</Chip> :
@@ -102,7 +104,7 @@ function TaskUpdateCard({ message }: { message: Message }) {
             <span className="truncate font-label text-label-lg text-on-surface">{task.title}</span>
           </span>
           <span className="block font-body text-body-sm text-on-surface-variant">
-            Owner: {owner?.handle ?? '—'}{verifier ? ` → Verifier: ${verifier.handle}` : ''} · {task.evidence.length} bukti terlampir
+            Owner: {ownerLabel}{verifierLabel ? ` → Verifier: ${verifierLabel}` : ''} · {task.evidence.length} bukti terlampir
           </span>
         </span>
       </span>
@@ -122,6 +124,9 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const sender = s.agentById(message.senderId);
   const isMe = message.senderId === s.meId;
+  // Author may have been deleted: history stays readable with a fallback
+  // label, and mention-based actions are hidden for the missing sender.
+  const deletedAuthor = !sender && !isMe;
   const color = agentColor(sender);
   const stateLabel = sender && !isMe ? AI_STATE_LABEL[sender.aiState] : '';
   const elapsed = useElapsedSeconds(Boolean(message.streaming), message.createdAt);
@@ -199,7 +204,7 @@ export const MessageItem = memo(function MessageItem({
         containIntrinsicSize: 'auto 96px',
         borderLeftColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
       }}
-      aria-label={`Pesan dari ${sender?.displayName ?? 'agent'}`}
+      aria-label={`Pesan dari ${sender?.displayName ?? (deletedAuthor ? 'agent terhapus' : 'agent')}`}
     >
       {message.toolTraces && message.toolTraces.length > 0 && (
         <div className="space-y-1.5" aria-busy={message.toolTraces.some((t) => t.status === 'running')}>
@@ -212,9 +217,9 @@ export const MessageItem = memo(function MessageItem({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="flex flex-wrap items-baseline gap-2">
-              <span className="font-label text-label-lg" style={{ color }}>{sender?.displayName ?? message.senderId}</span>
+              <span className="font-label text-label-lg" style={{ color }}>{sender?.displayName ?? 'Agent terhapus'}</span>
               <span className="font-mono text-mono-sm text-on-surface-variant">
-                {sender?.handle} · <span className="tnum">{fmtTime(message.createdAt)}</span>
+                {sender ? <>{sender.handle} · </> : null}<span className="tnum">{fmtTime(message.createdAt)}</span>
               </span>
             </p>
             {message.streaming && (
@@ -240,15 +245,15 @@ export const MessageItem = memo(function MessageItem({
             </p>
           )}
 
-          {message.kind === 'handoff' && handoffTarget && (
+          {message.kind === 'handoff' && message.handoffTo && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 glass-flat rounded-md px-3 py-2">
               <span className="flex min-w-0 items-center gap-2">
                 {hop != null && (
                   <span className="rounded-xs bg-surface-container px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">Hop #{hop}</span>
                 )}
-                <span className="font-mono text-mono-sm font-medium" style={{ color }}>{sender?.handle}</span>
+                <span className="font-mono text-mono-sm font-medium" style={{ color }}>{sender?.handle ?? 'Agent terhapus'}</span>
                 <ArrowRight size={14} className="shrink-0 text-on-surface-variant" aria-hidden />
-                <span className="font-mono text-mono-sm font-medium" style={{ color: agentColor(handoffTarget) }}>{handoffTarget.handle}</span>
+                <span className="font-mono text-mono-sm font-medium" style={{ color: agentColor(handoffTarget) }}>{handoffTarget?.handle ?? 'Agent terhapus'}</span>
                 <span className="truncate font-body text-body-sm text-on-surface-variant">Intent: Handoff</span>
               </span>
               <Chip tone="success"><Check size={12} aria-hidden /> Diterima</Chip>
@@ -260,15 +265,19 @@ export const MessageItem = memo(function MessageItem({
               <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
               </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                <RotateCcw size={14} aria-hidden /> Coba Ulang
-              </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                <Shuffle size={14} aria-hidden /> Buat Variasi
-              </button>
-              <button type="button" onClick={() => void s.sendMessage(`@${sender?.handle?.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                <Play size={14} aria-hidden /> Lanjutkan
-              </button>
+              {sender && (
+                <>
+                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                    <RotateCcw size={14} aria-hidden /> Coba Ulang
+                  </button>
+                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                    <Shuffle size={14} aria-hidden /> Buat Variasi
+                  </button>
+                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                    <Play size={14} aria-hidden /> Lanjutkan
+                  </button>
+                </>
+              )}
               <button type="button" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <ArrowRightLeft size={14} aria-hidden /> Handoff
               </button>

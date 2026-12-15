@@ -17,6 +17,10 @@ interface Store {
   loadError: { message: string; errorId: string } | null;
   retryLoad: () => void;
   agents: Agent[];
+  /** Ganti satu agent di state lokal (hasil edit) tanpa reload penuh. */
+  upsertAgent: (agent: Agent) => void;
+  /** Hapus agent + ruang pribadinya dari state lokal (hasil hapus). */
+  removeAgent: (agentId: string, privateRoomIds: string[]) => void;
   rooms: Room[];
   messages: Message[];
   tasks: Task[];
@@ -208,6 +212,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...a, status: e.status, aiState, currentTask: e.currentTask ?? (e.status === 'busy' ? a.currentTask : undefined) };
         }));
         break;
+      case 'agent.deleted': {
+        setAgents((as) => as.filter((a) => a.id !== e.agentId));
+        if (e.privateRoomIds.length > 0) {
+          const gone = new Set(e.privateRoomIds);
+          setRooms((rs) => rs.filter((r) => !gone.has(r.id)));
+          setMessages((ms) => ms.filter((m) => !gone.has(m.roomId)));
+          setActiveRoomIdState((cur) => (cur && gone.has(cur) ? null : cur));
+        }
+        break;
+      }
       case 'task.updated':
         setTasks((ts) => {
           const old = ts.find((t) => t.id === e.task.id);
@@ -437,6 +451,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const upsertAgent = useCallback((agent: Agent) => {
+    setAgents((xs) => xs.map((a) => (a.id === agent.id ? { ...agent, aiState: a.aiState, tokensToday: a.tokensToday } : a)));
+  }, []);
+
+  const removeAgent = useCallback((agentId: string, privateRoomIds: string[]) => {
+    setAgents((xs) => xs.filter((a) => a.id !== agentId));
+    if (privateRoomIds.length > 0) {
+      const gone = new Set(privateRoomIds);
+      setRooms((rs) => rs.filter((r) => !gone.has(r.id)));
+      setMessages((ms) => ms.filter((m) => !gone.has(m.roomId)));
+      setActiveRoomIdState((cur) => (cur && gone.has(cur) ? null : cur));
+    }
+  }, []);
+
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
   const meId = useMemo(
     () => me?.agentId || agents.find((a) => a.kind === 'human')?.id || 'user',
@@ -451,14 +479,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     client, connection, setConnection, connected, online, loading, loadError,
     retryLoad: () => void loadAll(client),
-    agents, rooms, messages, tasks, memory, knowledge, approvals, usage,
+    agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage,
     devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
     activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

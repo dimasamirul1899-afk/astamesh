@@ -84,6 +84,14 @@ export class Vault {
       return null;
     }
   }
+
+  /** Existence check without decrypting — for write-only key UI state. */
+  hasSecret(db: Db, agentId: string | null, name: string): boolean {
+    const row = db
+      .prepare('SELECT 1 AS ok FROM secrets WHERE agent_id IS ? AND name = ?')
+      .get(agentId, name) as { ok: number } | undefined;
+    return row !== undefined;
+  }
 }
 
 export function safeEqual(a: string, b: string): boolean {

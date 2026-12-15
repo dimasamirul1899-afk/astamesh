@@ -49,6 +49,15 @@ export interface Agent {
   brainType?: string;
   /** Akun Muse (brainConfig.accountId) untuk agent Sesi Muse. */
   museAccountId?: string;
+  /** Konfigurasi otak non-rahasia untuk prefill form edit (tanpa API key). */
+  brainConfig?: {
+    baseUrl?: string;
+    model?: string;
+    command?: string;
+    accountId?: string;
+    threadMode?: string;
+  };
+  permissionLevel?: number;
   card: AgentCard;
   quotaRemaining?: number; // persen 0-100 bila diketahui
   quotaResetAt?: string;
@@ -179,6 +188,7 @@ export type StreamEvent =
   | { type: 'message.delta'; messageId: string; roomId: string; agentId?: string; delta: string }
   | { type: 'message.done'; messageId: string; roomId: string }
   | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
+  | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; task: Task }
   | { type: 'approval.requested'; approval: Approval }
   | { type: 'approval.decided'; approval: Approval }

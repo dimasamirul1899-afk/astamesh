@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, Copy, KeyRound, MessageCircle, PlugZap, Plus, Sparkles, Terminal, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronLeft, Copy, KeyRound, MessageCircle, Pencil, PlugZap, Plus, Sparkles, Terminal, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
-import type { GeminiCliAccount, MuseAccount } from '../lib/types';
+import type { Agent, GeminiCliAccount, MuseAccount } from '../lib/types';
 import { GeminiCliSection, MuseAccountsSection, MuseLoginFlow } from './BrainAccounts';
 
 type BrainChoice = 'muse-session' | 'gemini-cli' | 'api' | 'cli';
 type ApiKind = 'openai-compat' | 'anthropic' | 'gemini';
+type ApiPreset = 'manual' | 'deepseek' | 'openai';
+
+const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro'];
 
 const BRAIN_OPTIONS: Array<{ value: BrainChoice; label: string; hint: string }> = [
   { value: 'muse-session', label: 'Sesi Muse', hint: 'Memakai akun muse.ai milikmu' },
@@ -30,6 +33,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
   const [step, setStep] = useState(0);
   const [brain, setBrain] = useState<BrainChoice>('muse-session');
   const [apiKind, setApiKind] = useState<ApiKind>('openai-compat');
+  const [apiPreset, setApiPreset] = useState<ApiPreset>('manual');
   const [name, setName] = useState('');
   const [handle, setHandle] = useState('');
   const [handleTouched, setHandleTouched] = useState(false);
@@ -85,6 +89,16 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
     brain === 'gemini-cli' ? (geminiAccounts.length === 0 ? 'Buat akun Gemini CLI dulu untuk melanjutkan.' : 'Selesaikan login Google lalu klik Tes.') :
     brain === 'cli' ? 'Isi perintah CLI untuk melanjutkan.' :
     'Isi nama model untuk melanjutkan.';
+
+  const applyApiPreset = (preset: ApiPreset) => {
+    setApiPreset(preset);
+    if (preset === 'deepseek') {
+      setEndpoint('https://api.deepseek.com');
+      setModel('deepseek-flash');
+    } else if (preset === 'openai') {
+      setEndpoint('https://api.openai.com/v1');
+    }
+  };
 
   const createGeminiAccount = async () => {
     setGeminiBusy(true);
@@ -262,16 +276,38 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
           <div className="space-y-3">
             <Field label="Penyedia API">
               <select value={apiKind} onChange={(e) => setApiKind(e.target.value as ApiKind)} className={inputCls}>
-                <option value="openai-compat">OpenAI-compat (OpenAI, OpenRouter, Ollama)</option>
+                <option value="openai-compat">OpenAI-compat (OpenAI, DeepSeek, OpenRouter, Ollama)</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="gemini">Gemini</option>
               </select>
             </Field>
+            {apiKind === 'openai-compat' && (
+              <Field label="Preset">
+                <select value={apiPreset} onChange={(e) => applyApiPreset(e.target.value as ApiPreset)} className={inputCls}>
+                  <option value="manual">Manual</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+              </Field>
+            )}
             <Field label="Model">
-              <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gpt-6.1-sol" />
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className={inputCls}
+                placeholder={apiPreset === 'deepseek' ? 'deepseek-flash' : 'Contoh: gpt-6.1-sol'}
+                list={apiPreset === 'deepseek' ? 'deepseek-models' : undefined}
+              />
+              {apiPreset === 'deepseek' && (
+                <datalist id="deepseek-models">
+                  {DEEPSEEK_MODELS.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              )}
             </Field>
             {apiKind === 'openai-compat' && (
-              <Field label="Endpoint">
+              <Field label="Endpoint" hint="Base URL tanpa /chat/completions — engine menambahkannya otomatis.">
                 <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
               </Field>
             )}
@@ -351,6 +387,304 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
   );
 }
 
+const PERMISSION_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: '1 — Bicara saja' },
+  { value: 2, label: '2 — + Cari memori' },
+  { value: 3, label: '3 — + Tulis memori, tugas, handoff (bawaan)' },
+  { value: 4, label: '4 — + Tulis global via persetujuan' },
+  { value: 5, label: '5 — Penuh' },
+];
+
+const BRAIN_LABELS: Record<string, string> = {
+  'openai-compat': 'API OpenAI-compat',
+  anthropic: 'API Anthropic',
+  gemini: 'API Gemini',
+  cli: 'CLI lokal',
+  'muse-session': 'Sesi Muse',
+  'gemini-cli': 'Gemini CLI',
+  mock: 'Mock (tes)',
+};
+
+/**
+ * Form edit agent terdaftar. Jenis otak tidak diganti di sini (hapus +
+ * buat baru untuk mengganti otak); API key write-only — kolom kosong
+ * mempertahankan key tersimpan.
+ */
+function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) {
+  const s = useStore();
+  const brainType = agent.brainType ?? 'openai-compat';
+  const isApi = brainType === 'openai-compat' || brainType === 'anthropic' || brainType === 'gemini';
+  const [displayName, setDisplayName] = useState(agent.displayName);
+  const [handle, setHandle] = useState(agent.handle);
+  const [endpoint, setEndpoint] = useState(agent.brainConfig?.baseUrl ?? 'https://api.openai.com/v1');
+  const [model, setModel] = useState(agent.brainConfig?.model ?? '');
+  const [command, setCommand] = useState(agent.brainConfig?.command ?? '');
+  const [accountId, setAccountId] = useState(agent.brainConfig?.accountId ?? '');
+  const [threadMode, setThreadMode] = useState<'side' | 'main'>(agent.brainConfig?.threadMode === 'main' ? 'main' : 'side');
+  const [apiPreset, setApiPreset] = useState<ApiPreset>(() =>
+    (agent.brainConfig?.baseUrl ?? '').includes('deepseek.com') ? 'deepseek' : 'manual',
+  );
+  const [apiKey, setApiKey] = useState('');
+  const [skills, setSkills] = useState(agent.card.skills.join(', '));
+  const [permissionLevel, setPermissionLevel] = useState(agent.permissionLevel ?? 3);
+  const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
+  const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    if (brainType === 'muse-session') {
+      s.client.listMuseAccounts().then((list) => { if (alive) setMuseAccounts(list); }).catch(() => {});
+    }
+    if (brainType === 'gemini-cli') {
+      s.client.listGeminiAccounts().then((list) => { if (alive) setGeminiAccounts(list); }).catch(() => {});
+    }
+    return () => { alive = false; };
+  }, [s.client, brainType]);
+
+  const applyApiPreset = (preset: ApiPreset) => {
+    setApiPreset(preset);
+    if (preset === 'deepseek') {
+      setEndpoint('https://api.deepseek.com');
+      setModel('deepseek-flash');
+    } else if (preset === 'openai') {
+      setEndpoint('https://api.openai.com/v1');
+    }
+  };
+
+  const cleanHandle = handle.trim().replace(/^@/, '');
+  const endpointValid = (() => {
+    if (brainType !== 'openai-compat') return true;
+    try {
+      const u = new URL(endpoint.trim());
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  })();
+  const invalidReason =
+    !displayName.trim() ? 'Isi nama agent untuk menyimpan.' :
+    !/^[A-Za-z0-9_.-]+$/.test(cleanHandle) ? 'Handle hanya boleh huruf, angka, titik, strip, dan underscore.' :
+    !endpointValid ? 'Endpoint harus URL valid diawali http:// atau https://.' :
+    isApi && !model.trim() ? 'Isi nama model untuk menyimpan.' :
+    brainType === 'cli' && !command.trim() ? 'Isi perintah CLI untuk menyimpan.' :
+    (brainType === 'muse-session' || brainType === 'gemini-cli') && !accountId ? 'Pilih akun untuk menyimpan.' :
+    '';
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const updated = await s.client.updateAgent(agent.id, {
+        displayName: displayName.trim(),
+        handle: cleanHandle,
+        brainType,
+        endpoint: endpoint.trim(),
+        model: model.trim() || undefined,
+        command: command.trim() || undefined,
+        accountId: accountId || undefined,
+        threadMode,
+        skills: skills.split(',').map((x) => x.trim()).filter(Boolean),
+        permissionLevel,
+        apiKey: apiKey || undefined,
+      });
+      s.upsertAgent(updated);
+      s.toast(`Agent ${updated.displayName} diperbarui.`, 'success');
+      onDone();
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal menyimpan perubahan.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
+
+  const submitDelete = async () => {
+    setDeleting(true);
+    try {
+      const deleted = await s.client.deleteAgent(agent.id);
+      s.removeAgent(agent.id, deleted.privateRoomIds);
+      s.toast(`Agent ${agent.displayName} dihapus.`, 'success');
+      onDone();
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal menghapus agent.', 'error', e.errorId);
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-3" role="dialog" aria-modal="true" aria-label={`Edit agent ${agent.displayName}`}>
+      <div className="glass-card flex max-h-full w-full max-w-xl flex-col gap-4 overflow-y-auto rounded-lg p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-title text-title-md text-on-surface">Edit agent</h2>
+            <p className="mt-1 font-body text-body-sm text-on-surface-variant">
+              Otak: {BRAIN_LABELS[brainType] ?? brainType}. Jenis otak tidak bisa diganti di sini — hapus agent dan buat baru untuk mengganti otak.
+            </p>
+          </div>
+          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container">
+            <X size={16} aria-hidden />
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          <Field label="Nama agent">
+            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Contoh: Sinta" />
+          </Field>
+          <Field label="Handle" hint="Dipakai untuk @mention di room. Ruang pribadi mengikuti handle baru.">
+            <input value={handle} onChange={(e) => setHandle(e.target.value)} className={inputCls} placeholder="@sinta" />
+          </Field>
+
+          {brainType === 'openai-compat' && (
+            <Field label="Preset">
+              <select value={apiPreset} onChange={(e) => applyApiPreset(e.target.value as ApiPreset)} className={inputCls}>
+                <option value="manual">Manual</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </Field>
+          )}
+          {isApi && (
+            <Field label="Model">
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className={inputCls}
+                placeholder={apiPreset === 'deepseek' ? 'deepseek-flash' : 'Contoh: gpt-6.1-sol'}
+                list={apiPreset === 'deepseek' ? 'edit-deepseek-models' : undefined}
+              />
+              {apiPreset === 'deepseek' && (
+                <datalist id="edit-deepseek-models">
+                  {DEEPSEEK_MODELS.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              )}
+            </Field>
+          )}
+          {brainType === 'openai-compat' && (
+            <Field label="Endpoint" hint="Base URL tanpa /chat/completions — engine menambahkannya otomatis.">
+              <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className={inputCls} placeholder="https://…" />
+            </Field>
+          )}
+          {isApi && (
+            <Field label="API key" hint="Disimpan terenkripsi di vault engine dan tidak pernah ditampilkan lagi. Kosongkan untuk mempertahankan key tersimpan.">
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                className={inputCls}
+                placeholder={agent.secretStored ? 'Tersimpan — isi untuk mengganti' : 'sk-…'}
+                autoComplete="off"
+              />
+            </Field>
+          )}
+          {brainType === 'cli' && (
+            <Field label="Perintah CLI" hint="Dijalankan engine sebagai subprocess, mis. codex exec.">
+              <input value={command} onChange={(e) => setCommand(e.target.value)} className={inputCls} placeholder="codex exec" />
+            </Field>
+          )}
+          {brainType === 'muse-session' && (
+            <>
+              <Field label="Akun Muse">
+                <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputCls}>
+                  {museAccounts.filter((a) => !a.manualOnly).map((a) => (
+                    <option key={a.id} value={a.id}>{a.label} — {a.status === 'connected' ? 'Terhubung' : 'Belum terhubung'}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
+                <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
+                  <option value="side">Thread sampingan (disarankan)</option>
+                  <option value="main">Thread utama</option>
+                </select>
+              </Field>
+            </>
+          )}
+          {brainType === 'gemini-cli' && (
+            <>
+              <Field label="Akun Gemini CLI">
+                <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputCls}>
+                  {geminiAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.label} — {a.status.loggedIn ? 'Sudah login' : 'Belum login'}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Model (opsional)" hint="Kosongkan untuk model bawaan Gemini CLI.">
+                <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
+              </Field>
+            </>
+          )}
+
+          <Field label="Keahlian" hint="Pisahkan dengan koma. Masuk ke Agent Card.">
+            <input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="riset, coding, devops" />
+          </Field>
+          <Field label="Level izin">
+            <select value={permissionLevel} onChange={(e) => setPermissionLevel(Number(e.target.value))} className={inputCls}>
+              {PERMISSION_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <section className="rounded-md border border-error/50 bg-error-container/40 p-3" aria-label="Zona bahaya">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-error" aria-hidden />
+              <span>
+                <span className="block font-label text-label-lg text-on-surface">Zona bahaya</span>
+                <span className="block font-body text-body-sm text-on-surface-variant">Hapus agent ini beserta ruang pribadi dan memori khususnya.</span>
+              </span>
+            </span>
+            <Button variant="ghost" className="text-error hover:bg-error-container" disabled={busy || deleting} onClick={() => setConfirmingDelete(true)}>
+              <Trash2 size={15} aria-hidden /> Hapus agent
+            </Button>
+          </div>
+        </section>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
+          <Button variant="ghost" disabled={busy || deleting} onClick={onDone}>Batal</Button>
+          {invalidReason && <span className="font-body text-body-sm text-on-surface-variant" role="status">{invalidReason}</span>}
+          <Button variant="primary" className="ml-auto" disabled={busy || deleting || Boolean(invalidReason)} onClick={() => void submit()}>
+            <Check size={15} aria-hidden /> {busy ? 'Menyimpan…' : 'Simpan perubahan'}
+          </Button>
+        </div>
+      </div>
+
+      {confirmingDelete && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3" role="alertdialog" aria-modal="true" aria-label={`Konfirmasi hapus agent ${agent.displayName}`}>
+          <div className="glass-card flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-error/50 p-5">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-error-container text-on-error-container">
+                <Trash2 size={19} aria-hidden />
+              </span>
+              <div>
+                <h2 className="font-title text-title-md text-on-surface">Hapus agent {agent.displayName}?</h2>
+                <p className="mt-1 font-body text-body-sm text-on-surface-variant">Periksa konsekuensinya sebelum melanjutkan. Tindakan ini tidak dapat dibatalkan.</p>
+              </div>
+            </div>
+            <ul className="list-disc space-y-2 pl-5 font-body text-body-sm text-on-surface">
+              <li>Ruang pribadi agent beserta seluruh pesannya dihapus permanen.</li>
+              <li>Memori khusus agent dan memori ruang pribadinya dihapus permanen.</li>
+              <li>Tugas aktif agent dibatalkan dan persetujuan pending yang melibatkannya dibatalkan.</li>
+              <li>Pesan agent di room bersama tetap menjadi riwayat dan ditampilkan sebagai “Agent terhapus”.</li>
+              <li>Akun otak Muse/Gemini CLI tidak dihapus dan dapat dipakai agent lain.</li>
+              <li>API key dan secret khusus agent ini dihapus dari vault.</li>
+            </ul>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-outline-variant pt-3">
+              <Button variant="ghost" disabled={deleting} onClick={() => setConfirmingDelete(false)}>Batal</Button>
+              <Button variant="danger" disabled={deleting} onClick={() => void submitDelete()}>
+                <Trash2 size={15} aria-hidden /> {deleting ? 'Menghapus…' : 'Hapus permanen'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boolean; onCreateHandled?: () => void } = {}) {
   const s = useStore();
   const [adding, setAdding] = useState(false);
@@ -361,6 +695,7 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
     onCreateHandled?.();
   }, [openCreate, onCreateHandled]);
   const [testing, setTesting] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Agent | null>(null);
   const [openingRoom, setOpeningRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
   const agents = s.agents.filter((a) => a.kind !== 'human');
@@ -445,6 +780,9 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
                   <Button size="sm" variant="ghost" disabled={testing === a.id} onClick={() => void test(a.id)}>
                     <PlugZap size={13} aria-hidden /> {testing === a.id ? 'Menguji…' : 'Uji koneksi'}
                   </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>
+                    <Pencil size={13} aria-hidden /> Edit
+                  </Button>
                   {results[a.id] && <span className="font-body text-body-sm text-on-surface-variant" role="status">{results[a.id]}</span>}
                 </div>
               </article>
@@ -462,6 +800,7 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
         </section>
       </div>
       {adding && <AddAgentWizard onDone={() => setAdding(false)} />}
+      {editing && <EditAgentForm agent={editing} onDone={() => setEditing(null)} />}
     </div>
   );
 }
