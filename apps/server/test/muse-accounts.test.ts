@@ -314,16 +314,20 @@ describe('akun Muse per-user', () => {
 describe('VPN per slot Muse (API)', () => {
   it('slot default VPN, profil wajib dan pengaturan lokal dibatasi pemilik', async () => {
     // Akun otak mulai langsung; slot manual mempertahankan bawaan VPN.
-    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'direct', profile: null });
+    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'direct', profile: null, proxy: { profileId: null, source: null, label: null } });
     const slotId = built.muse.createAccount('Slot VPN Ani', ani.user.id, true).id;
-    expect(built.muse.getAccount(slotId)?.network).toEqual({ mode: 'vpn', profile: null });
+    expect(built.muse.getAccount(slotId)?.network).toEqual({ mode: 'vpn', profile: null, proxy: { profileId: null, source: null, label: null } });
     await expect(built.muse.testNetwork(slotId, ani.user.id)).rejects.toThrow('Impor file');
     const path = `/api/muse-accounts/${aniAccountId}/network`;
     expect((await api('PATCH', path, budi.token, { mode: 'direct' })).status).toBe(404);
     expect((await api('POST', path + '/test', budi.token, {})).status).toBe(404);
     expect((await api('PATCH', path, aniAgentToken, { mode: 'direct' })).status).toBe(403);
     expect((await api('POST', '/api/muse-accounts/vpn', ani.token, { config: 'x' })).status).toBe(403);
-    expect((await api('PATCH', path, ani.token, { mode: 'direct' })).status).toBe(403);
+    // v0.11.0: proxy/langsung berlaku di semua engine; memasang VPN
+    // tetap khusus pemilik engine desktop lokal.
+    expect((await api('PATCH', path, ani.token, { mode: 'direct' })).status).toBe(200);
+    expect((await api('PATCH', path, ani.token, { mode: 'vpn' })).status).toBe(403);
+    expect((await api('PATCH', `/api/muse-accounts/${slotId}/network`, ani.token, { mode: 'direct' })).status).toBe(403);
   });
 
   it('profil utama dan khusus terenkripsi, rotasi, pencabutan, isolasi, dan hapus slot', async () => {

@@ -50,6 +50,9 @@ interface Store {
   dismissToast: (id: string) => void;
   queuedCount: number;
   sendMessage: (text: string) => Promise<void>;
+  inviteAgentToRoom: (roomId: string, agentId: string) => Promise<void>;
+  removeAgentFromRoom: (roomId: string, agentId: string) => Promise<void>;
+  updateRoomHopLimit: (roomId: string, hopLimit: number) => Promise<void>;
   refreshMemory: (q: string, scope: string) => Promise<void>;
   refreshTask: (id: string) => Promise<void>;
   meId: string;
@@ -144,6 +147,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => mq.removeEventListener('change', fn);
   }, [theme]);
 
+  // Token hari ini berubah setiap run selesai: segarkan ringkasan usage
+  // saat agent kembali online (satu permintaan berjalan pada satu waktu).
+  const usageRefreshRef = useRef(false);
+  const refreshUsage = useCallback(() => {
+    if (usageRefreshRef.current) return;
+    usageRefreshRef.current = true;
+    client.usage()
+      .then((us) => {
+        setUsage(us);
+        const byId = new Map(us.perAgent.map((p) => [p.agentId, p]));
+        setAgents((as) => as.map((a) => {
+          const t = byId.get(a.id);
+          return t ? { ...a, tokensToday: t.tokens, tokensEstimated: t.estimated } : a;
+        }));
+      })
+      .catch(() => { /* usage opsional */ })
+      .finally(() => { usageRefreshRef.current = false; });
+  }, [client]);
+
   const handleEvent = useCallback((e: StreamEvent) => {
     switch (e.type) {
       case 'message.created': {
@@ -211,6 +233,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const aiState = a.aiState === 'streaming' && e.status === 'busy' ? 'streaming' : e.aiState;
           return { ...a, status: e.status, aiState, currentTask: e.currentTask ?? (e.status === 'busy' ? a.currentTask : undefined) };
         }));
+        if (e.status === 'online') refreshUsage();
         break;
       case 'agent.deleted': {
         setAgents((as) => as.filter((a) => a.id !== e.agentId));
@@ -273,7 +296,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         toast(e.message, 'error', e.errorId);
         break;
     }
-  }, [toast]);
+  }, [toast, refreshUsage]);
 
   const loadAll = useCallback(async (c: AstaClient) => {
     setLoading(true);
@@ -371,6 +394,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setView('chat');
   }, []);
 
+  const inviteAgentToRoom = useCallback(async (roomId: string, agentId: string) => {
+    await client.addRoomMember(roomId, agentId);
+    setRooms((rs) => rs.map((r) => (r.id === roomId && !r.memberIds.includes(agentId)
+      ? { ...r, memberIds: [...r.memberIds, agentId] }
+      : r)));
+  }, [client]);
+
+  const removeAgentFromRoom = useCallback(async (roomId: string, agentId: string) => {
+    await client.removeRoomMember(roomId, agentId);
+    setRooms((rs) => rs.map((r) => (r.id === roomId
+      ? { ...r, memberIds: r.memberIds.filter((id) => id !== agentId) }
+      : r)));
+  }, [client]);
+
+  const updateRoomHopLimit = useCallback(async (roomId: string, hopLimit: number) => {
+    const updated = await client.updateRoomHopLimit(roomId, hopLimit);
+    setRooms((rs) => rs.map((r) => (r.id === roomId ? { ...r, hopLimit: updated.hopLimit } : r)));
+  }, [client]);
+
   const sendMessage = useCallback(async (text: string) => {
     const roomId = activeRoomRef.current;
     if (!roomId || !text.trim()) return;
@@ -452,7 +494,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertAgent = useCallback((agent: Agent) => {
-    setAgents((xs) => xs.map((a) => (a.id === agent.id ? { ...agent, aiState: a.aiState, tokensToday: a.tokensToday } : a)));
+    setAgents((xs) => xs.map((a) => (a.id === agent.id ? { ...agent, aiState: a.aiState, tokensToday: a.tokensToday, tokensEstimated: a.tokensEstimated } : a)));
   }, []);
 
   const removeAgent = useCallback((agentId: string, privateRoomIds: string[]) => {
@@ -484,9 +526,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
+    sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,6 +1,6 @@
 {
   "name": "astamesh",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "description": "AstaMesh \u2014 multi-agent workspace: many AI agents, one room, shared memory.",
   "workspaces": [
@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "build": "npm run build -w @astamesh/core && npm run build -w @astamesh/server && npm run build -w @astamesh/web",
-    "test": "npm run test -w @astamesh/core && npm run test -w @astamesh/server",
+    "test": "npm run test -w @astamesh/core && npm run test -w @astamesh/server && npm run test -w @astamesh/web",
     "dev:server": "npm run dev -w @astamesh/server",
     "dev:web": "npm run dev -w @astamesh/web"
   },

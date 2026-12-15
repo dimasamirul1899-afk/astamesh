@@ -43,8 +43,11 @@ export class AnthropicBrain implements Brain {
       .map((m) => ({ role: m.role, content: m.content }));
     if (messages.length === 0) messages.push({ role: 'user', content: '(mulai)' });
     const tools = anthropicTools(ctx.tools);
+    // Measured vs estimated, per iteration (see openai-compat).
     let tokensIn = 0;
     let tokensOut = 0;
+    let estTokensIn = 0;
+    let estTokensOut = 0;
     const base = (this.cfg.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '');
 
     for (let iter = 0; iter < 5; iter++) {
@@ -79,6 +82,13 @@ export class AnthropicBrain implements Brain {
 
       const blocks = new Map<number, Block>();
       let stopReason: string | null = null;
+      // Anthropic usage: input_tokens on message_start; output_tokens is
+      // cumulative within the message (message_start seeds it, each
+      // message_delta carries the running total) — take the max per
+      // iteration instead of summing deltas.
+      let iterIn: number | null = null;
+      let iterOut: number | null = null;
+      let iterTextChars = 0;
       for await (const payload of sseJson(res.body)) {
         const p = payload as {
           type?: string;
@@ -89,7 +99,8 @@ export class AnthropicBrain implements Brain {
           usage?: { output_tokens?: number };
         };
         if (p.type === 'message_start' && p.message?.usage) {
-          tokensIn += p.message.usage.input_tokens ?? 0;
+          iterIn = p.message.usage.input_tokens ?? 0;
+          iterOut = Math.max(iterOut ?? 0, p.message.usage.output_tokens ?? 0);
         }
         if (p.type === 'content_block_start' && p.index !== undefined) {
           blocks.set(p.index, {
@@ -105,6 +116,7 @@ export class AnthropicBrain implements Brain {
           if (block) {
             if (p.delta?.type === 'text_delta' && p.delta.text) {
               block.text = (block.text ?? '') + p.delta.text;
+              iterTextChars += p.delta.text.length;
               yield { type: 'brain.delta', text: p.delta.text };
             }
             if (p.delta?.type === 'input_json_delta' && p.delta.partial_json) {
@@ -114,13 +126,32 @@ export class AnthropicBrain implements Brain {
         }
         if (p.type === 'message_delta') {
           if (p.delta?.stop_reason) stopReason = p.delta.stop_reason;
-          tokensOut += p.usage?.output_tokens ?? 0;
+          if (p.usage?.output_tokens !== undefined) {
+            iterOut = Math.max(iterOut ?? 0, p.usage.output_tokens);
+          }
         }
+      }
+
+      if (iterIn !== null || iterOut !== null) {
+        tokensIn += iterIn ?? 0;
+        tokensOut += iterOut ?? 0;
+      } else {
+        estTokensIn += Math.ceil((system.length + JSON.stringify(messages).length) / 4);
+        estTokensOut += Math.ceil(iterTextChars / 4);
       }
 
       const toolUses = [...blocks.values()].filter((b) => b.type === 'tool_use');
       if (stopReason !== 'tool_use' || toolUses.length === 0) {
-        yield { type: 'brain.done', usage: { tokensIn, tokensOut } };
+        yield {
+          type: 'brain.done',
+          usage: {
+            tokensIn,
+            tokensOut,
+            estTokensIn,
+            estTokensOut,
+            estimated: estTokensIn + estTokensOut > 0,
+          },
+        };
         return;
       }
 

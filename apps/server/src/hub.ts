@@ -13,6 +13,7 @@ import {
   type MessageKind,
   type Part,
   type Room,
+  type TokenUsage,
 } from '@astamesh/core';
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
@@ -21,6 +22,7 @@ import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
+import { recordAgentUsage, splitUsage } from './agent-usage.js';
 import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
 import {
   hasStandingApproval,
@@ -53,13 +55,21 @@ import {
 } from './store.js';
 import { ToolGateway, type ToolHost } from './tools.js';
 
-export const HOP_CAP = 20;
+/** Default per-room brake: max consecutive agent turns in one chat stretch. */
+export const DEFAULT_HOP_LIMIT = 3;
 export const STRETCH_MAX_RUNS = 50;
 export const CIRCUIT_BREAKER_ERRORS = 5;
 export const MAX_SPEAKERS = 4;
+/** Two passes in a row end the stretch immediately. */
+export const PASS_BRAKE = 2;
 
 interface RoomRuntime {
   consecutiveErrors: number;
+  consecutivePasses: number;
+  /** Stretch ended by the pass brake; agent messages in it are not routed. */
+  passEndedStretchId: string | null;
+  /** Stretch for which the hop-cap note was already posted (avoid repeats). */
+  hopCapStretchId: string | null;
   paused: boolean;
   stretchRuns: number;
   stretchId: string | null;
@@ -99,7 +109,7 @@ export class Hub implements ToolHost {
   private rt(roomId: string): RoomRuntime {
     let r = this.runtime.get(roomId);
     if (!r) {
-      r = { consecutiveErrors: 0, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null };
+      r = { consecutiveErrors: 0, consecutivePasses: 0, passEndedStretchId: null, hopCapStretchId: null, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null };
       this.runtime.set(roomId, r);
     }
     return r;
@@ -209,6 +219,8 @@ export class Hub implements ToolHost {
       r.stopRequested = false;
       r.paused = false;
       r.consecutiveErrors = 0;
+      r.consecutivePasses = 0;
+      r.passEndedStretchId = null;
     }
     this.maybeProcess(msg);
     return msg;
@@ -244,10 +256,28 @@ export class Hub implements ToolHost {
     if (!room) return;
     const r = this.rt(msg.roomId);
 
-    if (msg.hop > HOP_CAP) {
+    // Pass brake: a stretch ended by two consecutive passes routes no
+    // further agent messages until a human speaks again.
+    if (r.passEndedStretchId && msg.stretchId === r.passEndedStretchId) {
+      recordRouting(this.db, msg.id, [], [], 'pass-brake', []);
+      this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] });
+      return;
+    }
+    // Per-room agent-turn brake for chat stretches. Handoff messages are
+    // substantive work bounded by MAX_HANDOFFS_PER_TASK, not by this cap;
+    // ordinary chat replies inside a task thread are still chat.
+    const hopLimit = room.hopLimit ?? DEFAULT_HOP_LIMIT;
+    const isTaskTraffic = msg.kind === 'handoff';
+    if (!isTaskTraffic && msg.hop >= hopLimit) {
       recordRouting(this.db, msg.id, [], [], 'hop-cap', []);
       this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] });
-      this.postSystem(msg.roomId, `Rantai berhenti: hop ${msg.hop} melebihi batas ${HOP_CAP}.`);
+      if (r.hopCapStretchId !== msg.stretchId) {
+        r.hopCapStretchId = msg.stretchId;
+        this.postSystem(
+          msg.roomId,
+          `Rantai berhenti: batas ${hopLimit} giliran agent tercapai. Naikkan "Batas giliran agent" di pengaturan ruang bila perlu.`,
+        );
+      }
       return;
     }
     if (r.paused) return;
@@ -338,6 +368,7 @@ export class Hub implements ToolHost {
       if (outcome === 'replied') {
         runs++;
         r.consecutiveErrors = 0;
+        r.consecutivePasses = 0;
         r.stretchRuns++;
         // In relay/sequential the reply itself re-enters routing; only
         // parallel/review keep running more speakers for this trigger.
@@ -345,6 +376,13 @@ export class Hub implements ToolHost {
       } else if (outcome === 'pass') {
         updateAdmission(this.db, msg.id, agentId, 'pass', 'agent_pass');
         r.stretchRuns++;
+        r.consecutivePasses++;
+        // Two passes in a row end the stretch: no further agent is called
+        // for this or any later message in the same stretch.
+        if (r.consecutivePasses >= PASS_BRAKE) {
+          r.passEndedStretchId = msg.stretchId ?? msg.id;
+          break;
+        }
       } else if (outcome === 'error') {
         updateAdmission(this.db, msg.id, agentId, 'skip', 'brain_error');
         r.consecutiveErrors++;
@@ -428,7 +466,7 @@ export class Hub implements ToolHost {
     rtRoom.activeController = controller;
     rtRoom.activeAgentId = agent.id;
     let text = '';
-    let usage: { tokensIn: number; tokensOut: number } | undefined;
+    let usage: TokenUsage | undefined;
     const traces: string[] = [];
     let outcome: 'replied' | 'pass' | 'error' = 'error';
     let errorMessage = '';
@@ -471,7 +509,10 @@ export class Hub implements ToolHost {
           outcome = 'pass';
         } else if (ev.type === 'brain.done') {
           usage = ev.usage;
-          outcome = text.trim() ? 'replied' : 'pass';
+          // A literal [PASS] reply is a pass, not a chat message: it must
+          // not re-enter routing as a new trigger (that built the chains).
+          const trimmed = text.trim();
+          outcome = trimmed && trimmed !== '[PASS]' ? 'replied' : 'pass';
         } else if (ev.type === 'brain.error') {
           outcome = 'error';
           errorMessage = ev.message;
@@ -497,8 +538,39 @@ export class Hub implements ToolHost {
       if (isHandoffTarget) failHandoff(this.db, handoff.id);
       return 'error';
     }
+    // Token accounting: measured provider counts replace the chars/4
+    // estimate for the same run; estimates stay labeled in their own
+    // columns. Muse-session agents are accounted per account by the
+    // Muse manager (muse_usage_daily), never double-recorded here.
+    const split = splitUsage(usage, estIn, estimateTokens(text));
+    const recordUsage = () => {
+      if (agent.brainType !== 'muse-session') recordAgentUsage(this.db, agent.id, split);
+    };
+
     if (outcome === 'pass') {
-      release(this.db, reserveId, agent.id, room.id);
+      if (usage) {
+        // The provider still burned tokens for this run: settle + record.
+        settle(this.db, reserveId, agent.id, room.id, trigger.taskId, split.tokensIn + split.estTokensIn, split.tokensOut + split.estTokensOut);
+        recordUsage();
+      } else {
+        release(this.db, reserveId, agent.id, room.id);
+      }
+      // Audit record, rendered compactly by clients; audience [] keeps it
+      // out of routing so a pass never triggers the next agent by itself.
+      const passMsg = insertMessage(this.db, {
+        roomId: room.id,
+        senderId: agent.id,
+        kind: 'chat',
+        parts: [{ type: 'text', text: '[PASS]' }],
+        replyTo: trigger.id,
+        taskId: trigger.taskId,
+        hop: trigger.hop + 1,
+        stretchId: trigger.stretchId ?? trigger.id,
+        audience: [],
+        causationId: trigger.id,
+        meta: { pass: true },
+      });
+      this.emit({ type: 'message.created', roomId: room.id, message: passMsg });
       if (isHandoffTarget && handoff.intent === 'tell') {
         completeHandoff(this.db, handoff.id, trigger.id);
       }
@@ -511,9 +583,10 @@ export class Hub implements ToolHost {
       agent.id,
       room.id,
       trigger.taskId,
-      usage?.tokensIn ?? estIn,
-      usage?.tokensOut ?? estimateTokens(text),
+      split.tokensIn + split.estTokensIn,
+      split.tokensOut + split.estTokensOut,
     );
+    recordUsage();
 
     const reply = insertMessage(this.db, {
       roomId: room.id,

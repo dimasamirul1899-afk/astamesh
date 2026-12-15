@@ -392,15 +392,24 @@ describe('E2E fixture muse-session', () => {
     });
     expect(reply).toBeTruthy();
 
-    const usage = await api<{ usage: Array<{ agentId: string; tokensIn: number; tokensOut: number; runs: number }> }>(
-      'GET',
-      '/api/usage/summary',
-      ownerToken,
-    );
+    const usage = await api<{
+      usage: Array<{
+        agentId: string;
+        tokensIn: number;
+        tokensOut: number;
+        estTokensIn: number;
+        estTokensOut: number;
+        estimated: boolean;
+        runs: number;
+      }>;
+    }>('GET', '/api/usage/summary', ownerToken);
     const row = usage.json.usage.find((u) => u.agentId === museAgentId);
     expect(row).toBeTruthy();
-    expect(row!.tokensOut).toBeGreaterThan(0);
-    expect(row!.tokensIn).toBeGreaterThan(0);
+    // Muse usage is a chars/4 estimate: it lands in the est columns and
+    // is labeled, never mixed into measured counts.
+    expect(row!.estTokensOut).toBeGreaterThan(0);
+    expect(row!.estTokensIn).toBeGreaterThan(0);
+    expect(row!.estimated).toBe(true);
     expect(row!.runs).toBeGreaterThan(0);
   }, 90_000);
 

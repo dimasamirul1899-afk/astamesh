@@ -122,7 +122,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
       return child as ReturnType<typeof spawn>;
     });
     const close = vi.fn(async () => {});
-    const prepare = vi.fn(async () => ({ port: 42123, close }));
+    const prepare = vi.fn(async () => ({ vpnPort: 42123, proxied: true, close }));
     const browser = new MuseManualBrowser(env);
     await Promise.all([browser.open('x', root, prepare), browser.open('x', root, prepare)]);
     expect(prepare).toHaveBeenCalledOnce();
@@ -141,7 +141,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     }) as never);
     const browser = new MuseManualBrowser(env);
     const close = vi.fn(async () => {});
-    await expect(browser.open('slot-y', join(root, 'iso-y'), async () => ({ port: 42123, close }))).rejects.toThrow('tidak bisa dibuka');
+    await expect(browser.open('slot-y', join(root, 'iso-y'), async () => ({ vpnPort: 42123, proxied: true, close }))).rejects.toThrow('tidak bisa dibuka');
     expect(close).toHaveBeenCalledOnce();
     expect(browser.isOpen('slot-y')).toBe(false);
   });

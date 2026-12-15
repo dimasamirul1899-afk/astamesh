@@ -12,9 +12,15 @@ import type {
 } from './types.js';
 
 export interface TokenUsage {
+  /** Provider-measured prompt tokens (0 when the provider reported none). */
   tokensIn: number;
+  /** Provider-measured completion tokens (0 when the provider reported none). */
   tokensOut: number;
-  /** True when counts are estimated (e.g. DOM brains: chars/4), not measured. */
+  /** Estimated prompt tokens (chars/4 fallback) — kept separate from measured. */
+  estTokensIn?: number;
+  /** Estimated completion tokens (chars/4 fallback) — kept separate from measured. */
+  estTokensOut?: number;
+  /** True when any part of the count is estimated rather than measured. */
   estimated?: boolean;
 }
 

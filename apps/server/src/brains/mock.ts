@@ -90,7 +90,13 @@ export class MockBrain implements Brain {
     }
     yield {
       type: 'brain.done',
-      usage: { tokensIn: Math.ceil(triggerText.length / 4), tokensOut: Math.ceil(reply.length / 4) },
+      usage: {
+        tokensIn: 0,
+        tokensOut: 0,
+        estTokensIn: Math.ceil(triggerText.length / 4),
+        estTokensOut: Math.ceil(reply.length / 4),
+        estimated: true,
+      },
     };
   }
 }

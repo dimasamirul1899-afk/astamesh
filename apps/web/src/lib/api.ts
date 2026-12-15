@@ -1,8 +1,17 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
 import type {
-  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
 } from './types';
+
+export interface MuseLoginConfig {
+  manualLoginAvailable: boolean;
+  hasDefaultVpn: boolean;
+  hasDefaultProxy: boolean;
+  defaultProxy: { protocol: 'http' | 'socks5'; hostMasked: string; port: number } | null;
+  defaultProxyInvalid: boolean;
+  hasDefaultProxyProfile: boolean;
+}
 
 export interface ConnectionConfig {
   baseUrl: string;
@@ -281,6 +290,9 @@ export interface AstaClient {
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[]): Promise<Room>;
+  addRoomMember(roomId: string, agentId: string): Promise<void>;
+  removeRoomMember(roomId: string, agentId: string): Promise<void>;
+  updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room>;
   listMessages(roomId: string, afterSeq?: number): Promise<Message[]>;
   sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message>;
   listTasks(): Promise<Task[]>;
@@ -307,7 +319,12 @@ export interface AstaClient {
   deleteAgent(id: string): Promise<{ privateRooms: number; privateRoomIds: string[]; canceledTasks: number; canceledApprovals: number }>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
-  museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }>;
+  museLoginConfig(): Promise<MuseLoginConfig>;
+  listProxyProfiles(): Promise<ProxyProfile[]>;
+  createProxyProfile(input: ProxyProfileInput): Promise<ProxyProfile>;
+  updateProxyProfile(id: string, input: Partial<ProxyProfileInput>): Promise<ProxyProfile>;
+  deleteProxyProfile(id: string): Promise<void>;
+  testProxyProfile(id: string): Promise<{ egressIp: string; elapsedMs: number }>;
   createMuseAccount(label: string, mode?: 'brain' | 'manual'): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
   startRemoteMuseLogin(id: string): Promise<void>;
@@ -319,7 +336,7 @@ export interface AstaClient {
   testMuseAccount(id: string): Promise<MuseAccount>;
   setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
   updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
-  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }>;
+  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
@@ -350,7 +367,7 @@ const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d);
 const num = (v: unknown, d = 0) => (typeof v === 'number' ? v : d);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-function mapAgent(raw: Raw, tokensToday = 0): Agent {
+function mapAgent(raw: Raw, tokensToday = 0, tokensEstimated = false): Agent {
   const card = (raw.card ?? {}) as Raw;
   const caps = (card.capabilities ?? {}) as Raw;
   const brainConfig = (raw.brainConfig ?? {}) as Raw;
@@ -381,6 +398,7 @@ function mapAgent(raw: Raw, tokensToday = 0): Agent {
       description: str(card.description) || undefined,
     },
     tokensToday,
+    tokensEstimated,
     secretStored: raw.hasApiKey === true ? true : str(raw.brainType) === 'mock' ? false : undefined,
   };
 }
@@ -392,6 +410,7 @@ function mapRoom(raw: Raw): Room {
     name: str(raw.name),
     topic: str(raw.topic),
     mode: str(raw.mode, 'open') as Room['mode'],
+    hopLimit: typeof raw.hopLimit === 'number' ? raw.hopLimit : 3,
     memberIds: members.map((m) => str(m.agentId)),
     unread: 0,
     lastActivity: str(raw.createdAt, new Date().toISOString()),
@@ -421,6 +440,7 @@ function mapMessage(raw: Raw): Message {
     replyTo: typeof raw.replyTo === 'string' ? raw.replyTo : undefined,
     taskId: typeof raw.taskId === 'string' ? raw.taskId : undefined,
     sendState: 'sent',
+    pass: (raw.meta as Raw | undefined)?.pass === true || text.trim() === '[PASS]',
   };
   if (kind === 'tool_trace') {
     m.toolTraces = text.split('\n').filter(Boolean).map((line, i) => {
@@ -758,8 +778,11 @@ class EngineClient implements AstaClient {
       this.req<{ agents: Raw[] }>('/api/agents'),
       this.usage().catch(() => ({ tokensToday: 0, costToday: 0, perAgent: [] })),
     ]);
-    const tokens = new Map(usage.perAgent.map((p) => [p.agentId, p.tokens]));
-    const agents = agentsRes.agents.map((a) => mapAgent(a, tokens.get(str(a.id)) ?? 0));
+    const tokens = new Map(usage.perAgent.map((p) => [p.agentId, p]));
+    const agents = agentsRes.agents.map((a) => {
+      const t = tokens.get(str(a.id));
+      return mapAgent(a, t?.tokens ?? 0, t?.estimated ?? false);
+    });
     // Kuota per agent (snapshot terakhir) — best effort
     await Promise.all(agents.filter((a) => a.kind !== 'human').map(async (a) => {
       try {
@@ -783,6 +806,25 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({ name, topic, mode: 'open', groupMode: 'relay', memberIds }),
     });
     return mapRoom({ ...r.room, members: r.members });
+  }
+
+  async updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room> {
+    const r = await this.req<{ room: Raw; members: Raw[] }>(`/api/rooms/${roomId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ hopLimit }),
+    });
+    return mapRoom({ ...r.room, members: r.members });
+  }
+
+  async addRoomMember(roomId: string, agentId: string): Promise<void> {
+    await this.req(`/api/rooms/${roomId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ agentId, role: 'member', autoReply: true }),
+    });
+  }
+
+  async removeRoomMember(roomId: string, agentId: string): Promise<void> {
+    await this.req(`/api/rooms/${roomId}/members/${agentId}`, { method: 'DELETE' });
   }
 
   async listMessages(roomId: string, afterSeq = 0): Promise<Message[]> {
@@ -882,7 +924,11 @@ class EngineClient implements AstaClient {
 
   async usage(): Promise<UsageSummary> {
     const r = await this.req<{ usage: Raw[] }>('/api/usage/summary');
-    const perAgent = r.usage.map((u) => ({ agentId: str(u.agentId), tokens: num(u.tokensIn) + num(u.tokensOut) }));
+    const perAgent = r.usage.map((u) => ({
+      agentId: str(u.agentId),
+      tokens: num(u.tokensIn) + num(u.tokensOut) + num(u.estTokensIn) + num(u.estTokensOut),
+      estimated: u.estimated === true || num(u.estTokensIn) + num(u.estTokensOut) > 0,
+    }));
     return { tokensToday: perAgent.reduce((n, p) => n + p.tokens, 0), costToday: 0, perAgent };
   }
 
@@ -995,8 +1041,16 @@ class EngineClient implements AstaClient {
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
       network: {
-        mode: network.mode === 'direct' ? 'direct' : 'vpn',
+        mode: network.mode === 'direct' ? 'direct' : network.mode === 'proxy' ? 'proxy' : 'vpn',
         profile: network.profile === 'slot' || network.profile === 'default' ? network.profile : null,
+        proxy: (() => {
+          const p = (network.proxy ?? {}) as Raw;
+          return {
+            profileId: typeof p.profileId === 'string' ? p.profileId : null,
+            source: p.source === 'profile' || p.source === 'default' || p.source === 'env' ? p.source : null,
+            label: typeof p.label === 'string' ? p.label : null,
+          };
+        })(),
       },
     };
   }
@@ -1009,8 +1063,76 @@ class EngineClient implements AstaClient {
     return this.req(path, { ...init, redirect: 'error' });
   }
 
-  async museLoginConfig(): Promise<{ manualLoginAvailable: boolean; hasDefaultVpn: boolean }> {
-    return this.localMuseRequest('/api/muse-accounts/config', { method: 'POST', body: '{}' });
+  async museLoginConfig(): Promise<MuseLoginConfig> {
+    // Engine lokal: POST menjaga syarat Origin gerbang login lokal.
+    // Web publik: GET biasa (info proxy bawaan tetap terbaca).
+    const url = new URL(this.cfg.baseUrl || window.location.origin);
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    const raw = local
+      ? await this.localMuseRequest<Raw>('/api/muse-accounts/config', { method: 'POST', body: '{}' })
+      : await this.req<Raw>('/api/muse-accounts/config');
+    const dp = (raw.defaultProxy ?? null) as Raw | null;
+    return {
+      manualLoginAvailable: raw.manualLoginAvailable === true,
+      hasDefaultVpn: raw.hasDefaultVpn === true,
+      hasDefaultProxy: raw.hasDefaultProxy === true,
+      defaultProxy: dp
+        ? {
+            protocol: dp.protocol === 'socks5' ? 'socks5' : 'http',
+            hostMasked: str(dp.hostMasked),
+            port: typeof dp.port === 'number' ? dp.port : 0,
+          }
+        : null,
+      defaultProxyInvalid: raw.defaultProxyInvalid === true,
+      hasDefaultProxyProfile: raw.hasDefaultProxyProfile === true,
+    };
+  }
+
+  private mapProxyProfile(raw: Raw): ProxyProfile {
+    return {
+      id: str(raw.id),
+      name: str(raw.name),
+      protocol: raw.protocol === 'socks5' ? 'socks5' : 'http',
+      host: str(raw.host),
+      port: typeof raw.port === 'number' ? raw.port : 0,
+      username: str(raw.username),
+      country: typeof raw.country === 'string' ? raw.country : null,
+      isDefault: raw.isDefault === true,
+      hasProxyPassword: raw.hasProxyPassword === true,
+      createdAt: str(raw.createdAt),
+    };
+  }
+
+  async listProxyProfiles(): Promise<ProxyProfile[]> {
+    const r = await this.req<{ profiles: Raw[] }>('/api/proxy-profiles');
+    return r.profiles.map((p) => this.mapProxyProfile(p));
+  }
+
+  async createProxyProfile(input: ProxyProfileInput): Promise<ProxyProfile> {
+    const r = await this.req<{ profile: Raw }>('/api/proxy-profiles', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return this.mapProxyProfile(r.profile);
+  }
+
+  async updateProxyProfile(id: string, input: Partial<ProxyProfileInput>): Promise<ProxyProfile> {
+    const r = await this.req<{ profile: Raw }>(`/api/proxy-profiles/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    return this.mapProxyProfile(r.profile);
+  }
+
+  async deleteProxyProfile(id: string): Promise<void> {
+    await this.req(`/api/proxy-profiles/${id}`, { method: 'DELETE' });
+  }
+
+  async testProxyProfile(id: string): Promise<{ egressIp: string; elapsedMs: number }> {
+    return this.req<{ egressIp: string; elapsedMs: number }>(`/api/proxy-profiles/${id}/test`, {
+      method: 'POST',
+      body: '{}',
+    });
   }
 
   async listMuseAccounts(): Promise<MuseAccount[]> {
@@ -1084,14 +1206,15 @@ class EngineClient implements AstaClient {
   }
 
   async updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount> {
-    const r = await this.localMuseRequest<{ account: Raw }>(`/api/muse-accounts/${id}/network`, {
+    // Server menegakkan gerbang VPN lokal; proxy/langsung berlaku umum.
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/network`, {
       method: 'PATCH', body: JSON.stringify(update),
     });
     return this.mapMuseAccount(r.account);
   }
 
-  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }> {
-    return this.req<{ mode: 'direct' | 'vpn'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
+  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }> {
+    return this.req<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
       method: 'POST',
       body: '{}',
     });

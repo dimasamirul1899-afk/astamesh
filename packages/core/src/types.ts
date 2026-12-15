@@ -83,6 +83,8 @@ export interface Room {
   topic: string;
   mode: RoomMode;
   groupMode: GroupMode;
+  /** Max consecutive agent turns in one chat stretch (1–20, default 3). */
+  hopLimit: number;
   createdBy: string;
   createdAt: string;
 }
@@ -401,8 +403,33 @@ export interface MuseAccountInfo {
 }
 
 export interface MuseNetworkInfo {
-  mode: 'vpn' | 'direct';
+  mode: 'direct' | 'vpn' | 'proxy';
+  /** Profil WireGuard yang berlaku (mode vpn). */
   profile: 'default' | 'slot' | null;
+  /** Proxy yang berlaku (mode proxy); sumber resolusinya dinyatakan jujur. */
+  proxy: {
+    profileId: string | null;
+    source: 'profile' | 'default' | 'env' | null;
+    label: string | null;
+  };
+}
+
+/**
+ * Profil proxy HTTP/SOCKS5 milik pengguna untuk jalur browser Muse.
+ * Password tidak pernah ikut: hanya `hasProxyPassword`.
+ */
+export interface ProxyProfileInfo {
+  id: string;
+  name: string;
+  protocol: 'http' | 'socks5';
+  host: string;
+  port: number;
+  username: string;
+  /** Kode negara 2 huruf untuk targeting `-country-xx`, atau null. */
+  country: string | null;
+  isDefault: boolean;
+  hasProxyPassword: boolean;
+  createdAt: string;
 }
 
 // ---------- Gemini CLI login accounts (per-user property) ----------

@@ -71,6 +71,95 @@ fn is_muse_domain(domain: &str) -> bool {
     d == "muse.ai" || d.ends_with(".muse.ai") || d.ends_with("meta.com") || d.ends_with("facebook.com")
 }
 
+// ---------- proxy akun (diambil aplikasi langsung dari engine) ----------
+
+#[derive(Debug, Clone)]
+pub struct NativeProxy {
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+}
+
+impl NativeProxy {
+    /// Argumen --proxy-server tanpa kredensial (auth lewat CDP).
+    fn server_arg(&self) -> String {
+        format!("--proxy-server={}://{}:{}", self.protocol, self.host, self.port)
+    }
+}
+
+fn parse_native_proxy(body: &str) -> Result<Option<NativeProxy>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "Respons proxy engine tidak valid.".to_string())?;
+    let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+    if mode != "proxy" {
+        return Ok(None);
+    }
+    let proxy = value
+        .get("proxy")
+        .filter(|p| !p.is_null())
+        .ok_or_else(|| "Proxy akun belum terkonfigurasi (proxy_unreachable). Atur profil proxy di halaman Agent.".to_string())?;
+    let protocol = proxy.get("protocol").and_then(|v| v.as_str()).unwrap_or("http").to_string();
+    if protocol != "http" && protocol != "socks5" {
+        return Err("Protokol proxy tidak didukung.".to_string());
+    }
+    let host = proxy.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let port = proxy.get("port").and_then(|v| v.as_u64()).unwrap_or(0);
+    if host.is_empty() || port == 0 || port > 65535 {
+        return Err("Proxy akun tidak valid (proxy_unreachable).".to_string());
+    }
+    Ok(Some(NativeProxy {
+        protocol,
+        host,
+        port: port as u16,
+        username: proxy.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        password: proxy.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+    }))
+}
+
+/// Ambil proxy teresolusi akun dari engine dengan token sesi pemilik.
+/// Gagal = fail-closed: login tidak dibuka tanpa proxy.
+fn fetch_native_proxy(engine_url: &str, token: &str, account_id: &str) -> Result<Option<NativeProxy>, String> {
+    let url = format!(
+        "{}/api/muse-accounts/{}/proxy-for-native",
+        engine_url.trim_end_matches('/'),
+        account_id
+    );
+    let response = ureq::get(&url)
+        .timeout(Duration::from_secs(15))
+        .set("Authorization", &format!("Bearer {token}"))
+        .call();
+    match response {
+        Ok(res) => {
+            let body = res.into_string().map_err(|_| "Respons proxy engine tidak valid.".to_string())?;
+            parse_native_proxy(&body)
+        }
+        Err(ureq::Error::Status(_, res)) => {
+            let body = res.into_string().unwrap_or_default();
+            let message = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()))
+                .unwrap_or_else(|| "Proxy akun tidak bisa diambil dari engine.".to_string());
+            Err(message)
+        }
+        Err(_) => Err("Proxy akun tidak bisa diambil dari engine (proxy_unreachable).".to_string()),
+    }
+}
+
+fn resolve_native_proxy(
+    engine_url: Option<&str>,
+    token: Option<&str>,
+    account_id: &str,
+) -> Result<Option<NativeProxy>, String> {
+    match (engine_url, token) {
+        (Some(url), Some(tok)) if !url.is_empty() && !tok.is_empty() => {
+            fetch_native_proxy(url, tok, account_id)
+        }
+        _ => Ok(None),
+    }
+}
+
 // ---------- jalur utama: Chrome/Edge sistem + CDP ----------
 
 fn read_devtools_port(profile: &Path) -> Option<u16> {
@@ -96,6 +185,36 @@ fn cdp_page_ws_url(port: u16) -> Option<String> {
     None
 }
 
+fn parse_cookies_value(value: &serde_json::Value) -> Option<Vec<NativeCookie>> {
+    let cookies = value
+        .get("result")?
+        .get("cookies")?
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            let name = c.get("name")?.as_str()?.to_string();
+            let value = c.get("value")?.as_str()?.to_string();
+            let domain = c.get("domain").and_then(|v| v.as_str()).map(|s| s.to_string());
+            if let Some(d) = &domain {
+                if !is_muse_domain(d) {
+                    return None;
+                }
+            }
+            Some(NativeCookie {
+                name,
+                value,
+                domain,
+                path: c.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                expires: c.get("expires").and_then(|v| v.as_f64()).filter(|e| *e > 0.0),
+                http_only: c.get("httpOnly").and_then(|v| v.as_bool()),
+                secure: c.get("secure").and_then(|v| v.as_bool()),
+                same_site: c.get("sameSite").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(cookies)
+}
+
 fn cdp_all_cookies(ws_url: &str) -> Option<Vec<NativeCookie>> {
     let (mut socket, _) = tungstenite::connect(ws_url).ok()?;
     socket
@@ -114,35 +233,132 @@ fn cdp_all_cookies(ws_url: &str) -> Option<Vec<NativeCookie>> {
         if value.get("id").and_then(|v| v.as_i64()) != Some(1) {
             continue;
         }
-        let cookies = value
-            .get("result")?
-            .get("cookies")?
-            .as_array()?
-            .iter()
-            .filter_map(|c| {
-                let name = c.get("name")?.as_str()?.to_string();
-                let value = c.get("value")?.as_str()?.to_string();
-                let domain = c.get("domain").and_then(|v| v.as_str()).map(|s| s.to_string());
-                if let Some(d) = &domain {
-                    if !is_muse_domain(d) {
-                        return None;
-                    }
-                }
-                Some(NativeCookie {
-                    name,
-                    value,
-                    domain,
-                    path: c.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                    expires: c.get("expires").and_then(|v| v.as_f64()).filter(|e| *e > 0.0),
-                    http_only: c.get("httpOnly").and_then(|v| v.as_bool()),
-                    secure: c.get("secure").and_then(|v| v.as_bool()),
-                    same_site: c.get("sameSite").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                })
-            })
-            .collect::<Vec<_>>();
-        return Some(cookies);
+        return parse_cookies_value(&value);
     }
     None
+}
+
+fn cdp_send(socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, id: i64, method: &str, params: serde_json::Value) -> Result<(), String> {
+    let payload = serde_json::json!({ "id": id, "method": method, "params": params });
+    socket
+        .send(tungstenite::Message::Text(payload.to_string().into()))
+        .map_err(|_| "Koneksi DevTools terputus.".to_string())
+}
+
+/// Sesi CDP persisten untuk login ber-proxy: Fetch auth proxy ditangani
+/// sebelum navigasi, cookie dipoll pada koneksi yang sama.
+fn cdp_proxy_login_session(
+    ws_url: &str,
+    proxy: &NativeProxy,
+    cancelled: &dyn Fn() -> bool,
+    child_gone: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> Result<Vec<NativeCookie>, String> {
+    let (mut socket, _) = tungstenite::connect(ws_url).map_err(|_| "Koneksi DevTools gagal.".to_string())?;
+    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_mut() {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    }
+    let mut next_id: i64 = 10;
+    let mut send = |socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, method: &str, params: serde_json::Value| -> Result<i64, String> {
+        next_id += 1;
+        cdp_send(socket, next_id, method, params)?;
+        Ok(next_id)
+    };
+    send(&mut socket, "Fetch.enable", serde_json::json!({ "handleAuthRequests": true }))?;
+    send(&mut socket, "Page.enable", serde_json::json!({}))?;
+    send(&mut socket, "Page.navigate", serde_json::json!({ "url": LOGIN_URL }))?;
+
+    let mut auth_attempts: HashMap<String, u32> = HashMap::new();
+    let mut cookie_request: Option<i64> = None;
+    let mut last_cookie_poll = Instant::now() - POLL_INTERVAL;
+    loop {
+        if cancelled() {
+            return Err("Login Muse dibatalkan.".to_string());
+        }
+        if child_gone() {
+            return Err("Jendela login ditutup sebelum selesai.".to_string());
+        }
+        if Instant::now() > deadline {
+            return Err("Login belum selesai dalam 10 menit. Coba lagi.".to_string());
+        }
+        if cookie_request.is_none() && last_cookie_poll.elapsed() >= POLL_INTERVAL {
+            last_cookie_poll = Instant::now();
+            cookie_request = Some(send(&mut socket, "Network.getAllCookies", serde_json::json!({}))?);
+        }
+        let msg = match socket.read() {
+            Ok(m) => m,
+            Err(tungstenite::Error::Io(e))
+                if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => return Err("Koneksi DevTools terputus.".to_string()),
+        };
+        let text = match msg {
+            tungstenite::Message::Text(t) => t.to_string(),
+            tungstenite::Message::Ping(p) => {
+                let _ = socket.send(tungstenite::Message::Pong(p));
+                continue;
+            }
+            _ => continue,
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if let Some(id) = value.get("id").and_then(|v| v.as_i64()) {
+            if cookie_request == Some(id) {
+                cookie_request = None;
+                if let Some(cookies) = parse_cookies_value(&value) {
+                    if has_hatch_session(&cookies) {
+                        return Ok(cookies);
+                    }
+                }
+            }
+            continue;
+        }
+        match value.get("method").and_then(|v| v.as_str()) {
+            Some("Fetch.authRequired") => {
+                let params = value.get("params").cloned().unwrap_or(serde_json::Value::Null);
+                let request_id = params.get("requestId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let source = params
+                    .get("authChallenge")
+                    .and_then(|c| c.get("source"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if source == "Proxy" {
+                    let attempts = auth_attempts.entry(request_id.clone()).or_insert(0);
+                    *attempts += 1;
+                    if *attempts > 3 {
+                        return Err("Autentikasi proxy ditolak (proxy_auth_failed). Periksa profil proxy lalu coba lagi.".to_string());
+                    }
+                    send(&mut socket, "Fetch.continueWithAuth", serde_json::json!({
+                        "requestId": request_id,
+                        "authChallengeResponse": {
+                            "response": "ProvideCredentials",
+                            "username": proxy.username,
+                            "password": proxy.password,
+                        }
+                    }))?;
+                } else {
+                    send(&mut socket, "Fetch.continueWithAuth", serde_json::json!({
+                        "requestId": request_id,
+                        "authChallengeResponse": { "response": "Default" }
+                    }))?;
+                }
+            }
+            Some("Fetch.requestPaused") => {
+                let request_id = value
+                    .get("params")
+                    .and_then(|p| p.get("requestId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                send(&mut socket, "Fetch.continueRequest", serde_json::json!({ "requestId": request_id }))?;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn kill_child(state: &MuseLoginState, account_id: &str) {
@@ -168,18 +384,34 @@ fn login_via_system_browser(
     state: &MuseLoginState,
     account_id: &str,
     browser: &str,
+    proxy: Option<&NativeProxy>,
 ) -> Result<Vec<NativeCookie>, String> {
     let profile = profile_dir(app, account_id)?;
     fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(profile.join("DevToolsActivePort"));
     kill_child(state, account_id);
 
-    let child = Command::new(browser)
+    let mut command = Command::new(browser);
+    command
         .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
         .arg("--remote-debugging-port=0")
         .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg(LOGIN_URL)
+        .arg("--no-default-browser-check");
+    if let Some(proxy) = proxy {
+        // Kredensial tidak masuk argv: auth ditangani CDP Fetch.
+        // Navigasi dimulai dari about:blank agar handler auth aktif
+        // sebelum halaman muse.ai meminta proxy.
+        command
+            .arg(proxy.server_arg())
+            .arg("--proxy-bypass-list=localhost,127.0.0.1")
+            .arg("--disable-quic")
+            .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+            .arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1")
+            .arg("about:blank");
+    } else {
+        command.arg(LOGIN_URL);
+    }
+    let child = command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -191,9 +423,36 @@ fn login_via_system_browser(
         .insert(account_id.to_string(), child);
 
     let deadline = Instant::now() + LOGIN_TIMEOUT;
+    let cancelled = || state.cancelled.lock().map(|c| c.contains(account_id)).unwrap_or(false);
     let result = (|| -> Result<Vec<NativeCookie>, String> {
+        if let Some(proxy) = proxy {
+            // Tunggu endpoint DevTools siap, lalu satu sesi CDP persisten.
+            loop {
+                if cancelled() {
+                    return Err("Login Muse dibatalkan.".to_string());
+                }
+                if child_exited(state, account_id) {
+                    return Err("Jendela login ditutup sebelum selesai.".to_string());
+                }
+                if Instant::now() > deadline {
+                    return Err("Login belum selesai dalam 10 menit. Coba lagi.".to_string());
+                }
+                if let Some(port) = read_devtools_port(&profile) {
+                    if let Some(ws_url) = cdp_page_ws_url(port) {
+                        return cdp_proxy_login_session(
+                            &ws_url,
+                            proxy,
+                            &cancelled,
+                            &|| child_exited(state, account_id),
+                            deadline,
+                        );
+                    }
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }
         loop {
-            if state.cancelled.lock().map(|c| c.contains(account_id)).unwrap_or(false) {
+            if cancelled() {
                 return Err("Login Muse dibatalkan.".to_string());
             }
             if child_exited(state, account_id) {
@@ -226,7 +485,7 @@ fn login_via_system_browser(
 
 // ---------- cadangan tanpa Chrome/Edge: jendela webview Tauri ----------
 
-fn login_via_webview(app: &AppHandle, account_id: &str) -> Result<Vec<NativeCookie>, String> {
+fn login_via_webview(app: &AppHandle, account_id: &str, proxy: Option<&NativeProxy>) -> Result<Vec<NativeCookie>, String> {
     let label = format!("muse-login-{account_id}");
     let data_dir = app
         .path()
@@ -237,18 +496,23 @@ fn login_via_webview(app: &AppHandle, account_id: &str) -> Result<Vec<NativeCook
     let build_app = app.clone();
     let build_label = label.clone();
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let proxy_arg = proxy.map(|p| p.server_arg());
     app.run_on_main_thread(move || {
-        let result = WebviewWindowBuilder::new(
+        let mut builder = WebviewWindowBuilder::new(
             &build_app,
             &build_label,
             WebviewUrl::External(Url::parse(LOGIN_URL).expect("url login valid")),
         )
         .title("Login Muse")
         .inner_size(1100.0, 800.0)
-        .data_directory(data_dir)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string());
+        .data_directory(data_dir);
+        // WebView2: proxy diterapkan lewat argumen browser; autentikasi
+        // proxy pada jalur cadangan ini mungkin meminta kredensial lewat
+        // prompt sistem (jalur utama Chrome/Edge menangani auth via CDP).
+        if let Some(arg) = proxy_arg {
+            builder = builder.additional_browser_args(&arg);
+        }
+        let result = builder.build().map(|_| ()).map_err(|e| e.to_string());
         let _ = tx.send(result);
     })
     .map_err(|e| e.to_string())?;
@@ -302,6 +566,8 @@ pub async fn muse_login_cookies(
     app: AppHandle,
     _state: tauri::State<'_, MuseLoginState>,
     account_id: String,
+    engine_url: Option<String>,
+    token: Option<String>,
 ) -> Result<Vec<NativeCookie>, String> {
     validate_account_id(&account_id)?;
     let app_clone = app.clone();
@@ -309,10 +575,13 @@ pub async fn muse_login_cookies(
     // lewat AppHandle di dalam closure.
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_clone.state::<MuseLoginState>();
+        // Proxy akun diambil aplikasi langsung dari engine (fail-closed:
+        // gagal mengambil = login tidak dibuka tanpa proxy).
+        let proxy = resolve_native_proxy(engine_url.as_deref(), token.as_deref(), &account_id)?;
         if let Some(browser) = crate::detect_browser_path() {
-            login_via_system_browser(&app_clone, &state, &account_id, &browser)
+            login_via_system_browser(&app_clone, &state, &account_id, &browser, proxy.as_ref())
         } else {
-            login_via_webview(&app_clone, &account_id)
+            login_via_webview(&app_clone, &account_id, proxy.as_ref())
         }
     })
     .await
@@ -439,4 +708,40 @@ pub async fn muse_profile_sync(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_server_arg_tanpa_kredensial() {
+        let proxy = NativeProxy {
+            protocol: "socks5".to_string(),
+            host: "proxies.example.com".to_string(),
+            port: 1080,
+            username: "rotator-country-us".to_string(),
+            password: "rahasia".to_string(),
+        };
+        let arg = proxy.server_arg();
+        assert_eq!(arg, "--proxy-server=socks5://proxies.example.com:1080");
+        assert!(!arg.contains("rahasia"));
+        assert!(!arg.contains("rotator"));
+    }
+
+    #[test]
+    fn parse_proxy_native() {
+        let direct = parse_native_proxy(r#"{"mode":"direct","proxy":null}"#).unwrap();
+        assert!(direct.is_none());
+        let ok = parse_native_proxy(
+            r#"{"mode":"proxy","proxy":{"protocol":"http","host":"127.0.0.1","port":8443,"username":"u","password":"p"}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.port, 8443);
+        assert_eq!(ok.username, "u");
+        // Mode proxy tanpa konfigurasi = fail-closed.
+        assert!(parse_native_proxy(r#"{"mode":"proxy","proxy":null}"#).is_err());
+        assert!(parse_native_proxy("bukan json").is_err());
+    }
 }

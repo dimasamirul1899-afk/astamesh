@@ -15,12 +15,15 @@ import {
   importMuseCookiesSchema,
   importMuseSessionSchema,
   museDefaultVpnSchema,
+  createProxyProfileSchema,
   museNetworkSchema,
+  updateProxyProfileSchema,
   deviceExecSchema,
   pairDeviceSchema,
   updateDeviceSchema,
   createHandoffSchema,
   createRoomSchema,
+  updateRoomSchema,
   createTaskSchema,
   createWorkspaceSchema,
   emailLoginSchema,
@@ -60,7 +63,7 @@ import { consumeEmailToken, countRecentEmailTokens, createEmailToken } from './e
 import type { Mailer } from './mailer.js';
 import type { Turnstile } from './turnstile.js';
 import type { GoogleAuthService } from './google-auth.js';
-import { latestQuota, recordQuota, usageSummary } from './budget.js';
+import { latestQuota, recordQuota } from './budget.js';
 import { bootstrapOwnerId, type Db } from './db.js';
 import type { Hub } from './hub.js';
 import {
@@ -105,8 +108,10 @@ import {
   removeMember,
   renameRoom,
   updateAgent,
+  updateRoomHopLimit,
   updateSeenSeq,
 } from './store.js';
+import { agentUsageToday } from './agent-usage.js';
 import {
   addWorkspaceMember,
   createGoogleUser,
@@ -247,7 +252,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.10.1' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.11.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -544,7 +549,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.10.1',
+    version: '0.11.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -852,7 +857,82 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     handler: async req => ({
       manualLoginAvailable: manualLoginAvailable(req),
       hasDefaultVpn: muse.hasDefaultVpn(req.auth!.userId),
+      ...muse.proxyConfig(req.auth!.userId),
     }),
+  });
+
+  // ---- Profil proxy Muse (per pengguna; password write-only) ----
+
+  app.get('/api/proxy-profiles', { preHandler: sessionOnly }, async (req) => ({
+    profiles: muse.listProxyProfiles(req.auth!.userId),
+  }));
+
+  app.post('/api/proxy-profiles', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = createProxyProfileSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    try {
+      return reply.code(201).send({ profile: muse.createProxyProfile(req.auth!.userId, parsed.data) });
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.patch('/api/proxy-profiles/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!muse.getProxyProfile(id, req.auth!.userId)) return fail(reply, 404, 'profil proxy tidak ditemukan');
+    const parsed = updateProxyProfileSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    try {
+      return { profile: muse.updateProxyProfile(id, req.auth!.userId, parsed.data) };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.delete('/api/proxy-profiles/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const deleted = muse.deleteProxyProfile((req.params as { id: string }).id, req.auth!.userId);
+      if (!deleted) return fail(reply, 404, 'profil proxy tidak ditemukan');
+      return { ok: true };
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  app.post('/api/proxy-profiles/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!muse.getProxyProfile(id, req.auth!.userId)) return fail(reply, 404, 'profil proxy tidak ditemukan');
+    try {
+      return await muse.testProxyProfile(id, req.auth!.userId);
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
+
+  // Proxy teresolusi untuk login native di aplikasi pemilik akun.
+  // Aplikasi pemilik mengambilnya langsung dengan token sesinya agar
+  // password tidak melewati JS web; respons tidak boleh di-cache.
+  app.get('/api/muse-accounts/:id/proxy-for-native', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    try {
+      const { mode, proxy } = muse.nativeProxy(id, req.auth!.userId);
+      reply.header('Cache-Control', 'no-store');
+      return {
+        mode,
+        proxy: proxy
+          ? {
+              protocol: proxy.protocol,
+              host: proxy.host,
+              port: proxy.port,
+              username: proxy.username ?? '',
+              password: proxy.password ?? '',
+            }
+          : null,
+      };
+    } catch (err) {
+      return museFail(reply, err);
+    }
   });
 
   app.post('/api/muse-accounts/vpn', { preHandler: sessionOnly }, async (req, reply) => {
@@ -1024,10 +1104,22 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.patch('/api/muse-accounts/:id/network', { preHandler: sessionOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const user = req.auth!.userId;
-    if (!muse.getAccount(id, user)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-    if (!manualLoginAvailable(req)) return fail(reply, 403, 'Jaringan Muse hanya dapat diatur pemilik engine desktop lokal.');
+    const account = muse.getAccount(id, user);
+    if (!account) return fail(reply, 404, 'akun Muse tidak ditemukan');
     const parsed = museNetworkSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'Pengaturan jaringan tidak valid.');
+    // VPN WireGuard tetap khusus pemilik engine desktop lokal (kunci
+    // hanya di engine lokal): memasang VPN dan melepas slot VPN ke
+    // langsung digerbang seperti sebelumnya. Beralih ke proxy tidak
+    // butuh kunci lokal, jadi berlaku di semua engine.
+    const vpnGated = parsed.data.mode === 'vpn'
+      || (account.network.mode === 'vpn' && parsed.data.mode === 'direct');
+    if (vpnGated && !manualLoginAvailable(req)) {
+      return fail(reply, 403, 'Jaringan VPN Muse hanya dapat diatur pemilik engine desktop lokal.');
+    }
+    if (parsed.data.mode === 'proxy' && parsed.data.proxyProfileId && !muse.getProxyProfile(parsed.data.proxyProfileId, user)) {
+      return fail(reply, 404, 'profil proxy tidak ditemukan');
+    }
     try {
       return { account: muse.updateNetwork(id, user, parsed.data) };
     } catch (err) {
@@ -1038,8 +1130,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/muse-accounts/:id/network/test', { preHandler: sessionOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const user = req.auth!.userId;
-    if (!muse.getAccount(id, user)) return fail(reply, 404, 'akun Muse tidak ditemukan');
-    if (!manualLoginAvailable(req)) return fail(reply, 403, 'Tes jaringan hanya tersedia di engine desktop lokal.');
+    const account = muse.getAccount(id, user);
+    if (!account) return fail(reply, 404, 'akun Muse tidak ditemukan');
+    if (account.network.mode === 'vpn' && !manualLoginAvailable(req)) {
+      return fail(reply, 403, 'Tes jaringan VPN hanya tersedia di engine desktop lokal.');
+    }
     try {
       return await muse.testNetwork(id, user);
     } catch (err) {
@@ -1212,6 +1307,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       topic: parsed.data.topic,
       mode: parsed.data.mode,
       groupMode: parsed.data.groupMode,
+      hopLimit: parsed.data.hopLimit,
       createdBy: req.auth!.agentId,
     });
     addMember(db, room.id, req.auth!.agentId, 'lead', false);
@@ -1227,6 +1323,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { room, members: listMembers(db, room.id) };
   });
 
+  // Room settings (session only): the agent-turn brake for chat stretches.
+  app.patch('/api/rooms/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const room = roomInWs(req, (req.params as { id: string }).id);
+    if (!room) return fail(reply, 404, 'room tidak ditemukan');
+    const parsed = updateRoomSchema.safeParse(req.body);
+    if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    const updated = updateRoomHopLimit(db, room.id, parsed.data.hopLimit);
+    return { room: updated, members: listMembers(db, room.id) };
+  });
+
   app.post('/api/rooms/:id/members', { preHandler: authGuard }, async (req, reply) => {
     const parsed = addMemberSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload member tidak valid');
@@ -1237,9 +1343,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return reply.code(201).send({ member });
   });
 
-  app.delete('/api/rooms/:id/members/:agentId', { preHandler: authGuard }, async (req, reply) => {
+  app.delete('/api/rooms/:id/members/:agentId', { preHandler: sessionOnly }, async (req, reply) => {
     const { id, agentId } = req.params as { id: string; agentId: string };
-    if (!roomInWs(req, id)) return fail(reply, 404, 'room tidak ditemukan');
+    const room = roomInWs(req, id);
+    if (!room) return fail(reply, 404, 'room tidak ditemukan');
+    if (!getMember(db, id, agentId)) return fail(reply, 404, 'member tidak ditemukan');
+    // Pemilik ruang (manusia pembuatnya) tidak bisa dikeluarkan dari
+    // ruangnya sendiri. Riwayat pesan agent yang dikeluarkan tetap ada:
+    // yang dihapus hanya keanggotaannya.
+    if (agentId === room.createdBy) {
+      return fail(reply, 400, 'Pemilik ruang tidak bisa dikeluarkan dari ruangnya sendiri.');
+    }
     if (!removeMember(db, id, agentId)) return fail(reply, 404, 'member tidak ditemukan');
     return { ok: true };
   });
@@ -1468,7 +1582,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // ---- usage ----
+  // Today's per-agent token usage (Asia/Jakarta): provider-measured counts
+  // with chars/4 estimates in separate fields, Muse agents merged from
+  // their account usage. The budget ledger (usage_ledger) is accounting
+  // only and no longer feeds this display.
   app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => ({
-    usage: usageSummary(db, req.auth!.workspaceId),
+    usage: agentUsageToday(db, req.auth!.workspaceId),
   }));
 }

@@ -1,31 +1,18 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowRight, ArrowRightLeft, Check, ChevronDown, ClipboardList, Copy, Loader2,
-  Play, RotateCcw, Shuffle, Wrench,
+  Play, RotateCcw, Shuffle, SkipForward, Wrench,
 } from 'lucide-react';
 import type { Message, ToolTrace } from '../lib/types';
 import { useStore } from '../lib/store';
-import { Avatar, Chip, agentColor, agentColorByHandle, cx } from './ui';
+import { Avatar, Chip, agentColor, cx } from './ui';
+import { MarkdownText } from './Markdown';
 import { fmtDuration, fmtTime } from '../lib/format';
 
 const AI_STATE_LABEL: Record<string, string> = {
   idle: '', composing: 'menyusun', thinking: 'berpikir', streaming: 'menulis',
   'tool-calling': 'menjalankan alat', complete: 'selesai', error: 'gagal',
 };
-
-/** Warnai @mention sesuai palet agent tujuan. */
-function renderMentions(text: string): ReactNode[] {
-  const parts = text.split(/(@[a-z0-9_-]+)/gi);
-  return parts.map((part, i) =>
-    part.startsWith('@') ? (
-      <span key={i} className="font-mono text-mono-md font-medium" style={{ color: agentColorByHandle(part) }}>
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
-}
 
 function useElapsedSeconds(active: boolean, sinceIso: string): number {
   const [secs, setSecs] = useState(0);
@@ -113,6 +100,27 @@ function TaskUpdateCard({ message }: { message: Message }) {
   );
 }
 
+/** True for agent [PASS] audit messages (new meta flag or legacy text). */
+export function isPassMessage(m: Message, meId: string): boolean {
+  return m.kind === 'chat' && !m.streaming && m.senderId !== meId && (m.pass === true || m.text.trim() === '[PASS]');
+}
+
+/** Compact dim line for one or more consecutive passes. */
+export function PassGroupLine({ messages }: { messages: Message[] }) {
+  const s = useStore();
+  const names = messages.map((m) => s.agentById(m.senderId)?.displayName ?? 'Agent terhapus');
+  const label = messages.length === 1 ? `${names[0]} melewati giliran` : `${messages.length} agent melewati giliran`;
+  return (
+    <div className="flex items-center justify-center gap-2 py-0.5" role="note" aria-label={label}>
+      <span className="h-px flex-1 bg-outline-variant/60" aria-hidden />
+      <span className="inline-flex items-center gap-1.5 px-2 font-label text-label-sm text-on-surface-variant">
+        <SkipForward size={12} aria-hidden /> {label}
+      </span>
+      <span className="h-px flex-1 bg-outline-variant/60" aria-hidden />
+    </div>
+  );
+}
+
 export const MessageItem = memo(function MessageItem({
   message, onHandoff, hop,
 }: {
@@ -135,6 +143,10 @@ export const MessageItem = memo(function MessageItem({
     try { await navigator.clipboard.writeText(message.text); setCopied(true); setTimeout(() => setCopied(false), 1600); }
     catch { s.toast('Gagal menyalin ke clipboard.', 'error'); }
   };
+
+  if (isPassMessage(message, s.meId)) {
+    return <PassGroupLine messages={[message]} />;
+  }
 
   if (message.kind === 'system') {
     return (
@@ -182,7 +194,9 @@ export const MessageItem = memo(function MessageItem({
             <span className="font-label text-label-lg text-on-surface">{sender?.displayName ?? 'Anda'}</span>
             <span className="font-mono text-mono-sm text-on-surface-variant tnum">{fmtTime(message.createdAt)}</span>
           </p>
-          <p className="mt-0.5 font-body text-body-md whitespace-pre-wrap break-words text-on-surface">{renderMentions(message.text)}</p>
+          <div className="mt-0.5">
+            <MarkdownText text={message.text} />
+          </div>
           {(message.sendState === 'queued' || message.sendState === 'failed') && (
             <p className={cx('mt-0.5 font-label text-label-sm', message.sendState === 'failed' ? 'text-error' : 'text-on-surface-variant')}>
               {message.sendState === 'queued' ? 'Antre terkirim' : 'Gagal terkirim'}
@@ -233,10 +247,10 @@ export const MessageItem = memo(function MessageItem({
           </div>
 
           {message.text && (
-            <p className="mt-1 font-body text-body-md whitespace-pre-wrap break-words text-on-surface" aria-live={message.streaming ? 'polite' : undefined}>
-              {renderMentions(message.text)}
+            <div className="mt-1" aria-live={message.streaming ? 'polite' : undefined}>
+              <MarkdownText text={message.text} />
               {message.streaming && <span className="stream-caret" aria-hidden />}
-            </p>
+            </div>
           )}
           {message.streaming && !message.text && (
             <p className="mt-1 flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">

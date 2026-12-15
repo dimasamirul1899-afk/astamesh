@@ -156,10 +156,10 @@ export async function checkMuseRoute(route: MuseRoute, target: string) {
   (await throughVpn(route, new URL(target))).destroy();
 }
 
-export async function fetchEgressIp(route: MuseRoute | undefined, target: string): Promise<string> {
+/** Fetch an IP-echo URL over an already-connected socket (VPN/proxy). */
+export async function fetchIpViaSocket(socket: Socket | undefined, target: string): Promise<string> {
   const url = new URL(target);
   if (!['https:', 'http:'].includes(url.protocol)) throw new Error('URL cek IP tidak valid.');
-  const socket = route ? await throughVpn(route, url) : undefined;
   try {
     return await new Promise<string>((resolve, reject) => {
       const ssl = url.protocol === 'https:';
@@ -190,4 +190,11 @@ export async function fetchEgressIp(route: MuseRoute | undefined, target: string
   } finally {
     socket?.destroy();
   }
+}
+
+export async function fetchEgressIp(route: MuseRoute | undefined, target: string): Promise<string> {
+  const url = new URL(target);
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('URL cek IP tidak valid.');
+  const socket = route ? await throughVpn(route, url) : undefined;
+  return fetchIpViaSocket(socket, target);
 }

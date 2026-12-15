@@ -76,20 +76,36 @@ function normalizeCookies(raw: unknown): NativeCookie[] {
   return cookies;
 }
 
+export interface NativeProxyHandoff {
+  engineUrl: string;
+  token: string;
+}
+
 /**
  * Buka login Muse native di aplikasi dan tunggu sampai sesi terbentuk.
  * Mengembalikan cookie muse.ai milik user (tidak pernah ditampilkan).
+ * Bila handoff diberikan, aplikasi mengambil proxy akun langsung dari
+ * engine dengan token sesi pemilik — password proxy tidak melewati JS.
  */
-export async function nativeLoginCookies(accountId: string): Promise<NativeCookie[]> {
+export async function nativeLoginCookies(accountId: string, handoff?: NativeProxyHandoff): Promise<NativeCookie[]> {
   const tauri = tauriInternals();
   if (tauri) {
-    const raw = await tauri.invoke('muse_login_cookies', { accountId });
+    const raw = await tauri.invoke('muse_login_cookies', {
+      accountId,
+      engineUrl: handoff?.engineUrl ?? null,
+      token: handoff?.token ?? null,
+    });
     return normalizeCookies(raw);
   }
   const cap = capacitor();
   const plugin = cap?.Plugins?.MuseLogin;
   if (plugin?.login) {
-    const result = (await plugin.login({ url: 'https://muse.ai/' })) as { cookies?: unknown };
+    const result = (await plugin.login({
+      url: 'https://muse.ai/',
+      accountId,
+      engineUrl: handoff?.engineUrl ?? '',
+      token: handoff?.token ?? '',
+    })) as { cookies?: unknown };
     return normalizeCookies(result?.cookies);
   }
   throw new Error('Login lokal tidak tersedia di aplikasi ini.');

@@ -38,8 +38,11 @@ export class GeminiBrain implements Brain {
     if (contents.length === 0) contents.push({ role: 'user', parts: [{ text: '(mulai)' }] });
     const tools = geminiTools(ctx.tools);
     const base = (this.cfg.baseUrl ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+    // Measured vs estimated, per iteration (see openai-compat).
     let tokensIn = 0;
     let tokensOut = 0;
+    let estTokensIn = 0;
+    let estTokensOut = 0;
 
     for (let iter = 0; iter < 5; iter++) {
       let res: Response;
@@ -69,6 +72,11 @@ export class GeminiBrain implements Brain {
 
       const functionCalls: { name: string; args: Record<string, unknown> }[] = [];
       const modelParts: Record<string, unknown>[] = [];
+      // usageMetadata is cumulative within one request; keep the last
+      // values per iteration and add them once the stream ends.
+      let iterIn: number | null = null;
+      let iterOut: number | null = null;
+      let iterTextChars = 0;
       for await (const payload of sseJson(res.body)) {
         const p = payload as {
           candidates?: {
@@ -76,16 +84,21 @@ export class GeminiBrain implements Brain {
               parts?: { text?: string; functionCall?: { name?: string; args?: Record<string, unknown> } }[];
             };
           }[];
-          usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+          usageMetadata?: {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+            totalTokenCount?: number;
+          };
         };
         if (p.usageMetadata) {
-          tokensIn = p.usageMetadata.promptTokenCount ?? tokensIn;
-          tokensOut = p.usageMetadata.candidatesTokenCount ?? tokensOut;
+          iterIn = p.usageMetadata.promptTokenCount ?? iterIn;
+          iterOut = p.usageMetadata.candidatesTokenCount ?? iterOut;
         }
         const parts = p.candidates?.[0]?.content?.parts ?? [];
         for (const part of parts) {
           if (part.text) {
             modelParts.push({ text: part.text });
+            iterTextChars += part.text.length;
             yield { type: 'brain.delta', text: part.text };
           }
           if (part.functionCall?.name) {
@@ -96,8 +109,25 @@ export class GeminiBrain implements Brain {
         }
       }
 
+      if (iterIn !== null || iterOut !== null) {
+        tokensIn += iterIn ?? 0;
+        tokensOut += iterOut ?? 0;
+      } else {
+        estTokensIn += Math.ceil((system.length + JSON.stringify(contents).length) / 4);
+        estTokensOut += Math.ceil(iterTextChars / 4);
+      }
+
       if (functionCalls.length === 0) {
-        yield { type: 'brain.done', usage: { tokensIn, tokensOut } };
+        yield {
+          type: 'brain.done',
+          usage: {
+            tokensIn,
+            tokensOut,
+            estTokensIn,
+            estTokensOut,
+            estimated: estTokensIn + estTokensOut > 0,
+          },
+        };
         return;
       }
 

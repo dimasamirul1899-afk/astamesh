@@ -8,7 +8,7 @@ import { useStore } from '../lib/store';
 import { detectNativeApp, nativeLoginCancel, nativeLoginCookies, nativeProfileSync, nativeProfileSyncAvailable } from '../lib/native-login';
 import { Button, Chip, Field, inputCls } from './ui';
 import { RemoteLoginModal } from './RemoteLoginModal';
-import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate } from '../lib/types';
+import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate, ProxyProfile } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
 
@@ -26,6 +26,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
 }) {
   const s = useStore();
   const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
+  const [networkNote, setNetworkNote] = useState('');
   const [nativeApp] = useState(() => detectNativeApp());
   const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer'>('idle');
   const [pending, setPending] = useState<MuseAccount | null>(null);
@@ -39,7 +40,17 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
   useEffect(() => {
     let mounted = true;
     s.client.museLoginConfig()
-      .then((c) => { if (mounted) setManualAvailable(c.manualLoginAvailable); })
+      .then((c) => {
+        if (!mounted) return;
+        setManualAvailable(c.manualLoginAvailable);
+        setNetworkNote(
+          c.hasDefaultProxyProfile
+            ? 'Jaringan: proxy profil defaultmu (IP keluar lewat proxy).'
+            : c.hasDefaultProxy
+              ? 'Jaringan: proxy bawaan engine (IP keluar lewat proxy).'
+              : '',
+        );
+      })
       .catch(() => { if (mounted) setManualAvailable(false); });
     return () => { mounted = false; if (pollRef.current) clearInterval(pollRef.current); };
   }, [s.client]);
@@ -95,7 +106,8 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
     try {
       const account = await ensureAccount();
       setStep('native');
-      const cookies = await nativeLoginCookies(account.id);
+      const { baseUrl, token } = s.client.engineConnection();
+      const cookies = await nativeLoginCookies(account.id, { engineUrl: baseUrl, token });
       const imported = await s.client.importMuseSession(account.id, cookies);
       await refresh().catch(() => {});
       if (!finishIfConnected(imported)) {
@@ -208,6 +220,13 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
                 ? 'Klik tombol di bawah — login Muse terbuka di aplikasi ini, di perangkatmu sendiri. Selesai login, akun otomatis terhubung.'
                 : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
           </p>
+          {(pending?.network.mode === 'proxy' || networkNote) && (
+            <p className="font-body text-body-sm text-on-surface-variant">
+              {pending?.network.mode === 'proxy'
+                ? `Jaringan akun ini: proxy${pending.network.proxy.label ? ` ${pending.network.proxy.label}` : ''} (IP keluar lewat proxy).`
+                : networkNote}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
               <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
@@ -347,6 +366,8 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
 export function MuseAccountsSection() {
   const s = useStore();
   const [accounts, setAccounts] = useState<MuseAccount[] | null>(null);
+  const [profiles, setProfiles] = useState<ProxyProfile[]>([]);
+  const [hasEnvProxy, setHasEnvProxy] = useState(false);
   const [hasDefaultVpn, setHasDefaultVpn] = useState(false);
   const [vpnRevision, setVpnRevision] = useState(0);
   const [vpnBusy, setVpnBusy] = useState(false);
@@ -366,8 +387,12 @@ export function MuseAccountsSection() {
       if (mounted) {
         setLoginAvailable(config.manualLoginAvailable);
         setHasDefaultVpn(config.hasDefaultVpn);
+        setHasEnvProxy(config.hasDefaultProxy);
       }
     }).catch(() => { if (mounted) setLoginAvailable(false); });
+    s.client.listProxyProfiles().then(list => {
+      if (mounted) setProfiles(list);
+    }).catch(() => { if (mounted) setProfiles([]); });
     s.client.listMuseAccounts().then((list) => {
       if (mounted) setAccounts(list);
     }).catch(() => { if (mounted) setAccounts(null); });
@@ -424,7 +449,8 @@ export function MuseAccountsSection() {
   const nativeConnect = async (account: MuseAccount) => {
     setBusyId(account.id);
     try {
-      const cookies = await nativeLoginCookies(account.id);
+      const { baseUrl, token } = s.client.engineConnection();
+      const cookies = await nativeLoginCookies(account.id, { engineUrl: baseUrl, token });
       const imported = await s.client.importMuseSession(account.id, cookies);
       setAccounts((list) => (list ?? []).map((x) => (x.id === imported.id ? imported : x)));
       if (imported.status === 'connected') {
@@ -537,6 +563,19 @@ export function MuseAccountsSection() {
         </details>
       )}
 
+      <ProxyProfilesSection
+        profiles={profiles}
+        disabled={adding || !!busyId}
+        onChanged={async () => {
+          const [list, accts] = await Promise.all([
+            s.client.listProxyProfiles().catch(() => profiles),
+            s.client.listMuseAccounts().catch(() => accounts),
+          ]);
+          setProfiles(list);
+          if (accts) setAccounts(accts);
+        }}
+      />
+
       <ul className="mt-4 space-y-3">
         {accounts.map((a) => {
           const busy = busyId === a.id || vpnBusy;
@@ -551,7 +590,7 @@ export function MuseAccountsSection() {
                 )}
                 <span className="ml-auto flex flex-wrap items-center gap-2">
                   {a.status !== 'connected' ? (
-                    <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile)} onClick={() => void open(a.id)}>
+                    <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile) || (a.network.mode === 'proxy' && !a.network.proxy.source)} onClick={() => void open(a.id)}>
                       {busy ? 'Memproses…' : !a.manualOnly && loginAvailable && openedLocalId === a.id ? 'Saya sudah login' : 'Hubungkan'}
                     </Button>
                   ) : (
@@ -582,7 +621,7 @@ export function MuseAccountsSection() {
                 <summary className="cursor-pointer font-label text-label-sm text-on-surface-variant hover:text-on-surface">Lainnya</summary>
                 <div className="mt-1">
                   <MuseUsageSection accountId={a.id} />
-                  <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy}
+                  <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy} profiles={profiles} hasEnvProxy={hasEnvProxy}
                     onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
                   />
                   {!a.manualOnly && !loginAvailable && (
@@ -743,16 +782,180 @@ function VpnImport({ label, disabled, onImport }: {
   );
 }
 
-function MuseNetworkSection({ account, available, disabled, onSaved }: {
-  account: MuseAccount; available: boolean; disabled: boolean; onSaved: (a: MuseAccount) => void;
+function ProxyProfilesSection({ profiles, disabled, onChanged }: {
+  profiles: ProxyProfile[]; disabled: boolean; onChanged: () => Promise<void>;
+}) {
+  const s = useStore();
+  const [editing, setEditing] = useState<ProxyProfile | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [testResult, setTestResult] = useState<Record<string, string>>({});
+  const [name, setName] = useState('');
+  const [protocol, setProtocol] = useState<'http' | 'socks5'>('http');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('8443');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [country, setCountry] = useState('');
+  const [isDefault, setIsDefault] = useState(false);
+
+  const openForm = (p: ProxyProfile | null) => {
+    setEditing(p);
+    setName(p?.name ?? '');
+    setProtocol(p?.protocol ?? 'http');
+    setHost(p?.host ?? '');
+    setPort(p ? String(p.port) : '8443');
+    setUsername(p?.username ?? '');
+    setPassword('');
+    setCountry(p?.country ?? '');
+    setIsDefault(p?.isDefault ?? profiles.length === 0);
+    setFormOpen(true);
+  };
+
+  const submit = async () => {
+    const portNum = Number(port);
+    if (!name.trim() || !host.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      s.toast('Nama, host, dan port proxy (1-65535) wajib valid.', 'error');
+      return;
+    }
+    if (country && !/^[a-zA-Z]{2}$/.test(country.trim())) {
+      s.toast('Kode negara harus 2 huruf, mis. us atau id.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const input = {
+        name: name.trim(), protocol, host: host.trim(), port: portNum,
+        username: username.trim(),
+        ...(password ? { password } : {}),
+        country: country.trim() ? country.trim().toLowerCase() : null,
+        isDefault,
+      };
+      if (editing) await s.client.updateProxyProfile(editing.id, input);
+      else await s.client.createProxyProfile(input);
+      setFormOpen(false);
+      setEditing(null);
+      await onChanged();
+      s.toast('Profil proxy tersimpan. Password disimpan terenkripsi dan tidak ditampilkan lagi.', 'success');
+    } catch (err) {
+      s.toast((err as Error).message, 'error');
+    } finally { setBusy(false); }
+  };
+
+  const remove = async (p: ProxyProfile) => {
+    if (!window.confirm(`Hapus profil proxy "${p.name}"? Akun yang memakainya beralih ke default pengguna.`)) return;
+    setBusy(true);
+    try {
+      await s.client.deleteProxyProfile(p.id);
+      await onChanged();
+      s.toast('Profil proxy dihapus.', 'success');
+    } catch (err) {
+      s.toast((err as Error).message, 'error');
+    } finally { setBusy(false); }
+  };
+
+  const test = async (p: ProxyProfile) => {
+    setTestResult((r) => ({ ...r, [p.id]: 'Menguji…' }));
+    try {
+      const r = await s.client.testProxyProfile(p.id);
+      setTestResult((x) => ({ ...x, [p.id]: `IP keluar proxy · ${r.egressIp} · ${r.elapsedMs} ms` }));
+    } catch (err) {
+      setTestResult((x) => ({ ...x, [p.id]: `Tes gagal. ${(err as Error).message}` }));
+    }
+  };
+
+  return (
+    <details className="glass-soft mt-4 rounded-lg p-3.5">
+      <summary className="cursor-pointer font-label text-label-lg text-on-surface">
+        <span className="inline-flex items-center gap-2"><ShieldCheck size={16} aria-hidden /> Proxy Muse</span>
+        <span className="ml-2"><Chip tone={profiles.length ? 'primary' : 'neutral'}>{profiles.length ? `${profiles.length} profil` : 'Belum diatur'}</Chip></span>
+      </summary>
+      <p className="mt-2 font-body text-body-sm text-on-surface-variant">
+        Profil proxy HTTP/SOCKS5 untuk membuka Muse dan menjalankan akun Muse. Password disimpan terenkripsi di engine dan tidak pernah ditampilkan.
+        Proxy rotating berarti IP keluar bisa berubah antar sesi.
+      </p>
+      {profiles.length > 0 && (
+        <ul className="mt-3 space-y-2">
+          {profiles.map((p) => (
+            <li key={p.id} className="glass-card rounded-lg p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-label text-label-lg text-on-surface">{p.name}</span>
+                {p.isDefault && <Chip tone="primary">Default</Chip>}
+                <Chip tone="neutral">{p.protocol}://{p.host}:{p.port}</Chip>
+                {p.country && <Chip tone="neutral">negara {p.country}</Chip>}
+                <Chip tone={p.hasProxyPassword ? 'neutral' : 'warning'}>{p.hasProxyPassword ? 'password tersimpan' : 'tanpa password'}</Chip>
+                <span className="ml-auto flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="ghost" disabled={disabled || busy} onClick={() => void test(p)}>Tes</Button>
+                  <Button size="sm" variant="ghost" disabled={disabled || busy} onClick={() => openForm(p)}>Edit</Button>
+                  <Button size="sm" variant="ghost" disabled={disabled || busy} onClick={() => void remove(p)}>Hapus</Button>
+                </span>
+              </div>
+              {testResult[p.id] && <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">{testResult[p.id]}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!formOpen ? (
+        <div className="mt-3">
+          <Button size="sm" variant="secondary" disabled={disabled || busy} onClick={() => openForm(null)}>
+            <Plus size={13} aria-hidden /> Tambah profil proxy
+          </Button>
+        </div>
+      ) : (
+        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Nama profil">
+              <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="Rotator US" required />
+            </Field>
+            <Field label="Protokol">
+              <select value={protocol} onChange={(e) => setProtocol(e.target.value as 'http' | 'socks5')} className={inputCls}>
+                <option value="http">HTTP</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </Field>
+            <Field label="Host">
+              <input value={host} onChange={(e) => setHost(e.target.value)} className={inputCls} placeholder="proxies.example.com" required />
+            </Field>
+            <Field label="Port" hint="Port HTTP dan SOCKS5 penyedia biasanya berbeda.">
+              <input value={port} onChange={(e) => setPort(e.target.value)} className={inputCls} inputMode="numeric" required />
+            </Field>
+            <Field label="Username">
+              <input value={username} onChange={(e) => setUsername(e.target.value)} className={inputCls} autoComplete="off" />
+            </Field>
+            <Field label="Password" hint={editing?.hasProxyPassword ? 'Kosong = password tersimpan dipertahankan.' : undefined}>
+              <input value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} type="password" autoComplete="new-password" placeholder={editing?.hasProxyPassword ? '•••••• (tersimpan)' : ''} />
+            </Field>
+            <Field label="Negara (opsional)" hint="2 huruf; username menjadi nama-country-xx saat dipakai.">
+              <input value={country} onChange={(e) => setCountry(e.target.value.slice(0, 2))} className={inputCls} placeholder="us" maxLength={2} />
+            </Field>
+            <label className="flex items-center gap-2 self-end pb-1 font-body text-body-sm text-on-surface">
+              <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
+              Jadikan default pengguna
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" variant="primary" disabled={busy}>{busy ? 'Menyimpan…' : editing ? 'Simpan perubahan' : 'Simpan profil'}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setFormOpen(false); setEditing(null); }}>Batal</Button>
+          </div>
+        </form>
+      )}
+    </details>
+  );
+}
+
+function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProxy, onSaved }: {
+  account: MuseAccount; available: boolean; disabled: boolean;
+  profiles: ProxyProfile[]; hasEnvProxy: boolean; onSaved: (a: MuseAccount) => void;
 }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   const [action, setAction] = useState<'save' | 'test' | null>(null);
   const [result, setResult] = useState('');
-  const { mode, profile } = account.network;
+  const [proxyChoice, setProxyChoice] = useState<string>(account.network.proxy.profileId ?? '');
+  const { mode, profile, proxy } = account.network;
   const vpn = mode === 'vpn';
   const busy = disabled || !!action;
+  const testDisabled = busy || (vpn && (!available || !profile)) || (mode === 'proxy' && !proxy.source);
   const save = async (update: MuseNetworkUpdate) => {
     setAction('save');
     setResult('');
@@ -770,43 +973,82 @@ function MuseNetworkSection({ account, available, disabled, onSaved }: {
     setResult('');
     try {
       const r = await s.client.testMuseNetwork(account.id);
-      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms`);
+      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : r.mode === 'proxy' ? 'proxy' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms`);
     } catch (err) {
       setResult(`Tes gagal. ${(err as Error).message}`);
     } finally { setAction(null); }
   };
 
+  const chip = mode === 'proxy'
+    ? proxy.source
+      ? <Chip tone="primary">Proxy · {proxy.label ?? 'profil'}</Chip>
+      : <Chip tone="warning">Proxy perlu profil</Chip>
+    : vpn
+      ? <Chip tone={profile ? 'primary' : 'warning'}>{profile === 'slot' ? 'VPN khusus' : profile ? 'VPN utama' : 'VPN perlu profil'}</Chip>
+      : <Chip tone="neutral">Langsung</Chip>;
+
   return (
     <div className="mt-2.5 border-t border-outline-variant pt-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <Chip tone={vpn ? (profile ? 'primary' : 'warning') : 'neutral'}>
-          {!vpn ? 'Langsung' : profile === 'slot' ? 'VPN khusus' : profile ? 'VPN utama' : 'VPN perlu profil'}
-        </Chip>
-        {available && <>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(v => !v)} aria-expanded={open}>
-            {open ? 'Tutup' : 'Atur jaringan'}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={busy || (vpn && !profile)} onClick={() => void test()}>
-            {action === 'test' ? 'Menguji…' : 'Tes koneksi'}
-          </Button>
-        </>}
+        {chip}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(v => !v)} aria-expanded={open}>
+          {open ? 'Tutup' : 'Atur jaringan'}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={testDisabled} onClick={() => void test()}>
+          {action === 'test' ? 'Menguji…' : 'Tes koneksi'}
+        </Button>
       </div>
       {result && <p role="status" className="mt-1.5 break-words font-body text-body-sm text-on-surface-variant">{result}</p>}
-      {available && open && (
-        <div className="mt-2 space-y-2">
+      {open && (
+        <div className="mt-2 space-y-3">
           <p className="font-body text-body-sm text-on-surface-variant">
-            Saat VPN dipilih, browser hanya dibuka jika Muse bisa dijangkau melalui VPN. Mode langsung memakai jaringan perangkat.
+            Browser hanya dibuka jika Muse bisa dijangkau lewat jaringan terpilih. Proxy rotating berarti IP keluar bisa berubah antar sesi.
           </p>
-          <div className="flex flex-wrap gap-2">
-            <VpnImport label={profile === 'slot' ? 'Ganti profil khusus' : 'Impor profil khusus'} disabled={busy}
-              onImport={config => save({ mode: 'vpn', config })} />
-            {profile === 'slot' && <Button size="sm" variant="ghost" disabled={busy}
-              onClick={() => { if (window.confirm('Hapus profil khusus dan kembali ke VPN utama?')) void save({ mode: 'vpn', useDefault: true }); }}>
-              Hapus profil khusus
-            </Button>}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(vpn ? { mode: 'direct' } : { mode: 'vpn' })}>
-              {vpn ? 'Gunakan koneksi langsung' : 'Gunakan VPN'}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Mode jaringan">
+            {!(vpn && !available) && (
+              <Button size="sm" variant={mode === 'direct' ? 'primary' : 'ghost'} disabled={busy} onClick={() => void save({ mode: 'direct' })}>
+                Langsung
+              </Button>
+            )}
+            {available && (
+              <Button size="sm" variant={vpn ? 'primary' : 'ghost'} disabled={busy} onClick={() => void save({ mode: 'vpn' })}>
+                VPN WireGuard
+              </Button>
+            )}
+            <Button size="sm" variant={mode === 'proxy' ? 'primary' : 'ghost'} disabled={busy} onClick={() => void save({ mode: 'proxy', proxyProfileId: proxyChoice || null })}>
+              Proxy
             </Button>
+          </div>
+          {vpn && !available && (
+            <p className="font-body text-body-sm text-on-surface-variant">Mode VPN akun ini diatur di engine lokal. Beralih ke Proxy tersedia di sini.</p>
+          )}
+          {available && vpn && (
+            <div className="flex flex-wrap gap-2">
+              <VpnImport label={profile === 'slot' ? 'Ganti profil khusus' : 'Impor profil khusus'} disabled={busy}
+                onImport={config => save({ mode: 'vpn', config })} />
+              {profile === 'slot' && <Button size="sm" variant="ghost" disabled={busy}
+                onClick={() => { if (window.confirm('Hapus profil khusus dan kembali ke VPN utama?')) void save({ mode: 'vpn', useDefault: true }); }}>
+                Hapus profil khusus
+              </Button>}
+            </div>
+          )}
+          <div className="space-y-2">
+            <Field label="Profil proxy" hint={hasEnvProxy ? 'Default pengguna memakai profil default; tanpa itu proxy bawaan engine dipakai.' : 'Default pengguna memakai profil defaultmu.'}>
+              <select value={proxyChoice} onChange={(e) => setProxyChoice(e.target.value)} className={inputCls} aria-label="Profil proxy">
+                <option value="">Default pengguna</option>
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}{p.isDefault ? ' (default)' : ''}</option>
+                ))}
+              </select>
+            </Field>
+            {profiles.length === 0 && (
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Belum ada profil proxy. Tambahkan di bagian Proxy Muse di atas{hasEnvProxy ? ', atau pakai Default pengguna untuk proxy bawaan engine' : ''}.
+              </p>
+            )}
+            <p className="font-body text-body-sm text-on-surface-variant">
+              Di aplikasi desktop tanpa Chrome/Edge, autentikasi proxy pada jendela cadangan mungkin meminta kredensial lewat prompt sistem. Di Android, proxy SOCKS5 berpassword bisa terbatas — jendela jarak jauh selalu memakai proxy server.
+            </p>
           </div>
         </div>
       )}

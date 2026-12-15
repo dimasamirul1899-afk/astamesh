@@ -86,8 +86,12 @@ export class OpenAiCompatBrain implements Brain {
     );
     const tools = openAiTools(ctx.tools, nameMap);
     const url = chatCompletionsUrl(this.cfg.baseUrl);
+    // Measured provider usage vs chars/4 fallback, tracked per iteration:
+    // an iteration whose stream carries no usage chunk is estimated.
     let tokensIn = 0;
     let tokensOut = 0;
+    let estTokensIn = 0;
+    let estTokensOut = 0;
 
     for (let iter = 0; iter < 5; iter++) {
       let res: Response;
@@ -123,6 +127,10 @@ export class OpenAiCompatBrain implements Brain {
       let assistantText = '';
       let assistantReasoning = '';
       let finishReason: string | null = null;
+      // Providers report usage once per request (final chunk, choices may
+      // be empty). DeepSeek also sends prompt_cache_hit_tokens; the measured
+      // prompt/completion counts are what we record.
+      let iterUsage: { prompt: number; completion: number } | null = null;
 
       for await (const payload of sseJson(res.body)) {
         const p = payload as {
@@ -138,11 +146,18 @@ export class OpenAiCompatBrain implements Brain {
             };
             finish_reason?: string | null;
           }[];
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            total_tokens?: number;
+            prompt_cache_hit_tokens?: number;
+          } | null;
         };
         if (p.usage) {
-          tokensIn += p.usage.prompt_tokens ?? 0;
-          tokensOut += p.usage.completion_tokens ?? 0;
+          iterUsage = {
+            prompt: p.usage.prompt_tokens ?? 0,
+            completion: p.usage.completion_tokens ?? 0,
+          };
         }
         const choice = p.choices?.[0];
         if (!choice) continue;
@@ -164,8 +179,26 @@ export class OpenAiCompatBrain implements Brain {
         }
       }
 
+      if (iterUsage) {
+        tokensIn += iterUsage.prompt;
+        tokensOut += iterUsage.completion;
+      } else {
+        // Provider sent no usage chunk: estimate this iteration (chars/4).
+        estTokensIn += Math.ceil(JSON.stringify(messages).length / 4);
+        estTokensOut += Math.ceil((assistantText.length + assistantReasoning.length) / 4);
+      }
+
       if (toolCalls.size === 0 || finishReason !== 'tool_calls') {
-        yield { type: 'brain.done', usage: { tokensIn, tokensOut } };
+        yield {
+          type: 'brain.done',
+          usage: {
+            tokensIn,
+            tokensOut,
+            estTokensIn,
+            estTokensOut,
+            estimated: estTokensIn + estTokensOut > 0,
+          },
+        };
         return;
       }
 

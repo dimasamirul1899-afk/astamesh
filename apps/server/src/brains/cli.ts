@@ -80,7 +80,14 @@ export class CliBrain implements Brain {
       if (code === 0) {
         push({
           type: 'brain.done',
-          usage: { tokensIn: Math.ceil(prompt.length / 4), tokensOut: Math.ceil(outChars / 4) },
+          // Local CLIs report no token usage: chars/4 estimate, labeled.
+          usage: {
+            tokensIn: 0,
+            tokensOut: 0,
+            estTokensIn: Math.ceil(prompt.length / 4),
+            estTokensOut: Math.ceil(outChars / 4),
+            estimated: true,
+          },
         });
       } else {
         push({

@@ -534,8 +534,10 @@ export class GeminiCliService {
           resolve({
             text,
             usage: state.usage ?? {
-              tokensIn: Math.ceil(prompt.length / 4),
-              tokensOut: Math.ceil(text.length / 4),
+              tokensIn: 0,
+              tokensOut: 0,
+              estTokensIn: Math.ceil(prompt.length / 4),
+              estTokensOut: Math.ceil(text.length / 4),
               estimated: true,
             },
             sessionId: state.sessionId,

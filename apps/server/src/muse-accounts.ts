@@ -19,12 +19,23 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } fro
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { nowIso, uuidv7, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode } from '@astamesh/core';
-import { tx, type Db } from './db.js';
+import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
+import { bootstrapOwnerId, tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser, vpnBrowserArgs } from './muse-manual-browser.js';
 import { extractProfileArchive } from './muse-profile-archive.js';
 import { MuseVpn, checkMuseRoute, fetchEgressIp, parseVpnProfile, type MuseRoute } from './muse-vpn.js';
+import {
+  ProxyError,
+  ProxyProfiles,
+  checkProxy,
+  defaultProxyPublicInfo,
+  fetchEgressIpViaProxy,
+  parseDefaultProxyEnv,
+  playwrightProxy,
+  proxyErrorMessage,
+  type ResolvedProxy,
+} from './muse-proxy.js';
 
 // ---------------------------------------------------------------- errors
 
@@ -35,6 +46,8 @@ export type MuseErrorCode =
   | 'warming'
   | 'ui_changed'
   | 'account_missing'
+  | 'proxy_unreachable'
+  | 'proxy_auth_failed'
   | 'aborted'
   | 'unknown';
 
@@ -97,6 +110,8 @@ export function museErrorMessage(code: MuseErrorCode, detail?: string): string {
     warming: 'Muse tidak menjawab (kemungkinan cold start). Coba kirim lagi.',
     ui_changed: 'Tampilan muse.ai berubah: elemen chat tidak ditemukan. Perbarui selector di konfigurasi agent.',
     account_missing: 'Akun Muse tidak ditemukan. Pilih akun lain di konfigurasi agent.',
+    proxy_unreachable: proxyErrorMessage('proxy_unreachable'),
+    proxy_auth_failed: proxyErrorMessage('proxy_auth_failed'),
     aborted: 'Run dibatalkan.',
     unknown: 'Brain Sesi Muse gagal.',
   };
@@ -414,10 +429,26 @@ export interface MuseSendOptions {
   onTrace?: (text: string) => void;
 }
 
+/**
+ * Jaringan siap pakai untuk satu browser Muse: opsi proxy Playwright
+ * (jembatan SOCKS VPN lokal atau proxy HTTP/SOCKS5 pengguna) plus
+ * penutup sumber dayanya. Mode langsung = tanpa handle.
+ */
+export interface MuseNetworkHandle {
+  proxyOption?: { server: string; username?: string; password?: string; bypass: string };
+  /** Port jembatan SOCKS VPN (jalur spawn browser manual). */
+  vpnPort?: number;
+  /** Proxy pengguna teresolusi (jalur manual Playwright + login native). */
+  proxy?: ResolvedProxy;
+  /** true = VPN/proxy: argumen anti-bocor DNS/QUIC ikut dipakai. */
+  proxied: boolean;
+  close(): Promise<void>;
+}
+
 interface LiveSession {
   context: BrowserContext;
   page: Page;
-  route?: MuseRoute;
+  route?: MuseNetworkHandle;
 }
 
 interface AccountRow {
@@ -431,6 +462,7 @@ interface AccountRow {
   created_at: string;
   network_mode: string;
   session_mode?: string | null;
+  proxy_profile_id?: string | null;
 }
 
 // Reserved, non-agent namespace. Generic brain API key lookups also read
@@ -470,7 +502,8 @@ export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string |
 
 export class MuseSessionManager {
   private readonly vpn = new MuseVpn();
-  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct'; egressIp: string; elapsedMs: number }>>();
+  readonly proxies: ProxyProfiles;
+  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct' | 'proxy'; egressIp: string; elapsedMs: number }>>();
   private live = new Map<string, LiveSession>();
   private ephemeralOpen = new Set<string>();
   private launching = new Map<string, Promise<LiveSession>>();
@@ -489,7 +522,19 @@ export class MuseSessionManager {
   ) {
     this.env = opts.env ?? process.env;
     this.manualBrowser = new MuseManualBrowser(this.env);
+    this.proxies = new ProxyProfiles(db, vault);
     this.log = opts.log ?? (() => {});
+  }
+
+  /** Pemilik engine (bootstrap owner / allowlist env) — pola auth.ts. */
+  private isEngineOwner(userId: string | null): boolean {
+    if (!userId) return false;
+    if (userId === bootstrapOwnerId(this.db)) return true;
+    const allow = (this.env.ASTAMESH_ENGINE_OWNER_EMAILS ?? '')
+      .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (allow.length === 0) return false;
+    const row = this.db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string } | undefined;
+    return !!row && allow.includes(row.email.toLowerCase());
   }
 
   baseUrl(): string {
@@ -518,7 +563,7 @@ export class MuseSessionManager {
 
   async openManualProfile(id: string, userId: string): Promise<MuseAccountInfo> {
     const row = this.ownedRow(id, userId);
-    await this.manualBrowser.open(id, row.profile_dir, () => this.prepareRoute(row, 'https://muse.ai/'));
+    await this.manualBrowser.open(id, row.profile_dir, () => this.prepareNetwork(row, 'https://muse.ai/'));
     return this.getAccount(id, userId)!;
   }
 
@@ -527,14 +572,22 @@ export class MuseSessionManager {
     const profileDir = join(this.opts.profileRoot, id);
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     if (manualOnly) writeFileSync(join(profileDir, MANUAL_PROFILE_MARKER), '', { mode: 0o600 });
+    // Akun brain mewarisi jaringan default pengguna: profil proxy
+    // default, lalu proxy bawaan engine (pemilik engine); tanpa itu
+    // koneksi langsung. Slot manual mempertahankan bawaan VPN.
+    const inheritedProxy = !manualOnly && this.proxyDefaultAvailable(userId);
     this.db
       .prepare(
         "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at, network_mode) VALUES (?, ?, ?, 'disconnected', ?, NULL, NULL, ?, ?)",
       )
-      // Akun brain mulai dari koneksi langsung agar login langsung jalan;
-      // slot manual mempertahankan bawaan VPN (diatur pemilik di panel).
-      .run(id, userId, label, profileDir, nowIso(), manualOnly ? 'vpn' : 'direct');
+      .run(id, userId, label, profileDir, nowIso(), manualOnly ? 'vpn' : inheritedProxy ? 'proxy' : 'direct');
     return this.getAccount(id, userId)!;
+  }
+
+  /** Default proxy yang akan dipakai akun mode proxy tanpa profil eksplisit. */
+  private proxyDefaultAvailable(userId: string): boolean {
+    if (this.proxies.hasDefault(userId)) return true;
+    return this.isEngineOwner(userId) && parseDefaultProxyEnv(this.env).status !== 'none';
   }
 
   listAccounts(userId: string): MuseAccountInfo[] {
@@ -596,9 +649,10 @@ export class MuseSessionManager {
       lastError: r.last_error,
       createdAt: r.created_at,
       network: {
-        mode: r.network_mode === 'direct' ? 'direct' : 'vpn',
+        mode: r.network_mode === 'direct' ? 'direct' : r.network_mode === 'proxy' ? 'proxy' : 'vpn',
         profile: this.hasProfile(slotVpn(r.id)) ? 'slot'
           : r.user_id && this.hasDefaultVpn(r.user_id) ? 'default' : null,
+        proxy: this.proxyInfoOf(r),
       },
     };
   }
@@ -632,25 +686,181 @@ export class MuseSessionManager {
   updateNetwork(id: string, userId: string, input: MuseNetworkUpdate): MuseAccountInfo {
     this.ownedRow(id, userId);
     this.ensureIdle(id);
+    if (input.mode === 'proxy' && input.proxyProfileId && !this.proxies.get(input.proxyProfileId, userId)) {
+      throw new Error('Profil proxy tidak ditemukan.');
+    }
     tx(this.db, () => {
       if ('config' in input) this.saveProfile(slotVpn(id), input.config);
       if ('useDefault' in input && input.useDefault) this.saveProfile(slotVpn(id), null);
-      this.db.prepare('UPDATE muse_accounts SET network_mode = ? WHERE id = ?').run(input.mode, id);
+      this.db.prepare('UPDATE muse_accounts SET network_mode = ?, proxy_profile_id = ? WHERE id = ?')
+        .run(input.mode, input.mode === 'proxy' ? (input.proxyProfileId ?? null) : null, id);
     });
     return this.getAccount(id, userId)!;
   }
 
-  private async prepareRoute(row: AccountRow, target: string): Promise<MuseRoute | undefined> {
+  // ---- profil proxy per pengguna ----
+
+  listProxyProfiles(userId: string): ProxyProfileInfo[] {
+    return this.proxies.list(userId);
+  }
+
+  getProxyProfile(id: string, userId: string): ProxyProfileInfo | null {
+    return this.proxies.get(id, userId);
+  }
+
+  createProxyProfile(userId: string, input: CreateProxyProfile): ProxyProfileInfo {
+    if (input.isDefault) this.ensureProxyDefaultIdle(userId, null);
+    return this.proxies.create(userId, input);
+  }
+
+  updateProxyProfile(id: string, userId: string, input: UpdateProxyProfile): ProxyProfileInfo | null {
+    const existing = this.proxies.get(id, userId);
+    if (!existing) return null;
+    // Perubahan profil yang sedang dipakai akun (eksplisit/default)
+    // menunggu browser akun itu idle, sama seperti ubah jaringan.
+    this.ensureProxyProfileIdle(id, userId);
+    if (input.isDefault === true && !existing.isDefault) this.ensureProxyDefaultIdle(userId, id);
+    return this.proxies.update(id, userId, input);
+  }
+
+  deleteProxyProfile(id: string, userId: string): boolean {
+    if (!this.proxies.get(id, userId)) return false;
+    this.ensureProxyProfileIdle(id, userId);
+    return this.proxies.delete(id, userId);
+  }
+
+  private ensureProxyProfileIdle(profileId: string, userId: string): void {
+    for (const account of this.listAccounts(userId)) {
+      if (account.network.mode === 'proxy' && account.network.proxy.profileId === profileId) {
+        this.ensureIdle(account.id);
+      }
+    }
+  }
+
+  private ensureProxyDefaultIdle(userId: string, exceptProfileId: string | null): void {
+    for (const account of this.listAccounts(userId)) {
+      if (account.network.mode === 'proxy' && account.network.proxy.source === 'default'
+        && account.network.proxy.profileId !== exceptProfileId) {
+        this.ensureIdle(account.id);
+      }
+    }
+  }
+
+  /** Info proxy bawaan engine untuk pengguna ini (owner saja). */
+  proxyConfig(userId: string): {
+    hasDefaultProxy: boolean;
+    defaultProxy: { protocol: 'http' | 'socks5'; hostMasked: string; port: number } | null;
+    defaultProxyInvalid: boolean;
+    hasDefaultProxyProfile: boolean;
+  } {
+    const env = this.isEngineOwner(userId)
+      ? defaultProxyPublicInfo(this.env)
+      : { hasDefaultProxy: false, defaultProxy: null, defaultProxyInvalid: false };
+    return { ...env, hasDefaultProxyProfile: this.proxies.hasDefault(userId) };
+  }
+
+  /** Tes satu profil proxy: IP egress nyata lewat profil itu. */
+  async testProxyProfile(id: string, userId: string): Promise<{ egressIp: string; elapsedMs: number }> {
+    const resolved = this.proxies.resolvedById(id, userId);
+    if (!resolved) throw new Error('Profil proxy tidak ditemukan.');
+    const start = Date.now();
+    const url = this.env.ASTAMESH_MUSE_EGRESS_URL?.trim() || this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
+    try {
+      const egressIp = await fetchEgressIpViaProxy(resolved, url);
+      return { egressIp, elapsedMs: Date.now() - start };
+    } catch (err) {
+      throw this.asMuseProxyError(err);
+    }
+  }
+
+  /**
+   * Proxy teresolusi untuk login native di perangkat pemilik akun.
+   * Hanya dipanggil aplikasi pemilik (token sesi pemilik); mode bukan
+   * proxy mengembalikan proxy null. Gagal resolusi = fail-closed.
+   */
+  nativeProxy(id: string, userId: string): { mode: 'direct' | 'vpn' | 'proxy'; proxy: ResolvedProxy | null } {
+    const row = this.ownedRow(id, userId);
+    if (row.network_mode !== 'proxy') {
+      return { mode: row.network_mode === 'direct' ? 'direct' : 'vpn', proxy: null };
+    }
+    return { mode: 'proxy', proxy: this.resolveProxy(row) };
+  }
+
+  private proxyInfoOf(r: AccountRow): MuseAccountInfo['network']['proxy'] {
+    const none = { profileId: null, source: null, label: null } as const;
+    if (r.network_mode !== 'proxy' || !r.user_id) return { ...none };
+    if (r.proxy_profile_id) {
+      const profile = this.proxies.get(r.proxy_profile_id, r.user_id);
+      return { profileId: r.proxy_profile_id, source: 'profile', label: profile?.name ?? null };
+    }
+    const def = this.proxies.defaultRow(r.user_id);
+    if (def) return { profileId: def.id, source: 'default', label: def.name };
+    if (this.isEngineOwner(r.user_id) && parseDefaultProxyEnv(this.env).status !== 'none') {
+      return { profileId: null, source: 'env', label: 'Proxy bawaan engine' };
+    }
+    return { ...none };
+  }
+
+  /** Resolusi proxy akun mode proxy; gagal = MuseBrainError proxy_*. */
+  private resolveProxy(row: AccountRow): ResolvedProxy {
+    if (!row.user_id) {
+      throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'akun tanpa pemilik'));
+    }
+    if (row.proxy_profile_id) {
+      const resolved = this.proxies.resolvedById(row.proxy_profile_id, row.user_id);
+      if (!resolved) {
+        throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'profil proxy akun tidak ditemukan'));
+      }
+      return resolved;
+    }
+    const def = this.proxies.resolvedDefault(row.user_id);
+    if (def) return def;
+    if (this.isEngineOwner(row.user_id)) {
+      const parsed = parseDefaultProxyEnv(this.env);
+      if (parsed.status === 'ok') return parsed.proxy;
+      if (parsed.status === 'invalid') {
+        throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'ASTAMESH_DEFAULT_PROXY tidak valid'));
+      }
+    }
+    throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'proxy belum diatur untuk akun ini'));
+  }
+
+  private asMuseProxyError(err: unknown): unknown {
+    if (err instanceof ProxyError) return new MuseBrainError(err.code, err.message);
+    return err;
+  }
+
+  private async prepareNetwork(row: AccountRow, target: string): Promise<MuseNetworkHandle | undefined> {
     if (row.network_mode === 'direct') return undefined;
+    if (row.network_mode === 'proxy') {
+      const proxy = this.resolveProxy(row);
+      try {
+        await checkProxy(proxy, target);
+      } catch (err) {
+        throw this.asMuseProxyError(err);
+      }
+      if (this.closed) throw new Error('Engine dihentikan.');
+      return {
+        proxyOption: playwrightProxy(proxy),
+        proxy,
+        proxied: true,
+        close: async () => {},
+      };
+    }
     if (!row.user_id) throw new Error('Profil VPN memerlukan pemilik slot.');
     const name = this.hasProfile(slotVpn(row.id)) ? slotVpn(row.id) : defaultVpn(row.user_id);
     const profile = this.vault.getSecret(this.db, VPN_SCOPE, name);
     if (!profile) throw new Error('Profil VPN belum tersedia. Impor file WireGuard .conf di Slot login Muse.');
-    const route = await this.vpn.open(row.user_id, JSON.parse(profile));
+    const route: MuseRoute = await this.vpn.open(row.user_id, JSON.parse(profile));
     try {
       await checkMuseRoute(route, target);
       if (this.closed) throw new Error('Engine dihentikan.');
-      return route;
+      return {
+        proxyOption: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' },
+        vpnPort: route.port,
+        proxied: true,
+        close: () => route.close(),
+      };
     } catch (err) {
       await route.close();
       throw err;
@@ -669,13 +879,24 @@ export class MuseSessionManager {
   private async measureRoute(row: AccountRow) {
     const start = Date.now();
     const target = existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER)) ? 'https://muse.ai/' : this.baseUrl();
-    const route = await this.prepareRoute(row, target);
+    const url = this.env.ASTAMESH_MUSE_EGRESS_URL?.trim() || this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
+    if (row.network_mode === 'proxy') {
+      const proxy = this.resolveProxy(row);
+      try {
+        const egressIp = await fetchEgressIpViaProxy(proxy, url);
+        return { mode: 'proxy' as const, egressIp, elapsedMs: Date.now() - start };
+      } catch (err) {
+        throw this.asMuseProxyError(err);
+      }
+    }
+    const handle = await this.prepareNetwork(row, target);
     try {
-      const url = this.env.ASTAMESH_MUSE_EGRESS_URL?.trim() || this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
+      // fetchEgressIp menerima MuseRoute VPN; handle VPN membungkusnya.
+      const route = handle?.vpnPort ? { port: handle.vpnPort, close: handle.close } : undefined;
       const egressIp = await fetchEgressIp(route, url);
-      return { mode: route ? 'vpn' as const : 'direct' as const, egressIp, elapsedMs: Date.now() - start };
+      return { mode: handle ? 'vpn' as const : 'direct' as const, egressIp, elapsedMs: Date.now() - start };
     } finally {
-      await route?.close();
+      await handle?.close();
     }
   }
 
@@ -724,15 +945,15 @@ export class MuseSessionManager {
       throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
     }
     const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
-    const route = await this.prepareRoute(row, this.baseUrl());
+    const route = await this.prepareNetwork(row, this.baseUrl());
     let context: BrowserContext;
     try {
       context = await chromium.launchPersistentContext(row.profile_dir, {
         headless: this.headless(),
         ...(executablePath ? { executablePath } : {}),
-        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+        ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 1280, height: 900 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
       });
     } catch (err) {
       await route?.close();
@@ -789,13 +1010,13 @@ export class MuseSessionManager {
       throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
     }
     const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
-    const route = await this.prepareRoute(row, this.baseUrl());
+    const route = await this.prepareNetwork(row, this.baseUrl());
     let browser: Awaited<ReturnType<typeof chromium.launch>>;
     try {
       browser = await chromium.launch({
         headless: true,
         ...(executablePath ? { executablePath } : {}),
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
       });
     } catch (err) {
       await route?.close();
@@ -809,7 +1030,7 @@ export class MuseSessionManager {
     try {
       context = await browser.newContext({
         viewport: { width: 1280, height: 900 },
-        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+        ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
       });
       const backup = this.vault.getSecret(this.db, null, `${COOKIE_SECRET_PREFIX}${id}`);
       if (backup) {
@@ -1158,15 +1379,15 @@ export class MuseSessionManager {
       throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
     }
     const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
-    const route = await this.prepareRoute(row, this.baseUrl());
+    const route = await this.prepareNetwork(row, this.baseUrl());
     let context: BrowserContext;
     try {
       context = await chromium.launchPersistentContext(row.profile_dir, {
         headless: true,
         ...(executablePath ? { executablePath } : {}),
-        ...(route ? { proxy: { server: `socks5://127.0.0.1:${route.port}`, bypass: 'localhost,127.0.0.1' } } : {}),
+        ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 960, height: 600 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
       });
     } catch (err) {
       await route?.close();

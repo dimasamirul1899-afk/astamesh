@@ -277,12 +277,13 @@ export function createRoom(
     topic?: string;
     mode?: Room['mode'];
     groupMode?: Room['groupMode'];
+    hopLimit?: number;
     createdBy: string;
   },
 ): Room {
   const id = uuidv7();
   db.prepare(
-    'INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, hop_limit, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.workspaceId ?? defaultWorkspaceId(db),
@@ -290,10 +291,16 @@ export function createRoom(
     input.topic ?? '',
     input.mode ?? 'open',
     input.groupMode ?? 'relay',
+    input.hopLimit ?? 3,
     input.createdBy,
     nowIso(),
   );
   return getRoom(db, id)!;
+}
+
+export function updateRoomHopLimit(db: Db, id: string, hopLimit: number): Room | null {
+  db.prepare('UPDATE rooms SET hop_limit = ? WHERE id = ?').run(hopLimit, id);
+  return getRoom(db, id);
 }
 
 export function getRoom(db: Db, id: string): Room | null {

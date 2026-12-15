@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { BookOpen, Check, Search, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Button, Chip, EmptyState, cx } from './ui';
+import { MarkdownText } from './Markdown';
 import { fmtRelative } from '../lib/format';
 
 const SCOPES = [
@@ -81,7 +82,9 @@ export function MemoryBrowser() {
                         </Chip>
                       </span>
                     </p>
-                    <p className="mt-1.5 max-w-[72ch] font-body text-body-md text-on-surface">{m.text}</p>
+                    <div className="mt-1.5 max-w-[72ch]">
+                      <MarkdownText text={m.text} />
+                    </div>
                     <p className="mt-2 flex flex-wrap items-center gap-x-3 font-mono text-mono-sm text-on-surface-variant tnum">
                       <span>Tingkat penting {m.importance}/10</span>
                       <span>{fmtRelative(m.createdAt)}</span>

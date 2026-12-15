@@ -128,8 +128,13 @@ describe('multi-agent conversation over WS', () => {
     const created = events.filter(
       (e): e is Extract<ClientEvent, { type: 'message.created' }> => e.type === 'message.created',
     );
-    const senders = created.map((e) => e.message.senderId);
+    // Substantive replies in sequence; Alpha's trailing pass is an audit
+    // record (meta.pass), not a chat bubble, and ends the stretch.
+    const isPass = (e: (typeof created)[number]) => (e.message.meta as { pass?: boolean } | undefined)?.pass === true;
+    const senders = created.filter((e) => !isPass(e)).map((e) => e.message.senderId);
     expect(senders).toEqual(['user', agentA, agentB]);
+    const passSenders = created.filter(isPass).map((e) => e.message.senderId);
+    expect(passSenders).toEqual([agentA]);
 
     const deltas = events.filter((e) => e.type === 'message.delta');
     expect(deltas.length).toBeGreaterThan(0);

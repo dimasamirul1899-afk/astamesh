@@ -486,6 +486,13 @@ body {
 }
 .scroll-area::-webkit-scrollbar-track { background: transparent; }
 
+/* Mention @handle di dalam Markdown pesan (warna per agent dari inline style) */
+.astamesh-mention {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 500;
+}
+
 /* Streaming caret: bilah 2px berkedip steps(1) */
 .stream-caret {
   display: inline-block;

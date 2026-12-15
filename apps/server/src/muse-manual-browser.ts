@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import type { MuseRoute } from './muse-vpn.js';
+import type { MuseNetworkHandle } from './muse-accounts.js';
 
 export const vpnBrowserArgs = [
   '--disable-quic',
@@ -42,8 +42,12 @@ export function museManualBrowserArgs(profileRoot: string, proxyPort?: number): 
   ];
 }
 
+interface ManualSession {
+  close(): Promise<void>;
+}
+
 export class MuseManualBrowser {
-  private sessions = new Map<string, { child: ChildProcess; route?: MuseRoute }>();
+  private sessions = new Map<string, ManualSession>();
   private closed = false;
   private starting = new Map<string, Promise<void>>();
 
@@ -53,7 +57,7 @@ export class MuseManualBrowser {
 
   isOpen(id: string): boolean { return this.sessions.has(id) || this.starting.has(id); }
 
-  open(id: string, profileRoot: string, prepare?: () => Promise<MuseRoute | undefined>): Promise<void> {
+  open(id: string, profileRoot: string, prepare?: () => Promise<MuseNetworkHandle | undefined>): Promise<void> {
     const pending = this.starting.get(id);
     if (pending) return pending;
     if (this.sessions.has(id)) return Promise.resolve();
@@ -68,29 +72,86 @@ export class MuseManualBrowser {
     return opened;
   }
 
-  private async launch(id: string, profileRoot: string, executable: string, prepare?: () => Promise<MuseRoute | undefined>): Promise<void> {
+  private async launch(id: string, profileRoot: string, executable: string, prepare?: () => Promise<MuseNetworkHandle | undefined>): Promise<void> {
     try {
       mkdirSync(join(profileRoot, 'manual-browser'), { recursive: true, mode: 0o700 });
     } catch {
       // Fail closed: never fall back to another slot's profile or a default one.
       throw new Error('Profil browser slot Muse tidak bisa dibuka. Periksa folder profil engine lokal.');
     }
-    const route = await prepare?.();
+    const network = await prepare?.();
     try {
       if (this.closed) throw new Error('Engine dihentikan.');
-      const child = spawn(executable, museManualBrowserArgs(profileRoot, route?.port), { stdio: 'ignore', shell: false });
-      await new Promise<void>((resolve, reject) => {
-        child.once('spawn', () => { this.sessions.set(id, { child, route }); resolve(); });
-        child.on('error', () => reject(new Error('Browser Muse lokal tidak bisa dibuka. Periksa path dan desktop engine.')));
-        child.once('exit', () => {
-          if (this.sessions.get(id)?.child === child) this.sessions.delete(id);
-          void route?.close();
-        });
-      });
+      // Proxy pengguna: kredensial tidak boleh masuk argv, jadi browser
+      // diluncurkan lewat Playwright dengan opsi proxy (auth di CDP),
+      // bukan spawn mentah. Mode direct/VPN tetap jalur spawn lama.
+      if (network?.proxy) await this.launchViaPlaywright(id, profileRoot, executable, network);
+      else await this.launchViaSpawn(id, profileRoot, executable, network);
     } catch (err) {
-      await route?.close();
+      await network?.close();
       throw err;
     }
+  }
+
+  private async launchViaSpawn(id: string, profileRoot: string, executable: string, network?: MuseNetworkHandle): Promise<void> {
+    const child: ChildProcess = spawn(executable, museManualBrowserArgs(profileRoot, network?.vpnPort), { stdio: 'ignore', shell: false });
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', () => {
+        this.sessions.set(id, {
+          close: async () => {
+            const exited = new Promise<void>((done) => {
+              if (child.exitCode !== null) return done();
+              child.once('exit', () => done());
+              setTimeout(done, 5000);
+            });
+            child.kill();
+            await exited;
+            await network?.close();
+          },
+        });
+        resolve();
+      });
+      child.on('error', () => reject(new Error('Browser Muse lokal tidak bisa dibuka. Periksa path dan desktop engine.')));
+      child.once('exit', () => {
+        if (this.sessions.has(id)) {
+          this.sessions.delete(id);
+          void network?.close();
+        }
+      });
+    });
+  }
+
+  private async launchViaPlaywright(id: string, profileRoot: string, executable: string, network: MuseNetworkHandle): Promise<void> {
+    let chromium: typeof import('playwright-core').chromium;
+    try {
+      chromium = (await import('playwright-core')).chromium;
+    } catch {
+      throw new Error('playwright-core tidak tersedia di engine lokal.');
+    }
+    const context = await chromium.launchPersistentContext(join(profileRoot, 'manual-browser'), {
+      headless: this.env.ASTAMESH_MUSE_HEADLESS === '1',
+      executablePath: executable,
+      ...(network.proxyOption ? { proxy: network.proxyOption } : {}),
+      viewport: { width: 1280, height: 900 },
+      args: vpnBrowserArgs,
+    }).catch(() => {
+      throw new Error('Browser Muse lokal tidak bisa dibuka. Periksa path dan desktop engine.');
+    });
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      if (this.sessions.get(id)?.close === close) this.sessions.delete(id);
+      await context.close().catch(() => {});
+      await network.close();
+    };
+    this.sessions.set(id, { close });
+    context.once('close', () => { void close(); });
+    const page = context.pages()[0] ?? await context.newPage().catch(async (err) => {
+      await close();
+      throw err;
+    });
+    await page.goto(MUSE_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
   }
 
   /** Close one slot's browser (e.g. before adopting its session). */
@@ -100,23 +161,14 @@ export class MuseManualBrowser {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
-    const exited = new Promise<void>((resolve) => {
-      if (session.child.exitCode !== null) return resolve();
-      session.child.once('exit', () => resolve());
-      setTimeout(resolve, 5000);
-    });
-    session.child.kill();
-    await exited;
-    await session.route?.close();
+    await session.close();
   }
 
   async closeAll(): Promise<void> {
     this.closed = true;
     await Promise.allSettled(this.starting.values());
-    for (const { child, route } of this.sessions.values()) {
-      child.kill();
-      await route?.close();
-    }
+    const sessions = [...this.sessions.values()];
     this.sessions.clear();
+    await Promise.allSettled(sessions.map((s) => s.close()));
   }
 }

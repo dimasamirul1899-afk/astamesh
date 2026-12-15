@@ -383,6 +383,40 @@ CREATE TABLE IF NOT EXISTS muse_usage_daily (
   PRIMARY KEY (account_id, date)
 );
 
+-- Per-agent daily token usage for API/CLI brains. Provider-measured counts
+-- and chars/4 estimates live in separate columns so the UI can label
+-- estimates honestly instead of mixing them into measured totals.
+-- Muse-session agents keep using muse_usage_daily (per account).
+CREATE TABLE IF NOT EXISTS agent_usage_daily (
+  agent_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  est_tokens_in INTEGER NOT NULL DEFAULT 0,
+  est_tokens_out INTEGER NOT NULL DEFAULT 0,
+  runs INTEGER NOT NULL DEFAULT 0,
+  last_active_at TEXT,
+  PRIMARY KEY (agent_id, date)
+);
+
+-- Proxy profiles for Muse browser traffic: per-user property.
+-- Passwords live in the encrypted vault (scope 'muse-proxy'), never in
+-- this table. country = 2-letter targeting suffix '-country-xx' applied
+-- to the username at connect time.
+CREATE TABLE IF NOT EXISTS proxy_profiles (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  protocol TEXT NOT NULL DEFAULT 'http',
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  country TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proxy_profiles_user ON proxy_profiles(user_id);
+
 -- Gemini CLI login accounts: per-user property, several accounts per
 -- user allowed. Each account owns a session HOME at
 -- <dbDir>/gemini-cli-home/<accountId>/ holding the CLI's own OAuth
@@ -627,6 +661,11 @@ function migrateMuseAccountsOwner(db: Db): void {
   // Mode sesi: 'cookie' (hanya cookie vault, browser efemeral) atau
   // 'profile' (profil Chromium persisten). Akun lama = profil.
   ensureColumn(db, 'muse_accounts', 'session_mode', "TEXT NOT NULL DEFAULT 'profile'");
+  // Profil proxy eksplisit per akun (network_mode='proxy'); NULL berarti
+  // resolusi default pengguna / proxy bawaan engine.
+  ensureColumn(db, 'muse_accounts', 'proxy_profile_id', 'TEXT');
+  // Per-room agent-turn brake (chat stretches): default 3, range 1–20.
+  ensureColumn(db, 'rooms', 'hop_limit', 'INTEGER NOT NULL DEFAULT 3');
   const ownerId = bootstrapOwnerId(db);
   const columns = tableColumns(db, 'muse_accounts');
   if (!columns.has('network_mode')) {
@@ -714,6 +753,7 @@ export function rowToRoom(r: Row): Room {
     topic: s(r.topic),
     mode: s(r.mode) as Room['mode'],
     groupMode: s(r.group_mode) as Room['groupMode'],
+    hopLimit: typeof r.hop_limit === 'number' ? r.hop_limit : 3,
     createdBy: s(r.created_by),
     createdAt: s(r.created_at),
   };

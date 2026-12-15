@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Loader2, MessagesSquare } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { MessageItem } from './MessageItem';
+import { MessageItem, PassGroupLine, isPassMessage } from './MessageItem';
 import { Composer } from './Composer';
 import { ApprovalCard } from './ApprovalCard';
 import { Button, EmptyState, SkeletonRows, agentColor } from './ui';
@@ -21,6 +21,20 @@ export function ChatView() {
     [s.messages, roomId],
   );
   const visible = roomMessages.slice(-shown);
+  // Gabungkan [PASS] beruntun menjadi satu baris ringkas.
+  const renderItems = useMemo(() => {
+    const items: ({ type: 'message'; m: Message } | { type: 'pass'; ms: Message[] })[] = [];
+    for (const m of visible) {
+      if (isPassMessage(m, s.meId)) {
+        const last = items[items.length - 1];
+        if (last?.type === 'pass') last.ms.push(m);
+        else items.push({ type: 'pass', ms: [m] });
+      } else {
+        items.push({ type: 'message', m });
+      }
+    }
+    return items;
+  }, [visible, s.meId]);
   const hopByMessage = useMemo(() => {
     const map = new Map<string, number>();
     let hop = 0;
@@ -89,7 +103,9 @@ export function ChatView() {
                   </Button>
                 </div>
               )}
-              {visible.map((m) => <MessageItem key={m.id} message={m} onHandoff={handoff} hop={hopByMessage.get(m.id)} />)}
+              {renderItems.map((item) => item.type === 'pass'
+                ? <PassGroupLine key={item.ms[0].id} messages={item.ms} />
+                : <MessageItem key={item.m.id} message={item.m} onHandoff={handoff} hop={hopByMessage.get(item.m.id)} />)}
               {pendingApprovals.map((a) => <ApprovalCard key={a.id} approval={a} />)}
               {workingAgents.map((a) => (
                 <p

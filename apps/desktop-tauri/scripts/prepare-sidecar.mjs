@@ -45,11 +45,8 @@ const coreDest = join(sidecar, 'server', 'node_modules', '@astamesh', 'core');
 mkdirSync(coreDest, { recursive: true });
 cpSync(join(root, 'packages/core/dist'), join(coreDest, 'dist'), { recursive: true });
 cpSync(join(root, 'packages/core/package.json'), join(coreDest, 'package.json'));
-cpSync(join(root, 'apps/server/dist'), join(sidecar, 'server', 'dist'), {
-  recursive: true,
-  // tsc leaves old outputs behind after deleting the manual proxy module.
-  filter: path => !/[\\/]muse-proxy\.(js|js\.map|d\.ts)$/.test(path),
-});
+// muse-proxy.js adalah modul proxy bawaan v0.11.0 — wajib ikut sidecar.
+cpSync(join(root, 'apps/server/dist'), join(sidecar, 'server', 'dist'), { recursive: true });
 cpSync(join(root, 'apps/web/dist'), join(sidecar, 'web-dist'), { recursive: true });
 
 // --- pinned Node runtime (engine needs node:sqlite from Node >= 22) -------

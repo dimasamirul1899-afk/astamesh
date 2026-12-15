@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ArrowRightLeft, Pause, Search, X } from 'lucide-react';
+import { ArrowRightLeft, Pause, Search, UserMinus, UserPlus, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, Chip, EmptyState, IconButton, StatusDot, agentColor, cx } from './ui';
+import { MarkdownText } from './Markdown';
 import { fmtNumber, fmtRelative } from '../lib/format';
 import type { TaskStatus } from '../lib/types';
 
@@ -15,12 +16,117 @@ const STATUS_DOT: Record<TaskStatus, string> = {
   completed: 'var(--success)', failed: 'var(--error)', canceled: 'var(--outline)', rejected: 'var(--error)',
 };
 
+function RoomSettings() {
+  const s = useStore();
+  const room = s.rooms.find((r) => r.id === s.activeRoomId);
+  const [hopDraft, setHopDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  if (!room) return null;
+  const value = hopDraft ?? String(room.hopLimit);
+  const parsed = Number(value);
+  const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 20;
+  const dirty = hopDraft !== null && parsed !== room.hopLimit;
+
+  const save = async () => {
+    if (!valid) return;
+    setSaving(true);
+    try {
+      await s.updateRoomHopLimit(room.id, parsed);
+      setHopDraft(null);
+      s.toast(`Batas giliran agent ruang ini sekarang ${parsed}.`, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal menyimpan pengaturan ruang.', 'error', e.errorId);
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <section className="glass-card rounded-lg p-3" aria-label="Pengaturan ruang">
+      <h3 className="font-label text-label-lg text-on-surface">Pengaturan ruang</h3>
+      <label className="mt-2 block font-label text-label-sm text-on-surface-variant" htmlFor="hop-limit">
+        Batas giliran agent (1–20)
+      </label>
+      <div className="mt-1 flex items-center gap-2">
+        <input
+          id="hop-limit"
+          type="number"
+          min={1}
+          max={20}
+          value={value}
+          onChange={(e) => setHopDraft(e.target.value)}
+          className="h-10 w-20 glass-input rounded-md px-2 font-mono text-mono-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/25"
+        />
+        <Button size="sm" variant="secondary" disabled={!dirty || !valid || saving} onClick={() => void save()}>
+          {saving ? 'Menyimpan…' : 'Simpan'}
+        </Button>
+      </div>
+      <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">
+        Maksimum giliran agent beruntun dalam satu rangkaian chat sebelum rantai berhenti. Dua agent melewati giliran berturut-turut juga menghentikan rantai. Handoff tugas tidak terpengaruh batas ini.
+      </p>
+    </section>
+  );
+}
+
 function AgentTab() {
   const s = useStore();
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
   const members = s.agents.filter((a) => room?.memberIds.includes(a.id));
+  const candidates = s.agents.filter((a) => a.kind !== 'human' && !room?.memberIds.includes(a.id));
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const invite = async (agentId: string, displayName: string) => {
+    if (!room) return;
+    setBusyId(agentId);
+    try {
+      await s.inviteAgentToRoom(room.id, agentId);
+      s.toast(`${displayName} diundang ke ruang ini. Sebut @handle-nya untuk mulai.`, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal mengundang agent.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
+  const remove = async (agentId: string, displayName: string) => {
+    if (!room) return;
+    if (!window.confirm(`Keluarkan ${displayName} dari ruang ini? Riwayat pesannya tetap ada, tetapi ia tidak lagi menerima mention di sini.`)) return;
+    setBusyId(agentId);
+    try {
+      await s.removeAgentFromRoom(room.id, agentId);
+      s.toast(`${displayName} dikeluarkan dari ruang ini.`, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal mengeluarkan agent.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
   return (
     <div className="space-y-3 p-4">
+      <RoomSettings />
+      {room && (
+        <section className="glass-card rounded-lg p-3" aria-label="Undang agent">
+          <h3 className="flex items-center gap-2 font-label text-label-lg text-on-surface">
+            <UserPlus size={15} aria-hidden /> Undang agent
+          </h3>
+          {candidates.length === 0 ? (
+            <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">Semua agent workspace sudah menjadi peserta ruang ini.</p>
+          ) : (
+            <ul className="mt-2 space-y-1.5">
+              {candidates.map((a) => (
+                <li key={a.id} className="flex items-center gap-2">
+                  <Avatar agent={a} size={28} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-label text-label-md text-on-surface">{a.displayName}</span>
+                    <span className="block truncate font-mono text-mono-sm text-on-surface-variant">{a.handle}</span>
+                  </span>
+                  <Button size="sm" variant="secondary" disabled={busyId === a.id} onClick={() => void invite(a.id, a.displayName)}>
+                    {busyId === a.id ? 'Mengundang…' : 'Undang'}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       {members.map((a) => {
         const working = a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking';
         return (
@@ -53,7 +159,10 @@ function AgentTab() {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
-                <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.tokensToday)}</dd>
+                <dd className="font-mono text-mono-sm text-on-surface tnum">
+                  {fmtNumber(a.tokensToday)}
+                  {a.tokensEstimated && <span className="text-on-surface-variant"> (estimasi)</span>}
+                </dd>
               </div>
             </dl>
 
@@ -89,12 +198,15 @@ function AgentTab() {
                 <Button variant="secondary" size="sm" className="flex-1" onClick={() => void s.sendMessage(`@${a.handle.slice(1)} ambil alih tugas yang sedang berjalan`)}>
                   <ArrowRightLeft size={13} aria-hidden /> Handoff ke sini
                 </Button>
+                <Button variant="ghost" size="sm" disabled={busyId === a.id} onClick={() => void remove(a.id, a.displayName)} aria-label={`Keluarkan ${a.displayName} dari ruang ini`}>
+                  <UserMinus size={13} aria-hidden /> Keluarkan
+                </Button>
               </div>
             )}
           </section>
         );
       })}
-      {members.length === 0 && <EmptyState title="Belum ada peserta" body="Undang agent ke room ini dari menu peserta." />}
+      {members.length === 0 && <EmptyState title="Belum ada peserta" body="Undang agent dari daftar Undang agent di atas agar bisa disebut di ruang ini." />}
     </div>
   );
 }
@@ -164,7 +276,9 @@ function MemoryTab() {
               <span className="font-mono text-mono-sm text-on-surface-variant">{m.scopeLabel}</span>
               <span className="ml-auto font-label text-label-sm text-on-surface-variant">bukti: {m.evidenceRank === 'outcome' ? 'hasil' : m.evidenceRank === 'human' ? 'manusia' : 'agent'}</span>
             </p>
-            <p className="mt-1 font-body text-body-sm text-on-surface">{m.text}</p>
+            <div className="mt-1">
+              <MarkdownText text={m.text} />
+            </div>
             <p className="mt-1.5 font-mono text-mono-sm text-on-surface-variant tnum">Penting {m.importance}/10 · {fmtRelative(m.createdAt)}</p>
           </li>
         ))}

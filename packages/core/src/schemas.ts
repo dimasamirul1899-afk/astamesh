@@ -102,7 +102,12 @@ export const createRoomSchema = z.object({
   topic: z.string().default(''),
   mode: z.enum(ROOM_MODES).default('open'),
   groupMode: z.enum(GROUP_MODES).default('relay'),
+  hopLimit: z.number().int().min(1).max(20).default(3),
   memberIds: z.array(z.string()).default([]),
+});
+
+export const updateRoomSchema = z.object({
+  hopLimit: z.number().int().min(1).max(20),
 });
 
 export const addMemberSchema = z.object({
@@ -269,8 +274,46 @@ export const museNetworkSchema = z.union([
   z.object({ mode: z.literal('direct') }).strict(),
   z.object({ mode: z.literal('vpn'), config: wireGuardConfig }).strict(),
   z.object({ mode: z.literal('vpn'), useDefault: z.literal(true).optional() }).strict(),
+  // proxyProfileId null/kosong = resolusi default pengguna (profil
+  // default, lalu proxy bawaan engine untuk pemilik engine).
+  z.object({
+    mode: z.literal('proxy'),
+    proxyProfileId: z.string().trim().min(1).max(64).nullable().optional(),
+  }).strict(),
 ]);
 export type MuseNetworkUpdate = z.infer<typeof museNetworkSchema>;
+
+// ---------- Profil proxy Muse (per pengguna) ----------
+
+const proxyHost = z.string().trim().min(1).max(253)
+  .regex(/^[a-zA-Z0-9.-]+$/, 'host proxy tidak valid');
+const proxyCountry = z.string().trim().regex(/^[a-zA-Z]{2}$/, 'kode negara harus 2 huruf');
+
+export const createProxyProfileSchema = z.object({
+  name: z.string().trim().min(1, 'nama wajib diisi').max(80),
+  protocol: z.enum(['http', 'socks5']),
+  host: proxyHost,
+  port: z.number().int().min(1).max(65535),
+  username: z.string().trim().max(128).optional().default(''),
+  // Password write-only: diterima saat buat/edit, tidak pernah dikembalikan.
+  password: z.string().max(256).optional(),
+  country: proxyCountry.nullable().optional(),
+  isDefault: z.boolean().optional(),
+}).strict();
+export type CreateProxyProfile = z.infer<typeof createProxyProfileSchema>;
+
+// Edit: password kosong/kosong-string = pertahankan; null = hapus password.
+export const updateProxyProfileSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  protocol: z.enum(['http', 'socks5']).optional(),
+  host: proxyHost.optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  username: z.string().trim().max(128).optional(),
+  password: z.string().max(256).nullable().optional(),
+  country: proxyCountry.nullable().optional(),
+  isDefault: z.boolean().optional(),
+}).strict();
+export type UpdateProxyProfile = z.infer<typeof updateProxyProfileSchema>;
 
 export const createGeminiCliAccountSchema = z.object({
   label: z.string().trim().min(1, 'label wajib diisi').max(80),

@@ -62,6 +62,8 @@ export interface Agent {
   quotaRemaining?: number; // persen 0-100 bila diketahui
   quotaResetAt?: string;
   tokensToday: number;
+  /** True bila angka token hari ini mengandung estimasi chars/4. */
+  tokensEstimated?: boolean;
   currentTask?: string;
   secretStored?: boolean;
 }
@@ -73,6 +75,8 @@ export interface Room {
   name: string;
   topic: string;
   mode: RoomMode;
+  /** Batas giliran agent beruntun per stretch chat (1–20). */
+  hopLimit: number;
   memberIds: string[];
   unread: number;
   lastActivity: string;
@@ -110,6 +114,8 @@ export interface Message {
   sendState?: 'queued' | 'sent' | 'failed';
   errorId?: string;
   handoffTo?: string;
+  /** Agent melewati giliran ([PASS]) — dirender ringkas, bukan gelembung. */
+  pass?: boolean;
 }
 
 export type TaskStatus = 'submitted' | 'working' | 'input_required' | 'completed' | 'failed' | 'canceled' | 'rejected';
@@ -256,8 +262,38 @@ export interface MuseAccount {
 }
 
 export interface MuseNetworkInfo {
-  mode: 'vpn' | 'direct';
+  mode: 'direct' | 'vpn' | 'proxy';
   profile: 'default' | 'slot' | null;
+  proxy: {
+    profileId: string | null;
+    source: 'profile' | 'default' | 'env' | null;
+    label: string | null;
+  };
+}
+
+/** Profil proxy Muse milik pengguna; password tidak pernah ikut. */
+export interface ProxyProfile {
+  id: string;
+  name: string;
+  protocol: 'http' | 'socks5';
+  host: string;
+  port: number;
+  username: string;
+  country: string | null;
+  isDefault: boolean;
+  hasProxyPassword: boolean;
+  createdAt: string;
+}
+
+export interface ProxyProfileInput {
+  name: string;
+  protocol: 'http' | 'socks5';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string | null;
+  country?: string | null;
+  isDefault?: boolean;
 }
 
 export interface MuseUsageWindow {
@@ -276,7 +312,8 @@ export interface MuseUsage {
 export type MuseNetworkUpdate =
   | { mode: 'direct' }
   | { mode: 'vpn'; config: string }
-  | { mode: 'vpn'; useDefault?: true };
+  | { mode: 'vpn'; useDefault?: true }
+  | { mode: 'proxy'; proxyProfileId?: string | null };
 
 export interface GeminiCliStatus {
   installed: boolean;
@@ -303,5 +340,5 @@ export interface GeminiCliAccount {
 export interface UsageSummary {
   tokensToday: number;
   costToday: number;
-  perAgent: { agentId: string; tokens: number }[];
+  perAgent: { agentId: string; tokens: number; estimated: boolean }[];
 }
