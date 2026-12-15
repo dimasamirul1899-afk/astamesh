@@ -1,7 +1,7 @@
 # Proxy server Muse, login lokal, dan perbaikan batas akses
 
 Tanggal: 2026-12-15 (Asia/Jakarta).
-Status: DRAF UNTUK PERSETUJUAN; belum ada perubahan kode aplikasi atau deployment.
+Status: DISETUJUI pengguna pada 2026-12-15; implementasi mengikuti rencana terkait.
 
 ## Tujuan dan keputusan pengguna
 
