@@ -932,10 +932,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const id = (req.params as { id: string }).id;
     if (!muse.getAccount(id, req.auth!.userId)) return fail(reply, 404, 'akun Muse tidak ditemukan');
     try {
-      const { mode, proxy } = muse.nativeProxy(id, req.auth!.userId);
+      const { mode, proxy, serverManaged } = muse.nativeProxy(id, req.auth!.userId);
       reply.header('Cache-Control', 'no-store');
       return {
         mode,
+        serverManaged,
         proxy: proxy
           ? {
               protocol: proxy.protocol,

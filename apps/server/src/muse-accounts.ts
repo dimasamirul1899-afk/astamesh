@@ -32,6 +32,7 @@ import {
   defaultProxyPublicInfo,
   fetchEgressIpViaProxy,
   parseDefaultProxyEnv,
+  parseServerProxyEnv,
   playwrightProxy,
   proxyErrorMessage,
   type ResolvedProxy,
@@ -507,7 +508,7 @@ export function findChromiumPath(env: NodeJS.ProcessEnv = process.env): string |
 export class MuseSessionManager {
   private readonly vpn = new MuseVpn();
   readonly proxies: ProxyProfiles;
-  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct' | 'proxy'; egressIp: string; elapsedMs: number }>>();
+  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>>();
   private live = new Map<string, LiveSession>();
   private ephemeralOpen = new Set<string>();
   private launching = new Map<string, Promise<LiveSession>>();
@@ -631,7 +632,7 @@ export class MuseSessionManager {
 
   async openManualProfile(id: string, userId: string): Promise<MuseAccountInfo> {
     const row = this.ownedRow(id, userId);
-    await this.manualBrowser.open(id, row.profile_dir, () => this.prepareNetwork(row, 'https://muse.ai/'));
+    await this.manualBrowser.open(id, row.profile_dir, () => this.prepareNetwork(row, 'https://muse.ai/', 'local-login'));
     return this.getAccount(id, userId)!;
   }
 
@@ -640,22 +641,28 @@ export class MuseSessionManager {
     const profileDir = join(this.opts.profileRoot, id);
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     if (manualOnly) writeFileSync(join(profileDir, MANUAL_PROFILE_MARKER), '', { mode: 0o600 });
-    // Akun brain mewarisi jaringan default pengguna: profil proxy
-    // default, lalu proxy bawaan engine (pemilik engine); tanpa itu
-    // koneksi langsung. Slot manual mempertahankan bawaan VPN.
-    const inheritedProxy = !manualOnly && this.proxyDefaultAvailable(userId);
+    // Akun brain mewarisi jaringan default pengguna (initialNetworkMode);
+    // slot manual mempertahankan bawaan VPN.
     this.db
       .prepare(
         "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at, network_mode) VALUES (?, ?, ?, 'disconnected', ?, NULL, NULL, ?, ?)",
       )
-      .run(id, userId, label, profileDir, nowIso(), manualOnly ? 'vpn' : inheritedProxy ? 'proxy' : 'direct');
+      .run(id, userId, label, profileDir, nowIso(), this.initialNetworkMode(userId, manualOnly));
     return this.getAccount(id, userId)!;
   }
 
-  /** Default proxy yang akan dipakai akun mode proxy tanpa profil eksplisit. */
-  private proxyDefaultAvailable(userId: string): boolean {
-    if (this.proxies.hasDefault(userId)) return true;
-    return this.isEngineOwner(userId) && parseDefaultProxyEnv(this.env).status !== 'none';
+  /**
+   * Mode jaringan awal akun baru. Urutan: slot manual tetap VPN lokal;
+   * profil default pribadi menang; lalu proxy server terkelola
+   * (terkonfigurasi, termasuk invalid — eksekusi fail-closed); lalu
+   * proxy bawaan env pemilik engine; terakhir direct.
+   */
+  private initialNetworkMode(userId: string, manualOnly: boolean): 'direct' | 'vpn' | 'proxy' | 'server-proxy' {
+    if (manualOnly) return 'vpn';
+    if (this.proxies.hasDefault(userId)) return 'proxy';
+    if (parseServerProxyEnv(this.env).status !== 'none') return 'server-proxy';
+    if (this.isEngineOwner(userId) && parseDefaultProxyEnv(this.env).status !== 'none') return 'proxy';
+    return 'direct';
   }
 
   listAccounts(userId: string): MuseAccountInfo[] {
@@ -717,7 +724,9 @@ export class MuseSessionManager {
       lastError: r.last_error,
       createdAt: r.created_at,
       network: {
-        mode: r.network_mode === 'direct' ? 'direct' : r.network_mode === 'proxy' ? 'proxy' : 'vpn',
+        mode: r.network_mode === 'direct' ? 'direct'
+          : r.network_mode === 'proxy' ? 'proxy'
+          : r.network_mode === 'server-proxy' ? 'server-proxy' : 'vpn',
         profile: this.hasProfile(slotVpn(r.id)) ? 'slot'
           : r.user_id && this.hasDefaultVpn(r.user_id) ? 'default' : null,
         proxy: this.proxyInfoOf(r),
@@ -820,11 +829,21 @@ export class MuseSessionManager {
     defaultProxy: { protocol: 'http' | 'socks5'; hostMasked: string; port: number } | null;
     defaultProxyInvalid: boolean;
     hasDefaultProxyProfile: boolean;
+    hasServerProxy: boolean;
+    serverProxyInvalid: boolean;
   } {
     const env = this.isEngineOwner(userId)
       ? defaultProxyPublicInfo(this.env)
       : { hasDefaultProxy: false, defaultProxy: null, defaultProxyInvalid: false };
-    return { ...env, hasDefaultProxyProfile: this.proxies.hasDefault(userId) };
+    // Proxy server terkelola: hanya boolean yang keluar server — host
+    // dan kredensial penyedia tidak pernah diekspos ke API/UI.
+    const server = parseServerProxyEnv(this.env);
+    return {
+      ...env,
+      hasDefaultProxyProfile: this.proxies.hasDefault(userId),
+      hasServerProxy: server.status !== 'none',
+      serverProxyInvalid: server.status === 'invalid',
+    };
   }
 
   /** Tes satu profil proxy: IP egress nyata lewat profil itu. */
@@ -846,16 +865,24 @@ export class MuseSessionManager {
    * Hanya dipanggil aplikasi pemilik (token sesi pemilik); mode bukan
    * proxy mengembalikan proxy null. Gagal resolusi = fail-closed.
    */
-  nativeProxy(id: string, userId: string): { mode: 'direct' | 'vpn' | 'proxy'; proxy: ResolvedProxy | null } {
+  nativeProxy(id: string, userId: string): { mode: 'direct' | 'vpn' | 'proxy'; proxy: ResolvedProxy | null; serverManaged: boolean } {
     const row = this.ownedRow(id, userId);
-    if (row.network_mode !== 'proxy') {
-      return { mode: row.network_mode === 'direct' ? 'direct' : 'vpn', proxy: null };
+    // Akun terkelola: login lokal memakai koneksi perangkat; proxy
+    // server hanya untuk eksekusi di server dan kredensialnya tidak
+    // pernah dikirim ke perangkat. Instruksi ini tetap sah walau
+    // konfigurasi server hilang/invalid (eksekusi yang fail-closed).
+    if (row.network_mode === 'server-proxy') {
+      return { mode: 'direct', proxy: null, serverManaged: true };
     }
-    return { mode: 'proxy', proxy: this.resolveProxy(row) };
+    if (row.network_mode !== 'proxy') {
+      return { mode: row.network_mode === 'direct' ? 'direct' : 'vpn', proxy: null, serverManaged: false };
+    }
+    return { mode: 'proxy', proxy: this.resolveProxy(row), serverManaged: false };
   }
 
   private proxyInfoOf(r: AccountRow): MuseAccountInfo['network']['proxy'] {
     const none = { profileId: null, source: null, label: null } as const;
+    if (r.network_mode === 'server-proxy') return { profileId: null, source: 'server', label: 'Proxy server Muse' };
     if (r.network_mode !== 'proxy' || !r.user_id) return { ...none };
     if (r.proxy_profile_id) {
       const profile = this.proxies.get(r.proxy_profile_id, r.user_id);
@@ -869,8 +896,16 @@ export class MuseSessionManager {
     return { ...none };
   }
 
-  /** Resolusi proxy akun mode proxy; gagal = MuseBrainError proxy_*. */
+  /** Resolusi proxy akun mode proxy/server-proxy; gagal = MuseBrainError proxy_*. */
   private resolveProxy(row: AccountRow): ResolvedProxy {
+    if (row.network_mode === 'server-proxy') {
+      const parsed = parseServerProxyEnv(this.env);
+      if (parsed.status === 'ok') return parsed.proxy;
+      if (parsed.status === 'invalid') {
+        throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'ASTAMESH_MUSE_SERVER_PROXY tidak valid'));
+      }
+      throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'proxy server Muse belum dikonfigurasi'));
+    }
     if (!row.user_id) {
       throw new MuseBrainError('proxy_unreachable', proxyErrorMessage('proxy_unreachable', 'akun tanpa pemilik'));
     }
@@ -898,9 +933,16 @@ export class MuseSessionManager {
     return err;
   }
 
-  private async prepareNetwork(row: AccountRow, target: string): Promise<MuseNetworkHandle | undefined> {
+  private async prepareNetwork(
+    row: AccountRow,
+    target: string,
+    purpose: 'execution' | 'local-login' = 'execution',
+  ): Promise<MuseNetworkHandle | undefined> {
     if (row.network_mode === 'direct') return undefined;
-    if (row.network_mode === 'proxy') {
+    // Login lokal (browser slot di perangkat pemilik engine) memakai
+    // koneksi perangkat; proxy server hanya untuk eksekusi di server.
+    if (row.network_mode === 'server-proxy' && purpose === 'local-login') return undefined;
+    if (row.network_mode === 'proxy' || row.network_mode === 'server-proxy') {
       const proxy = this.resolveProxy(row);
       try {
         await checkProxy(proxy, target);
@@ -948,11 +990,15 @@ export class MuseSessionManager {
     const start = Date.now();
     const target = existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER)) ? 'https://muse.ai/' : this.baseUrl();
     const url = this.env.ASTAMESH_MUSE_EGRESS_URL?.trim() || this.env.ASTAMESH_PROXY_EGRESS_URL?.trim() || 'https://api.ipify.org?format=json';
-    if (row.network_mode === 'proxy') {
+    if (row.network_mode === 'proxy' || row.network_mode === 'server-proxy') {
       const proxy = this.resolveProxy(row);
       try {
         const egressIp = await fetchEgressIpViaProxy(proxy, url);
-        return { mode: 'proxy' as const, egressIp, elapsedMs: Date.now() - start };
+        return {
+          mode: row.network_mode === 'server-proxy' ? 'server-proxy' as const : 'proxy' as const,
+          egressIp,
+          elapsedMs: Date.now() - start,
+        };
       } catch (err) {
         throw this.asMuseProxyError(err);
       }

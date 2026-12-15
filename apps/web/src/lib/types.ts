@@ -262,11 +262,12 @@ export interface MuseAccount {
 }
 
 export interface MuseNetworkInfo {
-  mode: 'direct' | 'vpn' | 'proxy';
+  /** server-proxy = proxy terkelola operator untuk eksekusi di server. */
+  mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy';
   profile: 'default' | 'slot' | null;
   proxy: {
     profileId: string | null;
-    source: 'profile' | 'default' | 'env' | null;
+    source: 'profile' | 'default' | 'env' | 'server' | null;
     label: string | null;
   };
 }
@@ -313,7 +314,8 @@ export type MuseNetworkUpdate =
   | { mode: 'direct' }
   | { mode: 'vpn'; config: string }
   | { mode: 'vpn'; useDefault?: true }
-  | { mode: 'proxy'; proxyProfileId?: string | null };
+  | { mode: 'proxy'; proxyProfileId?: string | null }
+  | { mode: 'server-proxy' };
 
 export interface GeminiCliStatus {
   installed: boolean;

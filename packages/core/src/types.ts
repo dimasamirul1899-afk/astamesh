@@ -403,13 +403,18 @@ export interface MuseAccountInfo {
 }
 
 export interface MuseNetworkInfo {
-  mode: 'direct' | 'vpn' | 'proxy';
+  /**
+   * direct = koneksi langsung; vpn = WireGuard lokal; proxy = profil
+   * proxy pengguna; server-proxy = proxy terkelola operator untuk
+   * eksekusi Muse di server (login tetap lokal di perangkat).
+   */
+  mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy';
   /** Profil WireGuard yang berlaku (mode vpn). */
   profile: 'default' | 'slot' | null;
-  /** Proxy yang berlaku (mode proxy); sumber resolusinya dinyatakan jujur. */
+  /** Proxy yang berlaku (mode proxy/server-proxy); sumbernya dinyatakan jujur. */
   proxy: {
     profileId: string | null;
-    source: 'profile' | 'default' | 'env' | null;
+    source: 'profile' | 'default' | 'env' | 'server' | null;
     label: string | null;
   };
 }

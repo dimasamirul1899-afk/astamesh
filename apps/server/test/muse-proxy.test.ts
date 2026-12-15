@@ -15,6 +15,7 @@ import {
   applyCountry,
   maskHost,
   parseDefaultProxyEnv,
+  parseServerProxyEnv,
   playwrightProxy,
 } from '../src/muse-proxy.js';
 
@@ -526,5 +527,178 @@ describe('proxy bawaan env + native', () => {
     );
     expect(direct.json.mode).toBe('direct');
     expect(direct.json.proxy).toBeNull();
+  });
+});
+
+describe('proxy server Muse terkelola', () => {
+  const SERVER_USER = 'serveruser';
+  const SERVER_PASS = 'rahasia-server-1';
+  let managedAccountId: string;
+
+  beforeAll(() => {
+    httpProxy.expectedUser = SERVER_USER;
+    httpProxy.expectedPass = SERVER_PASS;
+    process.env.ASTAMESH_MUSE_SERVER_PROXY = `http://${SERVER_USER}:${SERVER_PASS}@127.0.0.1:${httpProxy.port}`;
+  });
+
+  afterAll(() => {
+    delete process.env.ASTAMESH_MUSE_SERVER_PROXY;
+  });
+
+  it('parseServerProxyEnv: sumber server, label tetap, tanpa membocorkan kredensial', () => {
+    expect(parseServerProxyEnv({}).status).toBe('none');
+    expect(parseServerProxyEnv({ ASTAMESH_MUSE_SERVER_PROXY: 'bukan-url' }).status).toBe('invalid');
+    const ok = parseServerProxyEnv({ ASTAMESH_MUSE_SERVER_PROXY: 'http://u:p@host.example:8443' });
+    expect(ok.status).toBe('ok');
+    if (ok.status === 'ok') {
+      expect(ok.proxy.source).toBe('server');
+      expect(ok.proxy.label).toBe('Proxy server Muse');
+      expect(ok.proxy.port).toBe(8443);
+    }
+  });
+
+  it('config: boolean proxy server untuk semua user, tanpa host/kredensial', async () => {
+    for (const token of [ani.token, budi.token]) {
+      const config = await api<Record<string, unknown>>('GET', '/api/muse-accounts/config', token);
+      expect(config.json.hasServerProxy).toBe(true);
+      expect(config.json.serverProxyInvalid).toBe(false);
+      expect(config.raw).not.toContain(SERVER_PASS);
+      expect(config.raw).not.toContain(SERVER_USER);
+      expect(config.json).not.toHaveProperty('serverProxy');
+    }
+  });
+
+  it('akun baru non-owner dan owner otomatis server-proxy; listing menyatakan mode eksekusi', async () => {
+    const created = await api<{ account: { id: string; network: { mode: string; proxy: { source: string; label: string; profileId: unknown } } } }>(
+      'POST', '/api/muse-accounts', budi.token, { label: 'Muse Terkelola Budi' },
+    );
+    expect(created.status).toBe(201);
+    managedAccountId = created.json.account.id;
+    expect(created.json.account.network.mode).toBe('server-proxy');
+    expect(created.json.account.network.proxy.source).toBe('server');
+    expect(created.json.account.network.proxy.label).toBe('Proxy server Muse');
+    expect(created.json.account.network.proxy.profileId).toBeNull();
+
+    const ownerAccount = await api<{ account: { network: { mode: string } } }>(
+      'POST', '/api/muse-accounts', ani.token, { label: 'Muse Terkelola Ani' },
+    );
+    expect(ownerAccount.json.account.network.mode).toBe('server-proxy');
+
+    const list = await api<{ accounts: { id: string; network: { mode: string } }[] }>('GET', '/api/muse-accounts', budi.token);
+    expect(list.json.accounts.find((a) => a.id === managedAccountId)?.network.mode).toBe('server-proxy');
+  });
+
+  it('profil default pribadi menang atas proxy server untuk akun baru', async () => {
+    const profile = await api<{ profile: { id: string } }>('POST', '/api/proxy-profiles', budi.token, {
+      name: 'Default Budi', protocol: 'http', host: '127.0.0.1', port: httpProxy.port,
+      username: SERVER_USER, password: SERVER_PASS, isDefault: true,
+    });
+    expect(profile.status).toBe(201);
+    const created = await api<{ account: { network: { mode: string; proxy: { source: string } } } }>(
+      'POST', '/api/muse-accounts', budi.token, { label: 'Muse Profil Budi' },
+    );
+    expect(created.json.account.network.mode).toBe('proxy');
+    expect(created.json.account.network.proxy.source).toBe('default');
+    expect((await api('DELETE', `/api/proxy-profiles/${profile.json.profile.id}`, budi.token)).status).toBe(200);
+  });
+
+  it('pilihan eksplisit lama bertahan saat konfigurasi server berubah', async () => {
+    // Akun terkelola diganti eksplisit ke direct: tetap direct walau env hilang/kembali.
+    const direct = await api<{ account: { network: { mode: string } } }>(
+      'PATCH', `/api/muse-accounts/${managedAccountId}/network`, budi.token, { mode: 'direct' },
+    );
+    expect(direct.json.account.network.mode).toBe('direct');
+    delete process.env.ASTAMESH_MUSE_SERVER_PROXY;
+    const afterOff = await api<{ accounts: { id: string; network: { mode: string } }[] }>('GET', '/api/muse-accounts', budi.token);
+    expect(afterOff.json.accounts.find((a) => a.id === managedAccountId)?.network.mode).toBe('direct');
+    // Akun baru tanpa env = direct, dan tidak bermigrasi diam-diam saat env kembali.
+    const plain = await api<{ account: { id: string; network: { mode: string } } }>(
+      'POST', '/api/muse-accounts', budi.token, { label: 'Muse Polos Budi' },
+    );
+    expect(plain.json.account.network.mode).toBe('direct');
+    process.env.ASTAMESH_MUSE_SERVER_PROXY = `http://${SERVER_USER}:${SERVER_PASS}@127.0.0.1:${httpProxy.port}`;
+    const afterOn = await api<{ accounts: { id: string; network: { mode: string } }[] }>('GET', '/api/muse-accounts', budi.token);
+    expect(afterOn.json.accounts.find((a) => a.id === plain.json.account.id)?.network.mode).toBe('direct');
+    expect(afterOn.json.accounts.find((a) => a.id === managedAccountId)?.network.mode).toBe('direct');
+    // Satu klik beralih ke proxy server.
+    const switched = await api<{ account: { network: { mode: string; proxy: { source: string } } } }>(
+      'PATCH', `/api/muse-accounts/${managedAccountId}/network`, budi.token, { mode: 'server-proxy' },
+    );
+    expect(switched.json.account.network.mode).toBe('server-proxy');
+    expect(switched.json.account.network.proxy.source).toBe('server');
+  });
+
+  it('slot manual tetap VPN walau proxy server tersedia', async () => {
+    const slot = await api<{ account: { network: { mode: string } } }>('POST', '/api/muse-accounts', ani.token,
+      { label: 'Slot Terkelola', mode: 'manual' });
+    expect(slot.status).toBe(201);
+    expect(slot.json.account.network.mode).toBe('vpn');
+  });
+
+  it('proxy-for-native akun terkelola: direct tanpa kredensial server', async () => {
+    const native = await api<{ mode: string; proxy: unknown; serverManaged?: boolean }>(
+      'GET', `/api/muse-accounts/${managedAccountId}/proxy-for-native`, budi.token,
+    );
+    expect(native.status).toBe(200);
+    expect(native.json.mode).toBe('direct');
+    expect(native.json.proxy).toBeNull();
+    expect(native.json.serverManaged).toBe(true);
+    expect(native.raw).not.toContain(SERVER_PASS);
+    expect(native.raw).not.toContain(SERVER_USER);
+    expect(native.raw).not.toContain(String(httpProxy.port));
+  });
+
+  it('trafik terkelola keluar lewat proxy server (tes koneksi + browser)', async () => {
+    const before = httpProxy.connects.length;
+    const test = await api<{ mode: string; egressIp: string }>(
+      'POST', `/api/muse-accounts/${managedAccountId}/network/test`, budi.token, {},
+    );
+    expect(test.status).toBe(200);
+    expect(test.json.mode).toBe('server-proxy');
+    expect(test.json.egressIp).toBe('203.0.113.99');
+    expect(httpProxy.connects.at(-1)?.username).toBe(SERVER_USER);
+
+    museRequests = 0;
+    const handle = await built.muse.openRemoteLoginContext(managedAccountId, budi.user.id);
+    try {
+      expect(await handle.page.textContent('body')).toContain('fake muse');
+    } finally {
+      await handle.close();
+    }
+    expect(museRequests).toBeGreaterThan(0);
+    const fresh = httpProxy.connects.slice(before);
+    expect(fresh.some((c) => c.target.startsWith('muse.test:') && c.username === SERVER_USER)).toBe(true);
+  });
+
+  it('browser slot lokal akun terkelola tidak memakai proxy server', async () => {
+    const before = httpProxy.connects.length;
+    await built.muse.openManualProfile(managedAccountId, budi.user.id);
+    const fresh = httpProxy.connects.slice(before);
+    expect(fresh.some((c) => c.target === 'muse.ai:443')).toBe(false);
+    await (built.muse as unknown as { manualBrowser: { close(id: string): Promise<void> } }).manualBrowser.close(managedAccountId);
+  });
+
+  it('konfigurasi hilang/invalid: eksekusi fail-closed, login lokal tetap bisa', async () => {
+    delete process.env.ASTAMESH_MUSE_SERVER_PROXY;
+    const missing = await api('POST', `/api/muse-accounts/${managedAccountId}/network/test`, budi.token, {});
+    expect(missing.status).toBe(400);
+    expect(missing.raw).toContain('proxy_unreachable');
+    await expect(built.muse.openRemoteLoginContext(managedAccountId, budi.user.id)).rejects.toThrow('proxy_unreachable');
+    const nativeMissing = await api<{ mode: string; proxy: unknown; serverManaged?: boolean }>(
+      'GET', `/api/muse-accounts/${managedAccountId}/proxy-for-native`, budi.token,
+    );
+    expect(nativeMissing.status).toBe(200);
+    expect(nativeMissing.json.mode).toBe('direct');
+    expect(nativeMissing.json.serverManaged).toBe(true);
+
+    process.env.ASTAMESH_MUSE_SERVER_PROXY = 'bukan-url';
+    const config = await api<Record<string, unknown>>('GET', '/api/muse-accounts/config', budi.token);
+    expect(config.json.hasServerProxy).toBe(true);
+    expect(config.json.serverProxyInvalid).toBe(true);
+    const invalid = await api('POST', `/api/muse-accounts/${managedAccountId}/network/test`, budi.token, {});
+    expect(invalid.status).toBe(400);
+    expect(invalid.raw).toContain('proxy_unreachable');
+    expect(invalid.raw).toContain('ASTAMESH_MUSE_SERVER_PROXY');
+    process.env.ASTAMESH_MUSE_SERVER_PROXY = `http://${SERVER_USER}:${SERVER_PASS}@127.0.0.1:${httpProxy.port}`;
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createAgentSchema, partSchema, postMessageSchema } from '../src/schemas.js';
+import { createAgentSchema, museNetworkSchema, partSchema, postMessageSchema } from '../src/schemas.js';
 
 describe('partSchema', () => {
   it('accepts each part type', () => {
@@ -22,6 +22,15 @@ describe('postMessageSchema', () => {
   it('requires parts or text', () => {
     expect(postMessageSchema.safeParse({}).success).toBe(false);
     expect(postMessageSchema.safeParse({ parts: [{ type: 'text', text: 'x' }] }).success).toBe(true);
+  });
+});
+
+describe('museNetworkSchema', () => {
+  it('menerima mode server-proxy tanpa field tambahan', () => {
+    expect(museNetworkSchema.safeParse({ mode: 'server-proxy' }).success).toBe(true);
+    expect(museNetworkSchema.safeParse({ mode: 'server-proxy', proxyProfileId: 'x' }).success).toBe(false);
+    expect(museNetworkSchema.safeParse({ mode: 'proxy' }).success).toBe(true);
+    expect(museNetworkSchema.safeParse({ mode: 'langsung' }).success).toBe(false);
   });
 });
 

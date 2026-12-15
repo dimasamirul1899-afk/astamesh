@@ -8,7 +8,7 @@ import { useStore } from '../lib/store';
 import { detectNativeApp, nativeLoginCancel, nativeLoginCookies, nativeProfileSync, nativeProfileSyncAvailable } from '../lib/native-login';
 import { Button, Chip, Field, inputCls } from './ui';
 import { RemoteLoginModal } from './RemoteLoginModal';
-import type { GeminiCliAccount, MuseAccount, MuseNetworkUpdate, ProxyProfile } from '../lib/types';
+import type { GeminiCliAccount, MuseAccount, MuseNetworkInfo, MuseNetworkUpdate, ProxyProfile } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
 
@@ -45,10 +45,12 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
         setManualAvailable(c.manualLoginAvailable);
         setNetworkNote(
           c.hasDefaultProxyProfile
-            ? 'Jaringan: proxy profil defaultmu (IP keluar lewat proxy).'
-            : c.hasDefaultProxy
-              ? 'Jaringan: proxy bawaan engine (IP keluar lewat proxy).'
-              : '',
+            ? 'Login di perangkatmu; jaringan agent di server: proxy profil defaultmu.'
+            : c.hasServerProxy
+              ? 'Login di perangkatmu; jaringan agent di server: Proxy server Muse.'
+              : c.hasDefaultProxy
+                ? 'Login di perangkatmu; jaringan agent di server: proxy bawaan engine.'
+                : '',
         );
       })
       .catch(() => { if (mounted) setManualAvailable(false); });
@@ -220,11 +222,13 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
                 ? 'Klik tombol di bawah — login Muse terbuka di aplikasi ini, di perangkatmu sendiri. Selesai login, akun otomatis terhubung.'
                 : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
           </p>
-          {(pending?.network.mode === 'proxy' || networkNote) && (
+          {(pending?.network.mode === 'proxy' || pending?.network.mode === 'server-proxy' || networkNote) && (
             <p className="font-body text-body-sm text-on-surface-variant">
-              {pending?.network.mode === 'proxy'
-                ? `Jaringan akun ini: proxy${pending.network.proxy.label ? ` ${pending.network.proxy.label}` : ''} (IP keluar lewat proxy).`
-                : networkNote}
+              {pending?.network.mode === 'server-proxy'
+                ? 'Login di perangkatmu; jaringan agent di server: Proxy server Muse.'
+                : pending?.network.mode === 'proxy'
+                  ? `Login di perangkatmu; jaringan agent di server: proxy${pending.network.proxy.label ? ` ${pending.network.proxy.label}` : ''}.`
+                  : networkNote}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -368,6 +372,8 @@ export function MuseAccountsSection() {
   const [accounts, setAccounts] = useState<MuseAccount[] | null>(null);
   const [profiles, setProfiles] = useState<ProxyProfile[]>([]);
   const [hasEnvProxy, setHasEnvProxy] = useState(false);
+  const [hasServerProxy, setHasServerProxy] = useState(false);
+  const [serverProxyInvalid, setServerProxyInvalid] = useState(false);
   const [hasDefaultVpn, setHasDefaultVpn] = useState(false);
   const [vpnRevision, setVpnRevision] = useState(0);
   const [vpnBusy, setVpnBusy] = useState(false);
@@ -388,6 +394,8 @@ export function MuseAccountsSection() {
         setLoginAvailable(config.manualLoginAvailable);
         setHasDefaultVpn(config.hasDefaultVpn);
         setHasEnvProxy(config.hasDefaultProxy);
+        setHasServerProxy(config.hasServerProxy);
+        setServerProxyInvalid(config.serverProxyInvalid);
       }
     }).catch(() => { if (mounted) setLoginAvailable(false); });
     s.client.listProxyProfiles().then(list => {
@@ -621,7 +629,7 @@ export function MuseAccountsSection() {
                 <summary className="cursor-pointer font-label text-label-sm text-on-surface-variant hover:text-on-surface">Lainnya</summary>
                 <div className="mt-1">
                   <MuseUsageSection accountId={a.id} />
-                  <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy} profiles={profiles} hasEnvProxy={hasEnvProxy}
+                  <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy} profiles={profiles} hasEnvProxy={hasEnvProxy} hasServerProxy={hasServerProxy} serverProxyInvalid={serverProxyInvalid}
                     onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
                   />
                   {!a.manualOnly && !loginAvailable && (
@@ -943,9 +951,53 @@ function ProxyProfilesSection({ profiles, disabled, onChanged }: {
   );
 }
 
-function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProxy, onSaved }: {
+/**
+ * Ringkasan jaringan akun Muse. Login selalu di perangkat pemilik
+ * (browser lokal/native); jaringan yang ditampilkan adalah jalur
+ * eksekusi agent di server — keduanya tidak mengklaim IP yang sama.
+ */
+export function MuseNetworkSummary({ network, hasServerProxy, serverProxyInvalid }: {
+  network: MuseNetworkInfo; hasServerProxy: boolean; serverProxyInvalid: boolean;
+}) {
+  const { mode, profile, proxy } = network;
+  const serverLabel = mode === 'server-proxy'
+    ? 'Proxy server Muse'
+    : mode === 'proxy'
+      ? proxy.source ? `proxy ${proxy.label ?? 'profilmu'}` : 'proxy (profil belum dipilih)'
+      : mode === 'vpn'
+        ? profile === 'slot' ? 'VPN WireGuard khusus' : profile ? 'VPN WireGuard utama' : 'VPN WireGuard (profil belum ada)'
+        : 'koneksi langsung server';
+  const chip = mode === 'server-proxy'
+    ? <Chip tone={serverProxyInvalid ? 'warning' : 'primary'}>Proxy server Muse</Chip>
+    : mode === 'proxy'
+      ? proxy.source
+        ? <Chip tone="primary">Proxy · {proxy.label ?? 'profil'}</Chip>
+        : <Chip tone="warning">Proxy perlu profil</Chip>
+      : mode === 'vpn'
+        ? <Chip tone={profile ? 'primary' : 'warning'}>{profile === 'slot' ? 'VPN khusus' : profile ? 'VPN utama' : 'VPN perlu profil'}</Chip>
+        : <Chip tone="neutral">Langsung</Chip>;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-2">{chip}</div>
+      <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">
+        Login di perangkat: browser lokal perangkatmu; hanya cookie sesi yang diunggah ke server.
+      </p>
+      <p className="font-body text-body-sm text-on-surface-variant">
+        Jaringan agent di server: {serverLabel}.
+      </p>
+      {hasServerProxy && serverProxyInvalid && (
+        <p className="font-body text-body-sm text-on-surface-variant">
+          Proxy server Muse belum valid di konfigurasi server — agent tidak beralih ke koneksi langsung.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProxy, hasServerProxy, serverProxyInvalid, onSaved }: {
   account: MuseAccount; available: boolean; disabled: boolean;
-  profiles: ProxyProfile[]; hasEnvProxy: boolean; onSaved: (a: MuseAccount) => void;
+  profiles: ProxyProfile[]; hasEnvProxy: boolean; hasServerProxy: boolean; serverProxyInvalid: boolean;
+  onSaved: (a: MuseAccount) => void;
 }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
@@ -973,24 +1025,21 @@ function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProx
     setResult('');
     try {
       const r = await s.client.testMuseNetwork(account.id);
-      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : r.mode === 'proxy' ? 'proxy' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms`);
+      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : r.mode === 'server-proxy' ? 'proxy server' : r.mode === 'proxy' ? 'proxy' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms`);
     } catch (err) {
       setResult(`Tes gagal. ${(err as Error).message}`);
     } finally { setAction(null); }
   };
 
-  const chip = mode === 'proxy'
-    ? proxy.source
-      ? <Chip tone="primary">Proxy · {proxy.label ?? 'profil'}</Chip>
-      : <Chip tone="warning">Proxy perlu profil</Chip>
-    : vpn
-      ? <Chip tone={profile ? 'primary' : 'warning'}>{profile === 'slot' ? 'VPN khusus' : profile ? 'VPN utama' : 'VPN perlu profil'}</Chip>
-      : <Chip tone="neutral">Langsung</Chip>;
-
   return (
     <div className="mt-2.5 border-t border-outline-variant pt-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        {chip}
+      <MuseNetworkSummary network={account.network} hasServerProxy={hasServerProxy} serverProxyInvalid={serverProxyInvalid} />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {hasServerProxy && mode !== 'server-proxy' && (
+          <Button size="sm" variant="primary" disabled={busy} onClick={() => void save({ mode: 'server-proxy' })}>
+            Gunakan proxy server
+          </Button>
+        )}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(v => !v)} aria-expanded={open}>
           {open ? 'Tutup' : 'Atur jaringan'}
         </Button>
@@ -1018,6 +1067,11 @@ function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProx
             <Button size="sm" variant={mode === 'proxy' ? 'primary' : 'ghost'} disabled={busy} onClick={() => void save({ mode: 'proxy', proxyProfileId: proxyChoice || null })}>
               Proxy
             </Button>
+            {hasServerProxy && (
+              <Button size="sm" variant={mode === 'server-proxy' ? 'primary' : 'ghost'} disabled={busy} onClick={() => void save({ mode: 'server-proxy' })}>
+                Proxy server
+              </Button>
+            )}
           </div>
           {vpn && !available && (
             <p className="font-body text-body-sm text-on-surface-variant">Mode VPN akun ini diatur di engine lokal. Beralih ke Proxy tersedia di sini.</p>

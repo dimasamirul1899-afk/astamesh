@@ -11,6 +11,9 @@ export interface MuseLoginConfig {
   defaultProxy: { protocol: 'http' | 'socks5'; hostMasked: string; port: number } | null;
   defaultProxyInvalid: boolean;
   hasDefaultProxyProfile: boolean;
+  /** Proxy server terkelola operator; hanya boolean, tanpa kredensial. */
+  hasServerProxy: boolean;
+  serverProxyInvalid: boolean;
 }
 
 export interface ConnectionConfig {
@@ -336,7 +339,7 @@ export interface AstaClient {
   testMuseAccount(id: string): Promise<MuseAccount>;
   setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
   updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
-  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }>;
+  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
@@ -1041,13 +1044,15 @@ class EngineClient implements AstaClient {
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
       network: {
-        mode: network.mode === 'direct' ? 'direct' : network.mode === 'proxy' ? 'proxy' : 'vpn',
+        mode: network.mode === 'direct' ? 'direct'
+          : network.mode === 'proxy' ? 'proxy'
+          : network.mode === 'server-proxy' ? 'server-proxy' : 'vpn',
         profile: network.profile === 'slot' || network.profile === 'default' ? network.profile : null,
         proxy: (() => {
           const p = (network.proxy ?? {}) as Raw;
           return {
             profileId: typeof p.profileId === 'string' ? p.profileId : null,
-            source: p.source === 'profile' || p.source === 'default' || p.source === 'env' ? p.source : null,
+            source: p.source === 'profile' || p.source === 'default' || p.source === 'env' || p.source === 'server' ? p.source : null,
             label: typeof p.label === 'string' ? p.label : null,
           };
         })(),
@@ -1085,6 +1090,8 @@ class EngineClient implements AstaClient {
         : null,
       defaultProxyInvalid: raw.defaultProxyInvalid === true,
       hasDefaultProxyProfile: raw.hasDefaultProxyProfile === true,
+      hasServerProxy: raw.hasServerProxy === true,
+      serverProxyInvalid: raw.serverProxyInvalid === true,
     };
   }
 
@@ -1213,8 +1220,8 @@ class EngineClient implements AstaClient {
     return this.mapMuseAccount(r.account);
   }
 
-  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }> {
-    return this.req<{ mode: 'direct' | 'vpn' | 'proxy'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
+  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }> {
+    return this.req<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
       method: 'POST',
       body: '{}',
     });

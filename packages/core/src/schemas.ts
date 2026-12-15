@@ -280,6 +280,9 @@ export const museNetworkSchema = z.union([
     mode: z.literal('proxy'),
     proxyProfileId: z.string().trim().min(1).max(64).nullable().optional(),
   }).strict(),
+  // Proxy terkelola operator (ASTAMESH_MUSE_SERVER_PROXY): tanpa field
+  // tambahan; kredensial tidak pernah melewati API.
+  z.object({ mode: z.literal('server-proxy') }).strict(),
 ]);
 export type MuseNetworkUpdate = z.infer<typeof museNetworkSchema>;
 

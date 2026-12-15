@@ -45,7 +45,7 @@ export interface ResolvedProxy {
   port: number;
   username?: string;
   password?: string;
-  source: 'profile' | 'default' | 'env';
+  source: 'profile' | 'default' | 'env' | 'server';
   label: string;
 }
 
@@ -79,16 +79,15 @@ export type DefaultProxyParse =
   | { status: 'invalid' }
   | { status: 'ok'; proxy: ResolvedProxy };
 
-/**
- * ASTAMESH_DEFAULT_PROXY: URL http://user:pass@host:port atau
- * socks5://user:pass@host:port untuk pengguna pemilik engine.
- * Env terisi tapi tidak valid = 'invalid' (fail-closed, bukan direct).
- */
-export function parseDefaultProxyEnv(env: NodeJS.ProcessEnv = process.env): DefaultProxyParse {
-  const raw = env.ASTAMESH_DEFAULT_PROXY?.trim();
-  if (!raw) return { status: 'none' };
+function parseProxyEnvUrl(
+  raw: string | undefined,
+  source: 'env' | 'server',
+  label: string,
+): DefaultProxyParse {
+  const value = raw?.trim();
+  if (!value) return { status: 'none' };
   try {
-    const url = new URL(raw);
+    const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'socks5:') return { status: 'invalid' };
     const port = Number(url.port);
     if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return { status: 'invalid' };
@@ -101,13 +100,32 @@ export function parseDefaultProxyEnv(env: NodeJS.ProcessEnv = process.env): Defa
         host: url.hostname,
         port,
         ...(username ? { username, password } : {}),
-        source: 'env',
-        label: 'Proxy bawaan engine',
+        source,
+        label,
       },
     };
   } catch {
     return { status: 'invalid' };
   }
+}
+
+/**
+ * ASTAMESH_DEFAULT_PROXY: URL http://user:pass@host:port atau
+ * socks5://user:pass@host:port untuk pengguna pemilik engine.
+ * Env terisi tapi tidak valid = 'invalid' (fail-closed, bukan direct).
+ */
+export function parseDefaultProxyEnv(env: NodeJS.ProcessEnv = process.env): DefaultProxyParse {
+  return parseProxyEnvUrl(env.ASTAMESH_DEFAULT_PROXY, 'env', 'Proxy bawaan engine');
+}
+
+/**
+ * ASTAMESH_MUSE_SERVER_PROXY: proxy terkelola operator untuk eksekusi
+ * Muse di server (semua pengguna). Kredensialnya tidak pernah keluar
+ * server: API hanya mengekspos boolean ketersediaan/validitas, dan
+ * endpoint native menerima instruksi direct untuk login lokal.
+ */
+export function parseServerProxyEnv(env: NodeJS.ProcessEnv = process.env): DefaultProxyParse {
+  return parseProxyEnvUrl(env.ASTAMESH_MUSE_SERVER_PROXY, 'server', 'Proxy server Muse');
 }
 
 export function maskHost(host: string): string {
