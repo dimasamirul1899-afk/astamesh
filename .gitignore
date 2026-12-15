@@ -7,6 +7,7 @@ dist/
 .env
 release/
 apps/mobile/android/app/build/
+apps/mobile/www/
 research/
 apps/desktop/sidecar/
 apps/desktop/release/
