@@ -369,6 +369,9 @@ export class RemoteLoginManager {
     await session.handle?.close().catch(() => {});
     session.handle = null;
     session.cdp = null;
+    // Tutup WS sesi: hub menunggu koneksi WS selesai saat shutdown,
+    // sesi yang dibuang tidak boleh meninggalkan WS menggantung.
+    session.ws?.close(1000, 'sesi login berakhir');
   }
 
   private clearTimers(session: RemoteSession): void {

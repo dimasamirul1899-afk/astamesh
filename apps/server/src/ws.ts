@@ -233,6 +233,9 @@ export class WsHub {
         await this.remoteLogin?.closeAll();
         for (const client of this.clients) client.ws.terminate();
         this.clients.clear();
+        // Koneksi WS lain (login Muse, perangkat) juga diakhiri agar
+        // wss.close() tidak menunggu klien yang tidak pernah pergi.
+        for (const ws of this.wss.clients) ws.terminate();
         await new Promise<void>((resolve) => this.wss.close(() => resolve()));
       })();
     }

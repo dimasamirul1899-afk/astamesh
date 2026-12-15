@@ -11,7 +11,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
-import type { WebSocket } from 'ws';
+import WsClient, { type WebSocket } from 'ws';
 import { buildApp, type BuiltApp } from '../src/app.js';
 import { findChromiumPath, type MuseSessionManager } from '../src/muse-accounts.js';
 import { RemoteLoginManager } from '../src/muse-remote-login.js';
@@ -108,8 +108,9 @@ class FakeWs extends EventEmitter {
   readyState = 1;
   bufferedAmount = 0;
   sent: string[] = [];
+  closeCount = 0;
   send(data: string): void { this.sent.push(data); }
-  close(): void { this.emit('close'); }
+  close(): void { this.closeCount++; this.readyState = 3; this.emit('close'); }
 }
 
 function stubMuse(overrides: Record<string, unknown>): MuseSessionManager {
@@ -206,6 +207,23 @@ describe('RemoteLoginManager shutdown', () => {
     await closing;
     expect(completeFinished).toBe(true);
   });
+
+  it('closeAll menutup WS sesi (hub tidak menggantung menunggu klien)', async () => {
+    const muse = stubMuse({
+      openRemoteLoginContext: async () => ({
+        context: { newCDPSession: async () => fakeCdp, cookies: async () => [] },
+        page: {},
+        close: async () => {},
+      }),
+    });
+    const manager = new RemoteLoginManager(muse, { pollMs: 50 });
+    manager.start('acc-1', 'user-1');
+    const ws = new FakeWs();
+    await manager.attach(ws as unknown as WebSocket, 'acc-1', 'user-1');
+    await manager.closeAll();
+    expect(ws.closeCount).toBeGreaterThan(0);
+    expect(ws.readyState).toBe(3);
+  });
 });
 
 // ---------------------------------------------------- shutdown integrasi
@@ -285,5 +303,63 @@ describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
 
     // Profil browser harus bebas dikunci: hapus tanpa retry/EPERM.
     rmSync(tmp, { recursive: true, force: false });
+  }, 60_000);
+});
+
+describe('shutdown menutup WS login jarak jauh nyata', () => {
+  it('built.close selesai tanpa menggantung dan klien WS login tertutup', async () => {
+    const fixture = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html><body><h1>fake muse</h1></body></html>');
+    });
+    await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+    const fixturePort = (fixture.address() as { port: number }).port;
+    const tmp2 = mkdtempSync(join(tmpdir(), 'astamesh-lifecycle-ws-'));
+    const app2 = buildApp({
+      dbPath: ':memory:',
+      passphrase: 'uji-pass',
+      muse: { profileRoot: join(tmp2, 'profiles'), headless: true, baseUrl: `http://127.0.0.1:${fixturePort}` },
+    });
+    await app2.app.listen({ port: 0, host: '127.0.0.1' });
+    const port = (app2.app.server.address() as { port: number }).port;
+    const base2 = `http://127.0.0.1:${port}`;
+    try {
+      const reg = await fetch(`${base2}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Ws', email: 'ws@example.com', password: 'rahasia-ws-123' }),
+      });
+      const { token } = (await reg.json()) as { token: string };
+      const created = await fetch(`${base2}/api/muse-accounts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ label: 'Ws Muse' }),
+      });
+      const { account } = (await created.json()) as { account: { id: string } };
+      const started = await fetch(`${base2}/api/muse-accounts/${account.id}/remote-login/start`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: '{}',
+      });
+      expect(started.status).toBe(200);
+
+      const client = new WsClient(`ws://127.0.0.1:${port}/ws/muse-login/${account.id}?token=${token}`);
+      const waiting = new Promise<void>((resolve) => {
+        client.on('message', (data) => {
+          if (String(data).includes('"waiting"')) resolve();
+        });
+      });
+      await waiting;
+      const clientClosed = new Promise<boolean>((resolve) => {
+        client.once('close', () => resolve(true));
+        setTimeout(() => resolve(false), 10_000);
+      });
+      await app2.close();
+      expect(client.readyState).toBe(WsClient.CLOSED);
+      await expect(clientClosed).resolves.toBe(true);
+      rmSync(tmp2, { recursive: true, force: false });
+    } finally {
+      fixture.close();
+    }
   }, 60_000);
 });

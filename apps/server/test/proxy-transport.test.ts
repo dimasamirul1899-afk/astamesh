@@ -133,11 +133,13 @@ describe('siklus hidup CONNECT HTTP', () => {
 
 // ---------- fixture SOCKS5 + target ----------
 
-interface SocksFixture { port: number; auths: string[]; connects: string[]; close: () => void }
+interface SocksFixture { port: number; auths: string[]; connects: string[]; active: number; close: () => void }
 
-async function startSocks5(expectedPass: string): Promise<SocksFixture> {
-  const fixture: SocksFixture = { port: 0, auths: [], connects: [], close: () => {} };
+async function startSocks5(expectedPass: string, greetingDelayMs = 0): Promise<SocksFixture> {
+  const fixture: SocksFixture = { port: 0, auths: [], connects: [], active: 0, close: () => {} };
   const server = createNetServer((client) => {
+    fixture.active++;
+    client.once('close', () => { fixture.active--; });
     client.on('error', () => {});
     let stage = 0;
     let buffer = Buffer.alloc(0);
@@ -148,8 +150,12 @@ async function startSocks5(expectedPass: string): Promise<SocksFixture> {
         const nMethods = buffer[1];
         if (buffer.length < 2 + nMethods) return;
         buffer = buffer.subarray(2 + nMethods);
-        client.write(Buffer.from([0x05, 0x02]));
         stage = 1;
+        if (greetingDelayMs > 0) {
+          setTimeout(() => { if (!client.destroyed) client.write(Buffer.from([0x05, 0x02])); }, greetingDelayMs);
+        } else {
+          client.write(Buffer.from([0x05, 0x02]));
+        }
       }
       if (stage === 1) {
         if (buffer.length < 2) return;
@@ -333,5 +339,51 @@ describe('relay loopback SOCKS5 berpassword', () => {
     });
     expect(refused).toBe(true);
     await relay.close(); // idempoten
+  });
+
+  it('klien relay pergi saat upstream masih menyambung: upstream tidak bocor', async () => {
+    const slowSocks = await startSocks5('rahasia-socks-1', 400);
+    try {
+      const relay = await openBrowserProxy(socksProxy(slowSocks.port));
+      const port = relayPortOf(relay.proxyOption);
+      const socket = netConnect(port, '127.0.0.1');
+      socket.on('error', () => {});
+      await once(socket, 'connect');
+      socket.write(`CONNECT echo.test:${echoPort} HTTP/1.1\r\nHost: echo.test:${echoPort}\r\n\r\n`);
+      await new Promise((r) => setTimeout(r, 100));
+      socket.destroy();
+      // Upstream SOCKS selesai menyambung setelah klien pergi; relay
+      // harus menutupnya, bukan membiarkannya menggantung.
+      await new Promise((r) => setTimeout(r, 900));
+      expect(slowSocks.active).toBe(0);
+      await relay.close();
+    } finally {
+      slowSocks.close();
+    }
+  });
+});
+
+describe('soket tunnel setelah CONNECT berhasil', () => {
+  it('RST dari proxy setelah tunnel terbentuk tidak melempar error tak tertangani', async () => {
+    const fx = await scriptedServer((s) => {
+      let responded = false;
+      s.on('data', () => {
+        if (!responded) {
+          responded = true;
+          s.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          s.pause();
+          setTimeout(() => s.destroy(), 150);
+        }
+      });
+    });
+    const socket = await connectThroughProxy(httpProxy(fx.port), 'echo.test', 443);
+    // Konsumen tanpa listener error sendiri: error soket pasca-tunnel
+    // tidak boleh menjadi unhandled 'error' yang menjatuhkan proses.
+    socket.on('data', () => {});
+    socket.resume();
+    socket.write('ping-tanpa-dibaca');
+    await new Promise((r) => setTimeout(r, 600));
+    expect(socket.destroyed).toBe(true);
+    fx.close();
   });
 });

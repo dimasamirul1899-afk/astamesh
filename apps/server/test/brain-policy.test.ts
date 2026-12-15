@@ -368,4 +368,23 @@ describe('migrasi cookie Muse ke namespace internal', () => {
     await mgr.deleteAccount(account.id, tenant.user.id);
     expect(built.vault.getSecret(built.db, 'muse-cookies', `muse_cookies_${account.id}`)).toBeNull();
   });
+
+  it('satu entri cookie rusak tidak menghalangi migrasi entri lain', () => {
+    // Entri rusak dimasukkan lebih dulu: migrasi startup per-entri
+    // harus melewatinya (global dipertahankan) dan tetap memindahkan
+    // entri valid berikutnya.
+    built.db.prepare(
+      "INSERT INTO secrets (id, agent_id, name, ciphertext, created_at) VALUES (?, NULL, ?, ?, ?)",
+    ).run('global:muse_cookies_rusak', 'muse_cookies_rusak', 'bukan-ciphertext-valid', new Date().toISOString());
+    built.vault.setSecret(built.db, null, 'muse_cookies_sehat', 'cookie-sehat');
+
+    const mgr = new MuseSessionManager(built.db, built.vault, {
+      profileRoot: join(tmp, 'profiles-migrasi'), headless: true,
+    });
+    void mgr;
+    expect(built.vault.getSecret(built.db, 'muse-cookies', 'muse_cookies_sehat')).toBe('cookie-sehat');
+    expect(built.vault.getSecret(built.db, null, 'muse_cookies_sehat')).toBeNull();
+    const rusak = built.db.prepare("SELECT agent_id FROM secrets WHERE name = 'muse_cookies_rusak'").get() as { agent_id: string | null } | undefined;
+    expect(rusak?.agent_id).toBeNull();
+  });
 });

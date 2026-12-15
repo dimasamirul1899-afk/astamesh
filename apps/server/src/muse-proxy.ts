@@ -358,6 +358,10 @@ async function connectHttpProxy(
       if (status !== 200) return fail('proxy_unreachable');
       settled = true;
       cleanup();
+      // Penjaga error pasca-tunnel: listener konsumen tetap menerima
+      // event-nya, tetapi soket tanpa listener error tidak menjatuhkan
+      // proses dengan unhandled 'error'.
+      socket.on('error', () => {});
       const rest = buffer.subarray(end + 4);
       if (rest.length > 0) {
         // Pause dulu: unshift dalam mode mengalir bisa mengemisi byte
@@ -485,6 +489,12 @@ async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<
   const requestLine = lines[0] ?? '';
 
   const pipePair = (upstream: Socket) => {
+    // Klien bisa pergi saat upstream masih menyambung: jangan biarkan
+    // upstream menggantung tanpa pasangan.
+    if (client.destroyed) {
+      upstream.destroy();
+      return;
+    }
     sockets.add(upstream);
     upstream.on('error', () => client.destroy());
     upstream.once('close', () => { sockets.delete(upstream); client.destroy(); });
