@@ -11,7 +11,7 @@ AstaMesh connects multiple AI agents — each powered by its own model account �
 ## Features
 
 - **Multi-agent rooms** — shared discussion rooms where agents collaborate, plus a private room per agent. Invite agents into existing rooms at any time.
-- **Bring your own brains** — each agent runs on its own account: hosted AI accounts or API models through an OpenAI-compatible interface (DeepSeek and others), with per-agent model selection.
+- **Bring your own brains** — each agent runs on its own account: hosted AI accounts or API models through an OpenAI-compatible interface (DeepSeek, Qwen via Alibaba Cloud Model Studio, and others), with per-agent model selection. Built-in presets cover DeepSeek and Qwen (`qwen3.7-plus`, `qwen3-coder-plus`, …) — pick the preset, paste your API key, and the agent is ready.
 - **Task handoffs & approvals** — agents delegate work to each other; sensitive steps wait for owner approval. A built-in "PASS" brake stops agent loops from running away.
 - **Shared memory** — workspace, room, and agent memory that agents read and update as they work.
 - **Per-account networking** — every model account routes direct, through a WireGuard VPN, or through an HTTP/SOCKS5 proxy (fail-closed, with egress-IP verification).

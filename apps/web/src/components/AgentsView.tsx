@@ -5,11 +5,11 @@ import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } fr
 import type { Agent, GeminiCliAccount, MuseAccount } from '../lib/types';
 import { GeminiCliSection, MuseAccountsSection, MuseLoginFlow } from './BrainAccounts';
 
+import { detectPreset, presetHint, presetModelPlaceholder, presetModels, presetValues } from '../lib/api-presets';
+import type { ApiPreset } from '../lib/api-presets';
+
 type BrainChoice = 'muse-session' | 'gemini-cli' | 'api' | 'cli';
 type ApiKind = 'openai-compat' | 'anthropic' | 'gemini';
-type ApiPreset = 'manual' | 'deepseek' | 'openai';
-
-const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro'];
 
 const BRAIN_OPTIONS: Array<{ value: BrainChoice; label: string; hint: string }> = [
   { value: 'muse-session', label: 'Sesi Muse', hint: 'Memakai akun muse.ai milikmu' },
@@ -92,12 +92,9 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
 
   const applyApiPreset = (preset: ApiPreset) => {
     setApiPreset(preset);
-    if (preset === 'deepseek') {
-      setEndpoint('https://api.deepseek.com');
-      setModel('deepseek-flash');
-    } else if (preset === 'openai') {
-      setEndpoint('https://api.openai.com/v1');
-    }
+    const values = presetValues(preset);
+    if (values.endpoint) setEndpoint(values.endpoint);
+    if (values.model) setModel(values.model);
   };
 
   const createGeminiAccount = async () => {
@@ -276,16 +273,17 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
           <div className="space-y-3">
             <Field label="Penyedia API">
               <select value={apiKind} onChange={(e) => setApiKind(e.target.value as ApiKind)} className={inputCls}>
-                <option value="openai-compat">OpenAI-compat (OpenAI, DeepSeek, OpenRouter, Ollama)</option>
+                <option value="openai-compat">OpenAI-compat (OpenAI, DeepSeek, Qwen, OpenRouter, Ollama)</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="gemini">Gemini</option>
               </select>
             </Field>
             {apiKind === 'openai-compat' && (
-              <Field label="Preset">
+              <Field label="Preset" hint={presetHint(apiPreset)}>
                 <select value={apiPreset} onChange={(e) => applyApiPreset(e.target.value as ApiPreset)} className={inputCls}>
                   <option value="manual">Manual</option>
                   <option value="deepseek">DeepSeek</option>
+                  <option value="qwen">Qwen (Alibaba Cloud)</option>
                   <option value="openai">OpenAI</option>
                 </select>
               </Field>
@@ -295,12 +293,12 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className={inputCls}
-                placeholder={apiPreset === 'deepseek' ? 'deepseek-flash' : 'Contoh: gpt-6.1-sol'}
-                list={apiPreset === 'deepseek' ? 'deepseek-models' : undefined}
+                placeholder={presetModelPlaceholder(apiPreset)}
+                list={presetModels(apiPreset).length > 0 ? `${apiPreset}-models` : undefined}
               />
-              {apiPreset === 'deepseek' && (
-                <datalist id="deepseek-models">
-                  {DEEPSEEK_MODELS.map((m) => (
+              {presetModels(apiPreset).length > 0 && (
+                <datalist id={`${apiPreset}-models`}>
+                  {presetModels(apiPreset).map((m) => (
                     <option key={m} value={m} />
                   ))}
                 </datalist>
@@ -421,9 +419,7 @@ function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) 
   const [command, setCommand] = useState(agent.brainConfig?.command ?? '');
   const [accountId, setAccountId] = useState(agent.brainConfig?.accountId ?? '');
   const [threadMode, setThreadMode] = useState<'side' | 'main'>(agent.brainConfig?.threadMode === 'main' ? 'main' : 'side');
-  const [apiPreset, setApiPreset] = useState<ApiPreset>(() =>
-    (agent.brainConfig?.baseUrl ?? '').includes('deepseek.com') ? 'deepseek' : 'manual',
-  );
+  const [apiPreset, setApiPreset] = useState<ApiPreset>(() => detectPreset(agent.brainConfig?.baseUrl ?? ''));
   const [apiKey, setApiKey] = useState('');
   const [skills, setSkills] = useState(agent.card.skills.join(', '));
   const [permissionLevel, setPermissionLevel] = useState(agent.permissionLevel ?? 3);
@@ -446,12 +442,9 @@ function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) 
 
   const applyApiPreset = (preset: ApiPreset) => {
     setApiPreset(preset);
-    if (preset === 'deepseek') {
-      setEndpoint('https://api.deepseek.com');
-      setModel('deepseek-flash');
-    } else if (preset === 'openai') {
-      setEndpoint('https://api.openai.com/v1');
-    }
+    const values = presetValues(preset);
+    if (values.endpoint) setEndpoint(values.endpoint);
+    if (values.model) setModel(values.model);
   };
 
   const cleanHandle = handle.trim().replace(/^@/, '');
@@ -536,10 +529,11 @@ function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) 
           </Field>
 
           {brainType === 'openai-compat' && (
-            <Field label="Preset">
+            <Field label="Preset" hint={presetHint(apiPreset)}>
               <select value={apiPreset} onChange={(e) => applyApiPreset(e.target.value as ApiPreset)} className={inputCls}>
                 <option value="manual">Manual</option>
                 <option value="deepseek">DeepSeek</option>
+                <option value="qwen">Qwen (Alibaba Cloud)</option>
                 <option value="openai">OpenAI</option>
               </select>
             </Field>
@@ -550,12 +544,12 @@ function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => void }) 
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className={inputCls}
-                placeholder={apiPreset === 'deepseek' ? 'deepseek-flash' : 'Contoh: gpt-6.1-sol'}
-                list={apiPreset === 'deepseek' ? 'edit-deepseek-models' : undefined}
+                placeholder={presetModelPlaceholder(apiPreset)}
+                list={presetModels(apiPreset).length > 0 ? `edit-${apiPreset}-models` : undefined}
               />
-              {apiPreset === 'deepseek' && (
-                <datalist id="edit-deepseek-models">
-                  {DEEPSEEK_MODELS.map((m) => (
+              {presetModels(apiPreset).length > 0 && (
+                <datalist id={`edit-${apiPreset}-models`}>
+                  {presetModels(apiPreset).map((m) => (
                     <option key={m} value={m} />
                   ))}
                 </datalist>

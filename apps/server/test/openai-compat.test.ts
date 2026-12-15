@@ -165,6 +165,14 @@ describe('chatCompletionsUrl', () => {
     expect(chatCompletionsUrl('https://api.deepseek.com/chat/completions')).toBe('https://api.deepseek.com/chat/completions');
     expect(chatCompletionsUrl('https://api.deepseek.com/chat/completions/')).toBe('https://api.deepseek.com/chat/completions');
   });
+  it('Qwen DashScope compatible-mode base gains /chat/completions', () => {
+    expect(chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1')).toBe(
+      'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+    );
+    expect(chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/')).toBe(
+      'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+    );
+  });
 });
 
 describe('buildToolNameMap', () => {
@@ -231,6 +239,31 @@ describe('OpenAiCompatBrain against a DeepSeek-like provider', () => {
     expect(msg).toContain('HTTP 404');
     expect(msg).toContain('endpoint tidak ditemukan — periksa Base URL');
     expect(msg).not.toContain('"error"');
+  });
+});
+
+describe('OpenAiCompatBrain against a Qwen (DashScope) endpoint', () => {
+  it('posts to compatible-mode chat completions with the Qwen model and counts usage', async () => {
+    const requests: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string; headers: Record<string, string> }) => {
+      requests.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
+      expect(init.headers.authorization).toBe('Bearer sk-qwen-test');
+      return sseResponse([
+        { choices: [{ delta: { content: 'Siap, saya bantu dalam Bahasa Indonesia.' }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 42, completion_tokens: 9 } },
+      ]);
+    }));
+    const brain = new OpenAiCompatBrain({
+      baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      model: 'qwen3-coder-plus',
+      apiKey: 'sk-qwen-test',
+    });
+    const events = await collect(brain, makeCtx(async () => ({ ok: true }), []));
+    expect(requests[0].url).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions');
+    expect(requests[0].body.model).toBe('qwen3-coder-plus');
+    const deltas = events.filter((e) => e.type === 'brain.delta').map((e) => (e as { text: string }).text).join('');
+    expect(deltas).toBe('Siap, saya bantu dalam Bahasa Indonesia.');
+    expect(events.at(-1)).toMatchObject({ type: 'brain.done', usage: { tokensIn: 42, tokensOut: 9, estimated: false } });
   });
 });
 
