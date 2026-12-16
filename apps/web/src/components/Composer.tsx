@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Paperclip, Send, Square } from 'lucide-react';
+import { Plus, Send, Square } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { composerKeyAction } from '../lib/composerKeys';
 import { Avatar, Button, StatusDot, cx } from './ui';
+
+// Tinggi maksimum textarea: ±6 baris, sesudah itu scroll internal.
+const TEXTAREA_MAX_HEIGHT = 144;
 
 export function Composer() {
   const s = useStore();
@@ -11,6 +15,12 @@ export function Composer() {
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
+  const growTextarea = () => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
+  };
   // B07: teks composer adalah draf ruang aktif — berpindah ruang memuat
   // draf ruang tujuan, kembali memulihkan draf ruang asal.
   useEffect(() => {
@@ -18,7 +28,7 @@ export function Composer() {
     setText(s.getDraft(s.activeRoomId).text);
     setMentionQuery(null);
     setMentionIdx(0);
-    if (taRef.current) taRef.current.style.height = 'auto';
+    requestAnimationFrame(growTextarea);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.activeRoomId, s.draftTick]);
   const changeText = (value: string) => {
@@ -57,6 +67,9 @@ export function Composer() {
     const value = text;
     changeText('');
     setMentionQuery(null);
+    if (taRef.current) taRef.current.style.height = 'auto';
+    // Beri tahu daftar pesan: kiriman lokal selalu dibawa ke bawah.
+    window.dispatchEvent(new CustomEvent('astamesh:own-send'));
     await s.sendMessage(value);
   };
 
@@ -92,54 +105,48 @@ export function Composer() {
           </div>
         )}
 
-        <div className="flex flex-col gap-2 glass-panel rounded-lg p-3 transition-colors duration-[var(--motion-state)] focus-within:border-primary">
+        <div className="flex items-end gap-1.5 glass-panel rounded-lg p-2 transition-colors duration-[var(--motion-state)] focus-within:border-primary">
+          <button type="button" aria-label="Lampirkan berkas atau konteks" title="Lampirkan berkas atau konteks" className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:h-11 max-md:w-11" onClick={() => s.toast('Lampiran berkas masuk fase berikutnya.', 'info')}>
+            <Plus size={18} aria-hidden />
+          </button>
           <label className="sr-only" htmlFor="composer">Tulis pesan ke ruang {room?.name ?? ''}</label>
           <textarea
             id="composer"
             ref={taRef}
             value={text}
-            rows={2}
+            rows={1}
             placeholder="Tulis pesan atau ketik @ untuk memanggil agen..."
-            className="max-h-48 min-h-10 w-full resize-none border-0 bg-transparent p-0 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:ring-0"
+            className="max-h-36 min-h-10 min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:ring-0"
             onChange={(e) => { changeText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
             onKeyDown={(e) => {
-              if (mentionMatches.length > 0) {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((mentionIdx + 1) % mentionMatches.length); return; }
-                if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((mentionIdx - 1 + mentionMatches.length) % mentionMatches.length); return; }
-                if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickMention(mentionMatches[mentionIdx].handle); return; }
-                if (e.key === 'Escape') { setMentionQuery(null); return; }
-              }
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); }
+              const action = composerKeyAction(
+                { key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode },
+                mentionMatches.length > 0,
+              );
+              if (action === 'mention-next') { e.preventDefault(); setMentionIdx((mentionIdx + 1) % mentionMatches.length); }
+              else if (action === 'mention-prev') { e.preventDefault(); setMentionIdx((mentionIdx - 1 + mentionMatches.length) % mentionMatches.length); }
+              else if (action === 'pick-mention') { e.preventDefault(); pickMention(mentionMatches[mentionIdx].handle); }
+              else if (action === 'mention-close') setMentionQuery(null);
+              else if (action === 'send') { e.preventDefault(); void submit(); }
+              // 'newline' (Shift+Enter) dan 'none' dibiarkan ke perilaku bawaan textarea.
             }}
-            onInput={(e) => {
-              const el = e.currentTarget;
-              el.style.height = 'auto';
-              el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
-            }}
+            onInput={growTextarea}
           />
-          <div className="flex items-center justify-between gap-2 border-t border-outline-variant pt-1">
-            <div className="flex min-w-0 items-center gap-1">
-              <button type="button" aria-label="Lampirkan berkas atau konteks" className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:h-11 max-md:w-11" onClick={() => s.toast('Lampiran berkas masuk fase berikutnya.', 'info')}>
-                <Paperclip size={16} aria-hidden />
-              </button>
-              <span className="truncate font-label text-label-sm text-on-surface-variant">
-                {s.queuedCount > 0 ? `${s.queuedCount} pesan menunggu koneksi` : <span className="max-sm:hidden">Sebut agent dengan @ agar agent tertentu yang menjawab</span>}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="hidden font-mono text-mono-sm text-on-surface-variant md:inline [@media(pointer:coarse)]:hidden">Ctrl+Enter</span>
-              {streaming ? (
-                <Button variant="danger" size="sm" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
-                  <Square size={13} fill="currentColor" aria-hidden /> Hentikan
-                </Button>
-              ) : (
-                <Button variant="primary" size="sm" onClick={() => void submit()} disabled={!text.trim()} aria-label="Kirim pesan">
-                  Kirim <Send size={14} aria-hidden />
-                </Button>
-              )}
-            </div>
-          </div>
+          {streaming ? (
+            <Button variant="danger" size="sm" className="shrink-0" onClick={() => void s.client.stopRun(s.activeRoomId ?? '').catch((err: { message?: string; errorId?: string }) => s.toast(err.message ?? 'Gagal menghentikan run.', 'error', err.errorId))} aria-label="Hentikan agent yang sedang menulis">
+              <Square size={13} fill="currentColor" aria-hidden /> Hentikan
+            </Button>
+          ) : (
+            <Button variant="primary" size="sm" className="shrink-0" onClick={() => void submit()} disabled={!text.trim()} aria-label="Kirim pesan" title="Kirim (Enter)">
+              Kirim <Send size={14} aria-hidden />
+            </Button>
+          )}
         </div>
+        {s.queuedCount > 0 && (
+          <p className="mt-1.5 px-1 font-label text-label-sm text-on-surface-variant" role="status">
+            {s.queuedCount} pesan menunggu koneksi
+          </p>
+        )}
       </div>
       <span className="sr-only">Pengguna saat ini: {s.meId}</span>
     </div>

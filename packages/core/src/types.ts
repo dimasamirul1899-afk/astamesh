@@ -422,6 +422,56 @@ export interface MuseAccountInfo {
   lastError: string | null;
   createdAt: string;
   network: MuseNetworkInfo;
+  /** Keadaan leak-guard egress terakhir (audit 3 lapis). */
+  egress: MuseEgressInfo;
+}
+
+/**
+ * Verdict leak-guard egress akun Muse (bukti 3 lapis):
+ * - `ok`: IP browser == IP via rute dan ≠ IP langsung server.
+ * - `leak`: IP browser == IP langsung server (Chromium keluar tanpa proxy).
+ * - `warn`: IP browser tidak cocok dengan rute maupun IP langsung
+ *   (rute berubah / IP proxy bergeser) — perlu diperiksa.
+ * - `error`: probe gagal (timeout/error jaringan).
+ * - `direct`: mode langsung — bukan bocor, pilihan pengguna.
+ */
+export type MuseEgressVerdict = 'ok' | 'leak' | 'warn' | 'error' | 'direct';
+
+/** Rincian 3 lapis bukti egress dari audit terakhir. */
+export interface MuseEgressDetail {
+  /** Lapis 1: IP publik server tanpa rute (baseline). */
+  directIp: string | null;
+  /** Lapis 2: IP egress via rute akun (diukur Node). */
+  routeIp: string | null;
+  /** Lapis 3: IP yang dilihat Chromium akun (probe dalam browser). */
+  browserIp: string | null;
+  mode: MuseNetworkInfo['mode'];
+  /** Penyebab bila verdict error/warn. */
+  error?: string;
+  /** Terakhir gerbang peringatan mencatat kiriman akun bocor (mode warn). */
+  warnedAt?: string;
+}
+
+/** Keadaan egress terakhir satu akun (null = belum pernah diaudit). */
+export interface MuseEgressInfo {
+  /** IP egress efektif (lapis browser bila ada). */
+  ip: string | null;
+  verdict: MuseEgressVerdict | null;
+  checkedAt: string | null;
+  detail: MuseEgressDetail | null;
+}
+
+/** Satu baris hasil audit semua akun. */
+export interface MuseAuditEntry {
+  id: string;
+  label: string;
+  sessionStatus: MuseAccountStatus;
+  verdict: MuseEgressVerdict;
+  egressIp: string | null;
+  elapsedMs: number;
+  detail: MuseEgressDetail;
+  /** Pesan bila cek sesi gagal (verdict tetap dilaporkan). */
+  sessionError?: string;
 }
 
 export interface MuseNetworkInfo {

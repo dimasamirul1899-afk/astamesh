@@ -707,6 +707,20 @@ function migrateMuseAccountsOwner(db: Db): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_muse_accounts_user ON muse_accounts(user_id)');
 }
 
+/**
+ * Leak-guard egress: keadaan audit 3 lapis terakhir per akun Muse.
+ * Hanya keadaan terakhir yang disimpan (tanpa riwayat/tren); akun lama
+ * mulai dengan verdict NULL (belum pernah diaudit).
+ */
+function migrateMuseLeakGuard(db: Db): void {
+  ensureColumn(db, 'muse_accounts', 'egress_ip', 'TEXT');
+  // ok|leak|warn|error|direct
+  ensureColumn(db, 'muse_accounts', 'egress_verdict', 'TEXT');
+  ensureColumn(db, 'muse_accounts', 'egress_checked_at', 'TEXT');
+  // JSON ringkas 3 lapis + penyebab (MuseEgressDetail).
+  ensureColumn(db, 'muse_accounts', 'egress_detail', 'TEXT');
+}
+
 function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
   rebuildLegacyAgents(db);
@@ -734,6 +748,7 @@ function migrate(db: Db, opts: OpenDbOptions): void {
   `);
   bootstrapTenancy(db, opts);
   migrateMuseAccountsOwner(db);
+  migrateMuseLeakGuard(db);
 }
 
 // ---------- row mappers ----------

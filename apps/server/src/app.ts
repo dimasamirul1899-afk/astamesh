@@ -61,6 +61,12 @@ export interface AppOptions {
     headless?: boolean;
     chromiumPath?: string;
     pollMs?: number;
+    /** Probe egress leak-guard (tes menyuntikkan mock). */
+    egressProbes?: {
+      direct?: () => Promise<string>;
+      route?: (accountId: string) => Promise<string>;
+      browser?: (accountId: string) => Promise<string>;
+    };
     /** Remote-login overrides (tests shrink these). */
     remoteLoginPollMs?: number;
     remoteLoginTimeoutMs?: number;
@@ -138,6 +144,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     headless: opts.muse?.headless,
     chromiumPath: opts.muse?.chromiumPath,
     pollMs: opts.muse?.pollMs,
+    egressProbes: opts.muse?.egressProbes,
     log: (msg) => app.log.info(msg),
   });
   const remoteLogin = new RemoteLoginManager(muse, {

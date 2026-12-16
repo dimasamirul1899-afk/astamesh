@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Loader2, MessagesSquare } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { isNearBottom, shouldFollowToBottom } from '../lib/scroll';
 import { MessageItem, PassGroupLine, isPassMessage } from './MessageItem';
 import { Composer } from './Composer';
 import { ApprovalCard } from './ApprovalCard';
@@ -12,7 +13,11 @@ const WINDOW = 60;
 export function ChatView() {
   const s = useStore();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [stick, setStick] = useState(true);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [stick, setStickState] = useState(true);
+  const stickRef = useRef(true);
+  const setStick = (v: boolean) => { stickRef.current = v; setStickState(v); };
+  const positionedRoomRef = useRef<string | null>(null);
   const [shown, setShown] = useState(WINDOW);
   const roomId = s.activeRoomId;
 
@@ -48,7 +53,9 @@ export function ChatView() {
     (a) => (a.aiState === 'thinking' || a.aiState === 'tool-calling') && s.rooms.find((r) => r.id === roomId)?.memberIds.includes(a.id),
   );
 
-  useEffect(() => { setShown(WINDOW); setStick(true); }, [roomId]);
+  // Pindah ruang: mulai lagi dari jendela terbaru dan menempel di bawah.
+  // Layout effect agar render ulang terjadi sebelum paint (tanpa lompatan).
+  useLayoutEffect(() => { setShown(WINDOW); setStick(true); }, [roomId]);
 
   // B05: tombol muat lama mengambil halaman server berikutnya dan
   // mempertahankan posisi gulir setelah pesan lama disisipkan di atas.
@@ -75,22 +82,58 @@ export function ChatView() {
     }
   };
 
-  useEffect(() => {
+  // Posisikan ke pesan terbaru sebelum paint: saat ruang dibuka/diganti
+  // (roomChanged) selalu ke bawah; sesudahnya hanya bila menempel di bawah.
+  // roomId wajib jadi dependensi — tanpa itu, pindah ruang dengan jumlah
+  // pesan sama tidak pernah menggulir ulang dan tampilan mendarat di atas.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && stick) el.scrollTop = el.scrollHeight;
-  }, [roomMessages.length, visible.length, stick]);
+    if (!el) return;
+    const roomChanged = positionedRoomRef.current !== roomId;
+    if (shouldFollowToBottom({ stick: stickRef.current, roomChanged })) {
+      el.scrollTop = el.scrollHeight;
+    }
+    positionedRoomRef.current = roomId;
+  }, [roomId, roomMessages.length, visible.length, s.loading]);
+
+  // Kiriman dari composer ini selalu dibawa ke bawah (pesan masuk dari
+  // agent/perangkat lain tidak menarik tampilan yang sedang membaca lama).
+  useEffect(() => {
+    const onOwnSend = () => {
+      setStick(true);
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    window.addEventListener('astamesh:own-send', onOwnSend);
+    return () => window.removeEventListener('astamesh:own-send', onOwnSend);
+  }, []);
+
+  // Tinggi konten berubah belakangan (halaman awal tiba, gambar/markdown
+  // selesai render): tetap di bawah selama menempel. Saat pengguna
+  // membaca pesan lama (tidak menempel) ini tidak menarik tampilan, dan
+  // loadOlder mempertahankan posisinya sendiri lewat rAF.
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current;
+      if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [s.loading]);
 
   // Ikuti streaming hanya bila menempel di bawah
   const lastText = roomMessages[roomMessages.length - 1]?.text;
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stick) el.scrollTop = el.scrollHeight;
-  }, [lastText, stick]);
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [lastText]);
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+    setStick(isNearBottom(el));
   };
 
   const handoff = (m: Message) => {
@@ -110,7 +153,7 @@ export function ChatView() {
   return (
     <div className="relative flex min-w-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-area flex-1 overflow-y-auto" role="log" aria-label="Riwayat pesan room">
-        <div className="chat-column flex flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
+        <div ref={contentRef} className="chat-column flex flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
           {roomMessages.length === 0 ? (
             <EmptyState
               title="Room ini masih kosong"

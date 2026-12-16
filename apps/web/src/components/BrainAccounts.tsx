@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, PlugZap, Plus, ShieldCheck, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { auditSummaryText, egressChip, egressDetailLines, egressSummaryText, summarizeAudit } from '../lib/egress';
 import { detectNativeApp, nativeLoginCancel, nativeLoginCookies, nativeProfileSync, nativeProfileSyncAvailable } from '../lib/native-login';
 import { Button, Chip, Field, inputCls } from './ui';
 import { RemoteLoginModal } from './RemoteLoginModal';
@@ -385,6 +386,8 @@ export function MuseAccountsSection() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [remoteAccount, setRemoteAccount] = useState<MuseAccount | null>(null);
   const [openedLocalId, setOpenedLocalId] = useState<string | null>(null);
+  const [auditing, setAuditing] = useState(false);
+  const [auditSummary, setAuditSummary] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -507,6 +510,30 @@ export function MuseAccountsSection() {
     } finally { setBusyId(null); }
   };
 
+  // Audit leak-guard semua akun: bukti egress 3 lapis + cek sesi,
+  // berurutan di engine. Chip tiap kartu diperbarui dari daftar segar.
+  const auditAll = async () => {
+    setAuditing(true);
+    setAuditSummary('');
+    try {
+      const result = await s.client.auditAllMuseAccounts();
+      const text = auditSummaryText(summarizeAudit(result.accounts));
+      setAuditSummary(text);
+      const list = await s.client.listMuseAccounts().catch(() => null);
+      if (list) setAccounts(list);
+      const summary = summarizeAudit(result.accounts);
+      s.toast(
+        summary.leak > 0
+          ? `Audit selesai: ${text}. Perbaiki jaringan akun bocor.`
+          : `Audit selesai: ${text}.`,
+        summary.leak > 0 ? 'error' : 'success',
+      );
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Audit semua akun gagal.', 'error', e.errorId);
+    } finally { setAuditing(false); }
+  };
+
   const importCookie = async (id: string, cookies: string) => {
     setBusyId(id);
     try {
@@ -549,8 +576,18 @@ export function MuseAccountsSection() {
 
   return (
     <section aria-label="Akun Muse" className={sectionCls}>
-      <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Akun Muse</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Sparkles size={16} aria-hidden /> Akun Muse</h2>
+        <span className="ml-auto">
+          <Button size="sm" variant="secondary" disabled={auditing || adding || !!busyId || accounts.length === 0} onClick={() => void auditAll()}>
+            <ShieldCheck size={13} aria-hidden /> {auditing ? 'Mengaudit…' : 'Audit semua akun'}
+          </Button>
+        </span>
+      </div>
       <p className="mt-1 font-body text-body-sm text-on-surface-variant">Akun muse.ai milikmu. Login selalu kamu lakukan sendiri; AstaMesh tidak pernah meminta kata sandi.</p>
+      {auditSummary && (
+        <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">Hasil audit: {auditSummary}.</p>
+      )}
 
       {loginAvailable && (
         <details className="glass-soft mt-4 rounded-lg p-3.5">
@@ -586,12 +623,18 @@ export function MuseAccountsSection() {
 
       <ul className="mt-4 space-y-3">
         {accounts.map((a) => {
-          const busy = busyId === a.id || vpnBusy;
+          const busy = busyId === a.id || vpnBusy || auditing;
+          const chip = egressChip(a.egress.verdict);
+          const detailLines = egressDetailLines(a.egress.detail);
+          const egressText = egressSummaryText(a.egress);
           return (
             <li key={a.id} className="glass-soft rounded-lg p-3.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-label text-label-lg text-on-surface">{a.label}</span>
                 <Chip tone={MUSE_STATUS[a.status]?.tone ?? 'neutral'}>{MUSE_STATUS[a.status]?.label ?? a.status}</Chip>
+                <span title={detailLines.length > 0 ? detailLines.join('\n') : 'Jalankan Audit semua akun atau Tes koneksi untuk bukti egress 3 lapis.'}>
+                  <Chip tone={chip.tone}>{chip.label}</Chip>
+                </span>
                 {a.manualOnly && <Chip tone="neutral">Slot manual</Chip>}
                 {!a.manualOnly && a.status === 'connected' && (
                   <Chip tone="neutral">{a.sessionMode === 'cookie' ? 'Sesi cookie' : 'Profil server'}</Chip>
@@ -625,9 +668,25 @@ export function MuseAccountsSection() {
               {a.lastError && a.status !== 'connected' && (
                 <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">{a.lastError}</p>
               )}
+              {egressText && (
+                <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">{egressText}</p>
+              )}
+              {a.egress.verdict === 'leak' && (
+                <p role="alert" className="mt-1.5 font-body text-body-sm text-error">
+                  Egress bocor: browser akun ini keluar lewat IP langsung server, bukan proxy/VPN-nya. Perbaiki jaringan akun ini lalu jalankan Tes koneksi.
+                </p>
+              )}
               <details className="mt-2">
                 <summary className="cursor-pointer font-label text-label-sm text-on-surface-variant hover:text-on-surface">Lainnya</summary>
                 <div className="mt-1">
+                  {detailLines.length > 0 && (
+                    <div className="mt-2 font-body text-body-sm text-on-surface-variant">
+                      <div className="font-label text-label-sm">Bukti egress (leak-guard)</div>
+                      {detailLines.map((line) => (
+                        <div key={line}>{line}</div>
+                      ))}
+                    </div>
+                  )}
                   <MuseUsageSection accountId={a.id} />
                   <MuseNetworkSection key={vpnRevision} account={a} available={loginAvailable} disabled={busy} profiles={profiles} hasEnvProxy={hasEnvProxy} hasServerProxy={hasServerProxy} serverProxyInvalid={serverProxyInvalid}
                     onSaved={(updated) => setAccounts((list) => (list ?? []).map((x) => (x.id === updated.id ? updated : x)))}
@@ -1025,7 +1084,12 @@ function MuseNetworkSection({ account, available, disabled, profiles, hasEnvProx
     setResult('');
     try {
       const r = await s.client.testMuseNetwork(account.id);
-      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : r.mode === 'server-proxy' ? 'proxy server' : r.mode === 'proxy' ? 'proxy' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms`);
+      const chip = egressChip(r.verdict);
+      setResult(`IP keluar ${r.mode === 'vpn' ? 'VPN' : r.mode === 'server-proxy' ? 'proxy server' : r.mode === 'proxy' ? 'proxy' : 'langsung'} · ${r.egressIp} · ${r.elapsedMs} ms · leak-guard: ${chip.label}`);
+      // Tes koneksi kini audit 3 lapis: segarkan chip kartu akun.
+      const list = await s.client.listMuseAccounts().catch(() => null);
+      const updated = list?.find((x) => x.id === account.id);
+      if (updated) onSaved(updated);
     } catch (err) {
       setResult(`Tes gagal. ${(err as Error).message}`);
     } finally { setAction(null); }

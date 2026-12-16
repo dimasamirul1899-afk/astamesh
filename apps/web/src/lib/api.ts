@@ -375,7 +375,8 @@ export interface AstaClient {
   testMuseAccount(id: string): Promise<MuseAccount>;
   setMuseDefaultVpn(config: string | null): Promise<{ accounts: MuseAccount[]; hasDefaultVpn: boolean }>;
   updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
-  testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>;
+  testMuseNetwork(id: string): Promise<import('./types').MuseNetworkTestResult>;
+  auditAllMuseAccounts(): Promise<import('./types').MuseAuditAllResult>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
@@ -1227,6 +1228,9 @@ class EngineClient implements AstaClient {
 
   private mapMuseAccount(raw: Raw): MuseAccount {
     const network = (raw.network ?? {}) as Raw;
+    const egress = (raw.egress ?? {}) as Raw;
+    const detailRaw = (egress.detail ?? null) as Raw | null;
+    const ipOrNull = (v: unknown) => (typeof v === 'string' && v ? v : null);
     return {
       id: str(raw.id),
       label: str(raw.label),
@@ -1236,6 +1240,22 @@ class EngineClient implements AstaClient {
       lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
       createdAt: str(raw.createdAt),
+      egress: {
+        ip: ipOrNull(egress.ip),
+        verdict: egress.verdict === 'ok' || egress.verdict === 'leak' || egress.verdict === 'warn'
+          || egress.verdict === 'error' || egress.verdict === 'direct' ? egress.verdict : null,
+        checkedAt: typeof egress.checkedAt === 'string' ? egress.checkedAt : null,
+        detail: detailRaw ? {
+          directIp: ipOrNull(detailRaw.directIp),
+          routeIp: ipOrNull(detailRaw.routeIp),
+          browserIp: ipOrNull(detailRaw.browserIp),
+          mode: detailRaw.mode === 'direct' ? 'direct'
+            : detailRaw.mode === 'proxy' ? 'proxy'
+            : detailRaw.mode === 'server-proxy' ? 'server-proxy' : 'vpn',
+          ...(typeof detailRaw.error === 'string' ? { error: detailRaw.error } : {}),
+          ...(typeof detailRaw.warnedAt === 'string' ? { warnedAt: detailRaw.warnedAt } : {}),
+        } : null,
+      },
       network: {
         mode: network.mode === 'direct' ? 'direct'
           : network.mode === 'proxy' ? 'proxy'
@@ -1413,8 +1433,16 @@ class EngineClient implements AstaClient {
     return this.mapMuseAccount(r.account);
   }
 
-  async testMuseNetwork(id: string): Promise<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }> {
-    return this.req<{ mode: 'direct' | 'vpn' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>(`/api/muse-accounts/${id}/network/test`, {
+  async testMuseNetwork(id: string): Promise<import('./types').MuseNetworkTestResult> {
+    return this.req<import('./types').MuseNetworkTestResult>(`/api/muse-accounts/${id}/network/test`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
+  /** Audit leak-guard semua akun (berurutan di engine). */
+  async auditAllMuseAccounts(): Promise<import('./types').MuseAuditAllResult> {
+    return this.req<import('./types').MuseAuditAllResult>('/api/muse-accounts/audit-all', {
       method: 'POST',
       body: '{}',
     });

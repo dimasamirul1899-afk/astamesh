@@ -16,10 +16,11 @@
 // encrypted vault (and the profile in profile mode); they never appear
 // in API responses, UI, or logs.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
+import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseAuditEntry, type MuseEgressDetail, type MuseEgressInfo, type MuseEgressVerdict, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser, proxiedBrowserArgs } from './muse-manual-browser.js';
@@ -49,6 +50,7 @@ export type MuseErrorCode =
   | 'account_missing'
   | 'proxy_unreachable'
   | 'proxy_auth_failed'
+  | 'proxy_leak'
   | 'aborted'
   | 'unknown';
 
@@ -113,10 +115,70 @@ export function museErrorMessage(code: MuseErrorCode, detail?: string): string {
     account_missing: 'Akun Muse tidak ditemukan. Pilih akun lain di konfigurasi agent.',
     proxy_unreachable: proxyErrorMessage('proxy_unreachable'),
     proxy_auth_failed: proxyErrorMessage('proxy_auth_failed'),
+    proxy_leak: 'Egress akun Muse bocor: browser keluar lewat IP langsung server, bukan lewat proxy/VPN akun. Jalankan Tes koneksi / Audit semua akun, perbaiki jaringan akun ini, lalu coba lagi.',
     aborted: 'Run dibatalkan.',
     unknown: 'Brain Sesi Muse gagal.',
   };
   return detail ? `${base[code]} (${detail})` : base[code];
+}
+
+// ---------------------------------------------------------------- leak-guard
+
+export type MuseNetworkMode = 'direct' | 'vpn' | 'proxy' | 'server-proxy';
+
+/**
+ * Verdict leak-guard dari bukti egress 3 lapis (fungsi murni):
+ * - mode direct → `direct` (bukan bocor — pilihan pengguna);
+ * - probe browser/rute gagal → `error`;
+ * - IP browser == IP langsung dan ≠ IP rute → `leak` (Chromium keluar
+ *   tanpa proxy);
+ * - IP browser == IP rute dan ≠ IP langsung → `ok`;
+ * - selain itu → `warn` (rute berubah / IP proxy bergeser / rute tidak
+ *   mengubah IP keluar).
+ * Baseline langsung yang gagal tidak menggugurkan bukti browser==rute:
+ * kecocokan lapis 3 dengan lapis 2 adalah bukti utama jalur browser.
+ */
+export function egressVerdict(input: {
+  mode: MuseNetworkMode;
+  directIp: string | null;
+  routeIp: string | null;
+  browserIp: string | null;
+}): MuseEgressVerdict {
+  if (input.mode === 'direct') return 'direct';
+  const { directIp, routeIp, browserIp } = input;
+  if (!browserIp || !routeIp) return 'error';
+  if (browserIp === directIp && browserIp !== routeIp) return 'leak';
+  if (browserIp === routeIp && browserIp !== directIp) return 'ok';
+  return 'warn';
+}
+
+/**
+ * Kandidat URL cek IP egress: env eksplisit menang; selain itu fallback
+ * berurutan ipify → icanhazip → ifconfig.me (pola Ternak Muse).
+ */
+export function egressUrlCandidates(env: NodeJS.ProcessEnv): string[] {
+  const explicit = env.ASTAMESH_MUSE_EGRESS_URL?.trim() || env.ASTAMESH_PROXY_EGRESS_URL?.trim();
+  if (explicit) return [explicit];
+  return [
+    'https://api.ipify.org?format=json',
+    'https://icanhazip.com',
+    'https://ifconfig.me/ip',
+  ];
+}
+
+/** Ambil IP dari body respons cek IP (JSON {ip} atau teks polos). */
+export function extractEgressIp(body: string): string | null {
+  const text = body.trim();
+  try {
+    const parsed = JSON.parse(text) as { ip?: unknown };
+    if (typeof parsed.ip === 'string' && isIP(parsed.ip)) return parsed.ip;
+  } catch { /* teks polos */ }
+  return isIP(text) ? text : null;
+}
+
+/** Mode gerbang leak-guard: bawaan `warn` (peringatan saja). */
+export function leakGuardMode(env: NodeJS.ProcessEnv): 'warn' | 'block' {
+  return env.ASTAMESH_LEAK_GUARD?.trim().toLowerCase() === 'block' ? 'block' : 'warn';
 }
 
 // ---------------------------------------------------------------- cookies
@@ -419,6 +481,16 @@ export interface MuseManagerOptions {
   log?: (msg: string) => void;
   /** Poll interval for DOM settle checks (tests shrink this). */
   pollMs?: number;
+  /**
+   * Probe egress audit leak-guard (tes menyuntikkan mock). Tanpa
+   * override: lapis 1 = fetch langsung server, lapis 2 = measureRoute,
+   * lapis 3 = probe Chromium efemeral lewat rute akun.
+   */
+  egressProbes?: {
+    direct?: () => Promise<string>;
+    route?: (accountId: string) => Promise<string>;
+    browser?: (accountId: string) => Promise<string>;
+  };
 }
 
 export interface MuseSendOptions {
@@ -466,6 +538,10 @@ interface AccountRow {
   network_mode: string;
   session_mode?: string | null;
   proxy_profile_id?: string | null;
+  egress_ip?: string | null;
+  egress_verdict?: string | null;
+  egress_checked_at?: string | null;
+  egress_detail?: string | null;
 }
 
 // Reserved, non-agent namespace. Generic brain API key lookups also read
@@ -588,7 +664,12 @@ export function findChromiumPath(
 export class MuseSessionManager {
   private readonly vpn = new MuseVpn();
   readonly proxies: ProxyProfiles;
-  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number }>>();
+  private testing = new Map<string, Promise<{ mode: 'vpn' | 'direct' | 'proxy' | 'server-proxy'; egressIp: string; elapsedMs: number; verdict: MuseEgressVerdict; directIp: string | null; routeIp: string | null; browserIp: string | null; checkedAt: string; detail: MuseEgressDetail }>>();
+  /** Audit leak-guard yang sedang berjalan per akun (dedupe). */
+  private auditing = new Map<string, Promise<{ entry: MuseAuditEntry; routeError: unknown; checkedAt: string }>>();
+  /** Cache baseline IP langsung server (lapis 1), 5 menit per proses. */
+  private directEgressCache: { ip: string; at: number } | null = null;
+  private directEgressInflight: Promise<string> | null = null;
   private live = new Map<string, LiveSession>();
   private ephemeralOpen = new Set<string>();
   private launching = new Map<string, Promise<LiveSession>>();
@@ -793,6 +874,37 @@ export class MuseSessionManager {
     this.db.prepare('UPDATE muse_accounts SET session_mode = ? WHERE id = ?').run(mode, id);
   }
 
+  private networkModeOf(r: AccountRow): MuseNetworkMode {
+    return r.network_mode === 'direct' ? 'direct'
+      : r.network_mode === 'proxy' ? 'proxy'
+      : r.network_mode === 'server-proxy' ? 'server-proxy' : 'vpn';
+  }
+
+  private egressInfoOf(r: AccountRow): MuseEgressInfo {
+    let detail: MuseEgressDetail | null = null;
+    if (r.egress_detail) {
+      try {
+        const parsed = JSON.parse(r.egress_detail) as Partial<MuseEgressDetail>;
+        detail = {
+          directIp: typeof parsed.directIp === 'string' ? parsed.directIp : null,
+          routeIp: typeof parsed.routeIp === 'string' ? parsed.routeIp : null,
+          browserIp: typeof parsed.browserIp === 'string' ? parsed.browserIp : null,
+          mode: parsed.mode === 'direct' || parsed.mode === 'proxy' || parsed.mode === 'server-proxy' ? parsed.mode : 'vpn',
+          ...(typeof parsed.error === 'string' ? { error: parsed.error } : {}),
+          ...(typeof parsed.warnedAt === 'string' ? { warnedAt: parsed.warnedAt } : {}),
+        };
+      } catch { detail = null; }
+    }
+    const verdict = r.egress_verdict === 'ok' || r.egress_verdict === 'leak' || r.egress_verdict === 'warn'
+      || r.egress_verdict === 'error' || r.egress_verdict === 'direct' ? r.egress_verdict : null;
+    return {
+      ip: r.egress_ip ?? null,
+      verdict,
+      checkedAt: r.egress_checked_at ?? null,
+      detail,
+    };
+  }
+
   private toInfo(r: AccountRow): MuseAccountInfo {
     return {
       id: r.id,
@@ -804,13 +916,12 @@ export class MuseSessionManager {
       lastError: r.last_error,
       createdAt: r.created_at,
       network: {
-        mode: r.network_mode === 'direct' ? 'direct'
-          : r.network_mode === 'proxy' ? 'proxy'
-          : r.network_mode === 'server-proxy' ? 'server-proxy' : 'vpn',
+        mode: this.networkModeOf(r),
         profile: this.hasProfile(slotVpn(r.id)) ? 'slot'
           : r.user_id && this.hasDefaultVpn(r.user_id) ? 'default' : null,
         proxy: this.proxyInfoOf(r),
       },
+      egress: this.egressInfoOf(r),
     };
   }
 
@@ -823,7 +934,7 @@ export class MuseSessionManager {
   }
 
   private ensureIdle(id: string): void {
-    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) {
+    if (this.manualBrowser.isOpen(id) || this.live.has(id) || this.launching.has(id) || this.testing.has(id) || this.auditing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) {
       throw new MuseBrainError('busy', 'Tunggu tes selesai dan tutup browser slot sebelum mengubah jaringan.');
     }
   }
@@ -1064,13 +1175,316 @@ export class MuseSessionManager {
     }
   }
 
+  /**
+   * Tes koneksi akun = audit leak-guard 3 lapis. Field lama
+   * (mode/egressIp/elapsedMs) dipertahankan; kegagalan rute (proxy
+   * auth/unreachable, profil VPN hilang) tetap dilempar seperti
+   * sebelumnya setelah verdict error tersimpan.
+   */
   async testNetwork(id: string, userId: string) {
     const row = this.ownedRow(id, userId);
     const pending = this.testing.get(id);
     if (pending) return pending;
-    const test = this.measureRoute(row).finally(() => this.testing.delete(id));
+    const test = (async () => {
+      const { entry, routeError, checkedAt } = await this.runAuditDeduped(row);
+      if (routeError) throw routeError;
+      return {
+        mode: entry.detail.mode,
+        egressIp: entry.egressIp ?? '',
+        elapsedMs: entry.elapsedMs,
+        verdict: entry.verdict,
+        directIp: entry.detail.directIp,
+        routeIp: entry.detail.routeIp,
+        browserIp: entry.detail.browserIp,
+        checkedAt,
+        detail: entry.detail,
+      };
+    })().finally(() => this.testing.delete(id));
     this.testing.set(id, test);
     return test;
+  }
+
+  // ---- leak-guard: audit egress 3 lapis ----
+
+  /**
+   * Audit satu akun: lapis 1 IP langsung server (cache 5 menit),
+   * lapis 2 IP via rute akun (measureRoute), lapis 3 IP dari dalam
+   * Chromium efemeral lewat rute yang sama dengan jalur kirim.
+   * Hasil disimpan sebagai keadaan egress terakhir akun.
+   */
+  async auditAccount(id: string, userId: string): Promise<MuseAuditEntry> {
+    const row = this.ownedRow(id, userId);
+    return (await this.runAuditDeduped(row)).entry;
+  }
+
+  /**
+   * Audit semua akun pengguna, berurutan (satu probe Chromium per
+   * waktu agar VPS/proxy tidak kewalahan), plus cek sesi ringan per
+   * akun. Satu akun gagal tidak menggagalkan sisanya.
+   */
+  async auditAll(userId: string): Promise<{
+    accounts: MuseAuditEntry[];
+    summary: { total: number; ok: number; leak: number; warn: number; error: number; direct: number; expired: number };
+  }> {
+    const rows = this.db
+      .prepare('SELECT * FROM muse_accounts WHERE user_id = ? ORDER BY created_at ASC')
+      .all(userId) as unknown as AccountRow[];
+    const accounts: MuseAuditEntry[] = [];
+    for (const row of rows) {
+      let entry: MuseAuditEntry;
+      try {
+        entry = await this.auditAccount(row.id, userId);
+      } catch (err) {
+        entry = {
+          id: row.id,
+          label: row.label,
+          sessionStatus: (row.status as MuseAccountStatus) ?? 'error',
+          verdict: 'error',
+          egressIp: null,
+          elapsedMs: 0,
+          detail: {
+            directIp: null, routeIp: null, browserIp: null, mode: this.networkModeOf(row),
+            error: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300),
+          },
+        };
+      }
+      // Cek sesi ringan; slot manual tidak punya sesi brain untuk dicek.
+      if (existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER))) {
+        entry.sessionStatus = this.getAccount(row.id)?.status ?? entry.sessionStatus;
+      } else {
+        try {
+          entry.sessionStatus = (await this.quickCheck(row.id)).status;
+        } catch (err) {
+          entry.sessionStatus = this.getAccount(row.id)?.status ?? 'error';
+          entry.sessionError = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
+        }
+      }
+      accounts.push(entry);
+    }
+    const summary = { total: accounts.length, ok: 0, leak: 0, warn: 0, error: 0, direct: 0, expired: 0 };
+    for (const a of accounts) {
+      summary[a.verdict]++;
+      if (a.sessionStatus === 'expired') summary.expired++;
+    }
+    return { accounts, summary };
+  }
+
+  private runAuditDeduped(row: AccountRow): Promise<{ entry: MuseAuditEntry; routeError: unknown; checkedAt: string }> {
+    const pending = this.auditing.get(row.id);
+    if (pending) return pending;
+    const audit = this.runAudit(row).finally(() => this.auditing.delete(row.id));
+    this.auditing.set(row.id, audit);
+    return audit;
+  }
+
+  private async runAudit(row: AccountRow): Promise<{ entry: MuseAuditEntry; routeError: unknown; checkedAt: string }> {
+    const start = Date.now();
+    const mode = this.networkModeOf(row);
+    const errors: string[] = [];
+    const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+    // Lapis 2 dulu (rute akun): rute gagal → verdict error tanpa
+    // probe lain. Baseline + browser hanya bermakna di samping rute
+    // yang bekerja, dan urutan ini menjaga Tes koneksi tetap cepat
+    // gagal (proxy auth/unreachable, profil VPN hilang).
+    let routeIp: string | null = null;
+    let routeError: unknown = null;
+    try {
+      routeIp = this.opts.egressProbes?.route
+        ? await this.opts.egressProbes.route(row.id)
+        : (await this.measureRoute(row)).egressIp;
+    } catch (err) {
+      routeError = err;
+      errors.push(`rute: ${errText(err)}`);
+    }
+
+    let directIp: string | null = null;
+    let browserIp: string | null = null;
+    if (!routeError) {
+      // Lapis 1 (baseline langsung) dan lapis 3 (browser) sejajar.
+      const [direct, browser] = await Promise.all([
+        this.probeDirectEgress().then(
+          (ip) => ({ ip, err: null as unknown }),
+          (err: unknown) => ({ ip: null, err }),
+        ),
+        (this.opts.egressProbes?.browser
+          ? this.opts.egressProbes.browser(row.id)
+          : this.probeBrowserEgress(row)
+        ).then(
+          (ip) => ({ ip, err: null as unknown }),
+          (err: unknown) => ({ ip: null, err }),
+        ),
+      ]);
+      directIp = direct.ip;
+      if (direct.err) errors.push(`baseline langsung: ${errText(direct.err)}`);
+      browserIp = browser.ip;
+      if (browser.err) errors.push(`browser: ${errText(browser.err)}`);
+    }
+
+    const verdict = egressVerdict({ mode, directIp, routeIp, browserIp });
+    const detail: MuseEgressDetail = { directIp, routeIp, browserIp, mode };
+    if (verdict === 'error') {
+      detail.error = errors[0] ?? 'probe egress gagal';
+    } else if (verdict === 'leak') {
+      detail.error = 'IP browser sama dengan IP langsung server — Chromium keluar tanpa proxy/VPN akun.';
+    } else if (verdict === 'warn') {
+      detail.error = browserIp === routeIp
+        ? 'Rute tidak mengubah IP keluar (IP rute sama dengan IP langsung server).'
+        : 'IP browser tidak cocok dengan IP rute maupun IP langsung — rute berubah atau IP proxy bergeser.';
+    } else if (verdict === 'ok' && directIp === null && errors.length > 0) {
+      detail.error = `Baseline langsung gagal (${errors[0]}); bukti browser == rute tetap berlaku.`;
+    }
+    const egressIp = browserIp ?? routeIp ?? directIp;
+    const checkedAt = nowIso();
+    if (!this.closed) {
+      this.db
+        .prepare('UPDATE muse_accounts SET egress_ip = ?, egress_verdict = ?, egress_checked_at = ?, egress_detail = ? WHERE id = ?')
+        .run(egressIp, verdict, checkedAt, JSON.stringify(detail), row.id);
+    }
+    const entry: MuseAuditEntry = {
+      id: row.id,
+      label: row.label,
+      sessionStatus: row.status as MuseAccountStatus,
+      verdict,
+      egressIp,
+      elapsedMs: Date.now() - start,
+      detail,
+    };
+    return { entry, routeError, checkedAt };
+  }
+
+  /** Lapis 1: IP publik server tanpa rute, cache 5 menit per proses. */
+  private async probeDirectEgress(): Promise<string> {
+    if (this.opts.egressProbes?.direct) return this.opts.egressProbes.direct();
+    if (this.directEgressCache && Date.now() - this.directEgressCache.at < 5 * 60_000) {
+      return this.directEgressCache.ip;
+    }
+    if (this.directEgressInflight) return this.directEgressInflight;
+    const probe = (async () => {
+      let lastErr: unknown;
+      // Anggaran total 12 dtk: jaringan yang menghitamkan koneksi
+      // tidak boleh menahan audit berlama-lama.
+      const deadline = Date.now() + 12_000;
+      for (const url of egressUrlCandidates(this.env)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          const ip = await Promise.race([
+            fetchEgressIp(undefined, url),
+            new Promise<never>((_resolve, reject) => {
+              setTimeout(() => reject(new Error('probe IP langsung timeout')), remaining);
+            }),
+          ]);
+          this.directEgressCache = { ip, at: Date.now() };
+          return ip;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('probe IP langsung gagal');
+    })().finally(() => {
+      this.directEgressInflight = null;
+    });
+    this.directEgressInflight = probe;
+    return probe;
+  }
+
+  /**
+   * Lapis 3: IP yang benar-benar dilihat Chromium akun. Konteks
+   * efemeral tanpa cookie/profil akun — probe jaringan saja, dengan
+   * rute + argumen yang sama persis dengan jalur kirim.
+   */
+  private async probeBrowserEgress(row: AccountRow): Promise<string> {
+    let chromium: typeof import('playwright-core').chromium;
+    try {
+      chromium = (await import('playwright-core')).chromium;
+    } catch {
+      throw new MuseBrainError('unknown', 'playwright-core tidak tersedia di engine');
+    }
+    const target = existsSync(join(row.profile_dir, MANUAL_PROFILE_MARKER)) ? 'https://muse.ai/' : this.baseUrl();
+    const route = await this.prepareNetwork(row, target);
+    const executablePath = this.opts.chromiumPath ?? findChromiumPath(this.env);
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
+      });
+      const context = await browser.newContext({
+        ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
+      });
+      const page = await context.newPage();
+      const deadline = Date.now() + 20_000;
+      let lastErr: unknown;
+      for (const url of egressUrlCandidates(this.env)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: remaining });
+          const body = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+          const ip = extractEgressIp(body);
+          if (ip) return ip;
+          lastErr = new Error('respons cek IP dari browser tidak valid');
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('probe egress browser gagal');
+    } finally {
+      await browser?.close().catch(() => {});
+      await route?.close().catch(() => {});
+    }
+  }
+
+  /** Audit latar belakang (gerbang kirim menemukan verdict basi). */
+  private auditInBackground(id: string, userId?: string): void {
+    if (this.closed || !userId || this.auditing.has(id)) return;
+    void this.auditAccount(id, userId).catch((err) => {
+      this.log(`[muse] audit latar belakang akun ${id} gagal: ${String(err).slice(0, 200)}`);
+    });
+  }
+
+  /**
+   * Gerbang leak-guard di awal kirim. Mode bawaan `warn` (keputusan
+   * Bung): verdict leak diteruskan dengan peringatan tercatat
+   * (egress_detail.warnedAt + log server) dan audit latar belakang
+   * bila verdict basi >1 jam. `ASTAMESH_LEAK_GUARD=block` menolak
+   * kiriman akun bocor dengan proxy_leak. Mode direct tidak pernah
+   * digerbang.
+   */
+  private leakGuardGate(id: string): void {
+    if (this.closed) return;
+    const row = this.row(id);
+    if (!row || this.networkModeOf(row) === 'direct') return;
+    const checkedAt = row.egress_checked_at ? Date.parse(row.egress_checked_at) : NaN;
+    const stale = !Number.isFinite(checkedAt) || Date.now() - checkedAt > 3600_000;
+    if (row.egress_verdict === 'leak') {
+      if (leakGuardMode(this.env) === 'block') {
+        throw new MuseBrainError('proxy_leak', museErrorMessage('proxy_leak'));
+      }
+      this.log(
+        `[muse] PERINGATAN leak-guard: akun ${id} (${row.label}) verdict leak — kiriman diteruskan (mode warn). ` +
+        `IP browser ${this.egressInfoOf(row).detail?.browserIp ?? '?'} sama dengan IP langsung server; perbaiki proxy/VPN akun ini.`,
+      );
+      this.recordLeakWarning(row);
+    }
+    if (stale) this.auditInBackground(id, row.user_id ?? undefined);
+  }
+
+  /** Catat peringatan gerbang ke egress_detail tanpa menghapus 3 lapis. */
+  private recordLeakWarning(row: AccountRow): void {
+    try {
+      const detail: MuseEgressDetail = {
+        ...(this.egressInfoOf(row).detail ?? {
+          directIp: null, routeIp: null, browserIp: null, mode: this.networkModeOf(row),
+        }),
+        warnedAt: nowIso(),
+      };
+      this.db.prepare('UPDATE muse_accounts SET egress_detail = ? WHERE id = ?').run(JSON.stringify(detail), row.id);
+    } catch {
+      // Pencatatan peringatan tidak boleh menggagalkan kiriman.
+    }
   }
 
   private async measureRoute(row: AccountRow) {
@@ -2020,6 +2434,9 @@ export class MuseSessionManager {
   }
 
   private async doSend(id: string, prompt: string, opts: MuseSendOptions, provided?: LiveSession): Promise<string> {
+    // Gerbang leak-guard sebelum sesi browser dibuka (jalur send);
+    // sesi dari verify sudah terbuka, gerbang tetap menilai verdict.
+    this.leakGuardGate(id);
     const selectors = opts.selectors ?? DEFAULT_MUSE_SELECTORS;
     const timeoutMs = opts.timeoutMs ?? 240_000;
     const pollMs = this.opts.pollMs ?? 350;
@@ -2117,7 +2534,7 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = this.row(id, userId);
     if (!row) return false;
-    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
+    if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.auditing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
     const session = this.live.get(id);
@@ -2140,7 +2557,7 @@ export class MuseSessionManager {
     for (const abort of this.connectAbort.values()) abort.abort();
     this.connectAbort.clear();
     await this.manualBrowser.closeAll();
-    await Promise.allSettled([...this.testing.values(), ...this.launching.values()]);
+    await Promise.allSettled([...this.testing.values(), ...this.auditing.values(), ...this.launching.values()]);
     for (const session of this.live.values()) {
       await session.context.close().catch(() => {});
       await session.route?.close();

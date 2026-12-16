@@ -23,6 +23,20 @@ function suggestHandle(name: string): string {
   return slug ? `@${slug}` : '';
 }
 
+/** Peringatan leak-guard saat akun Muse terpilih egress-nya bocor. */
+function MuseLeakWarning({ account }: { account: MuseAccount | undefined }) {
+  if (!account || account.egress.verdict !== 'leak') return null;
+  return (
+    <p role="alert" className="flex items-start gap-1.5 font-body text-body-sm text-error">
+      <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0" />
+      <span>
+        Peringatan: egress akun ini terdeteksi bocor — browser keluar lewat IP langsung server, bukan proxy/VPN-nya.
+        Agent tetap bisa dibuat, tetapi perbaiki jaringan akun ini di panel Akun Muse agar akun tidak berjalan dari IP yang salah.
+      </span>
+    </p>
+  );
+}
+
 /**
  * Wizard Tambah Agent — satu jalur terpandu:
  * 1) jenis otak → 2) koneksi (login muncul di sini bila belum terhubung)
@@ -196,10 +210,11 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
                 <Field label="Akun Muse">
                   <select value={museAccountId} onChange={(e) => setMuseAccountId(e.target.value)} className={inputCls}>
                     {museAccounts.filter((a) => !a.manualOnly && a.status === 'connected').map((a) => (
-                      <option key={a.id} value={a.id}>{a.label} — Terhubung</option>
+                      <option key={a.id} value={a.id}>{a.label} — Terhubung{a.egress.verdict === 'leak' ? ' · egress bocor' : ''}</option>
                     ))}
                   </select>
                 </Field>
+                <MuseLeakWarning account={museAccounts.find((a) => a.id === museAccountId)} />
                 <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowMuseLogin(true)}>
                   Login akun lain
                 </button>
@@ -594,10 +609,11 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
               <Field label="Akun Muse">
                 <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputCls}>
                   {museAccounts.filter((a) => !a.manualOnly).map((a) => (
-                    <option key={a.id} value={a.id}>{a.label} — {a.status === 'connected' ? 'Terhubung' : 'Belum terhubung'}</option>
+                    <option key={a.id} value={a.id}>{a.label} — {a.status === 'connected' ? 'Terhubung' : 'Belum terhubung'}{a.egress.verdict === 'leak' ? ' · egress bocor' : ''}</option>
                   ))}
                 </select>
               </Field>
+              <MuseLeakWarning account={museAccounts.find((a) => a.id === accountId)} />
               <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
                 <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
                   <option value="side">Thread sampingan (disarankan)</option>

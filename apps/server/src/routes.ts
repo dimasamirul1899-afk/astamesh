@@ -253,7 +253,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.14.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.15.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -550,7 +550,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.14.0',
+    version: '0.15.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -974,6 +974,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
     accounts: muse.listAccounts(req.auth!.userId),
   }));
+
+  // Audit leak-guard semua akun pengguna (berurutan di engine):
+  // bukti egress 3 lapis + cek sesi per akun.
+  app.post('/api/muse-accounts/audit-all', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      return await muse.auditAll(req.auth!.userId);
+    } catch (err) {
+      return museFail(reply, err);
+    }
+  });
 
   app.post('/api/muse-accounts', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = createMuseAccountSchema.safeParse(req.body);

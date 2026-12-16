@@ -299,6 +299,58 @@ export interface MuseAccount {
   lastError: string | null;
   createdAt: string;
   network: MuseNetworkInfo;
+  /** Keadaan leak-guard egress terakhir (audit 3 lapis). */
+  egress: MuseEgressInfo;
+}
+
+/** Verdict leak-guard egress: ok/leak/warn/error/direct. */
+export type MuseEgressVerdict = 'ok' | 'leak' | 'warn' | 'error' | 'direct';
+
+/** Rincian 3 lapis bukti egress dari audit terakhir. */
+export interface MuseEgressDetail {
+  directIp: string | null;
+  routeIp: string | null;
+  browserIp: string | null;
+  mode: MuseNetworkInfo['mode'];
+  error?: string;
+  warnedAt?: string;
+}
+
+export interface MuseEgressInfo {
+  ip: string | null;
+  verdict: MuseEgressVerdict | null;
+  checkedAt: string | null;
+  detail: MuseEgressDetail | null;
+}
+
+/** Hasil tes koneksi akun: field lama + verdict 3 lapis. */
+export interface MuseNetworkTestResult {
+  mode: MuseNetworkInfo['mode'];
+  egressIp: string;
+  elapsedMs: number;
+  verdict: MuseEgressVerdict;
+  directIp: string | null;
+  routeIp: string | null;
+  browserIp: string | null;
+  checkedAt: string;
+  detail: MuseEgressDetail;
+}
+
+/** Satu baris hasil audit semua akun. */
+export interface MuseAuditEntry {
+  id: string;
+  label: string;
+  sessionStatus: MuseAccountStatus;
+  verdict: MuseEgressVerdict;
+  egressIp: string | null;
+  elapsedMs: number;
+  detail: MuseEgressDetail;
+  sessionError?: string;
+}
+
+export interface MuseAuditAllResult {
+  accounts: MuseAuditEntry[];
+  summary: { total: number; ok: number; leak: number; warn: number; error: number; direct: number; expired: number };
 }
 
 export interface MuseNetworkInfo {
