@@ -7,6 +7,7 @@ import { initials } from '../lib/format';
 import { createClient } from '../lib/api';
 import { UsageHistorySection } from './UsageHistory';
 import { TelegramLinkSection } from './TelegramLinkSection';
+import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
 import type { WorkspaceMember } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
@@ -232,6 +233,18 @@ export function SettingsView() {
 
         <section aria-label="Pemakaian agen" className={sectionCls}>
           <UsageHistorySection />
+        </section>
+
+        <section aria-label="Akun otak">
+          <h2 className="font-title text-title-md text-on-surface">Akun otak</h2>
+          <p className="mt-1 font-body text-body-sm text-on-surface-variant">
+            Perawatan akun otak agent milikmu: jaringan/proxy, audit egress, dan hapus akun.
+            Menghubungkan otak untuk agent baru dilakukan langsung di alur Tambah Agent; menghubungkan ulang agent lama ada di Edit agent.
+          </p>
+          <div className="mt-3 grid gap-4 xl:grid-cols-2">
+            <MuseAccountsSection />
+            <GeminiCliSection />
+          </div>
         </section>
 
         <section aria-label="Koneksi engine" className={sectionCls}>

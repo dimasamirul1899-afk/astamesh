@@ -762,8 +762,17 @@ class EngineClient implements AstaClient {
         emit({ type: 'agent.status', agentId: str(raw.agentId), status, aiState: status === 'busy' ? 'thinking' : 'idle' });
         break;
       }
+      case 'agent.created':
+        emit({ type: 'agent.created', agentId: str(raw.agentId) });
+        break;
+      case 'agent.updated':
+        emit({ type: 'agent.updated', agentId: str(raw.agentId) });
+        break;
       case 'agent.deleted':
         emit({ type: 'agent.deleted', agentId: str(raw.agentId), privateRoomIds: arr(raw.privateRoomIds).map((x) => str(x)) });
+        break;
+      case 'room.created':
+        emit({ type: 'room.created', roomId: str(raw.roomId) });
         break;
       case 'presence':
         for (const a of arr(raw.agents) as Raw[]) {

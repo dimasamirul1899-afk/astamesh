@@ -19,11 +19,19 @@ export function TelegramLinkSection() {
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const prevStatusRef = useRef<string | null>(null);
   const load = useCallback(async () => {
     try {
       const next = await s.client.telegramLinkStatus();
       setInfo(next);
       setError(null);
+      // Provision membuat agent + ruang di server; muat ulang state
+      // global saat tautan baru aktif agar daftar agent/ruang segar
+      // (event agent.created/room.created adalah jalur utama).
+      if (next.status === 'active' && prevStatusRef.current !== 'active') {
+        s.retryLoad();
+      }
+      prevStatusRef.current = next.status;
       return next;
     } catch (err) {
       setError((err as { message?: string }).message ?? 'Gagal memuat status tautan.');

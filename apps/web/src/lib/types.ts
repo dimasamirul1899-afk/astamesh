@@ -267,7 +267,10 @@ export type StreamEvent =
   | { type: 'message.delta'; messageId: string; roomId: string; agentId?: string; delta: string }
   | { type: 'message.done'; messageId: string; roomId: string; agentId?: string; outcome?: 'completed' | 'passed' | 'stopped' | 'failed'; finalMessageId?: string }
   | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
+  | { type: 'agent.created'; agentId: string }
+  | { type: 'agent.updated'; agentId: string }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
+  | { type: 'room.created'; roomId: string }
   | { type: 'task.updated'; task: Task }
   | { type: 'handoff.updated'; roomId: string; handoff: Handoff }
   | { type: 'member.paused'; roomId: string; agentId: string; paused: boolean }

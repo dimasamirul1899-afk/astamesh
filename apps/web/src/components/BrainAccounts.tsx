@@ -1,4 +1,6 @@
-// Panel akun brain login (Muse + Gemini CLI) — tampil di halaman Agent.
+// Panel akun brain login (Muse + Gemini CLI) — perawatan di
+// Pengaturan → Akun otak; koneksi otak agent baru terjadi di alur
+// Tambah Agent dan hubungkan ulang di Edit agent.
 // Keduanya bersifat per-user: setiap user menghubungkan akun miliknya
 // sendiri dan boleh punya beberapa akun. Akun user lain tidak pernah
 // terlihat atau bisa dipakai dari panel ini.
@@ -20,10 +22,12 @@ const sectionCls = 'glass-card rounded-lg p-5';
  * browser engine ditayangkan ke sini (login jarak jauh) sehingga user
  * login langsung di jendela itu tanpa menempel cookie.
  */
-export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }: {
+export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, preferredAccountId }: {
   brainAccounts: MuseAccount[];
   onConnected: (account: MuseAccount) => void;
   onAccountsChanged?: (accounts: MuseAccount[]) => void;
+  /** Akun terputus yang ingin dihubungkan ulang (mis. dari form Edit agent). */
+  preferredAccountId?: string;
 }) {
   const s = useStore();
   const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
@@ -90,7 +94,10 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged }:
   };
 
   const ensureAccount = async (): Promise<MuseAccount> => {
-    let account = pending ?? brainAccounts.find((a) => a.status !== 'connected') ?? null;
+    let account = pending
+      ?? brainAccounts.find((a) => a.id === preferredAccountId && a.status !== 'connected')
+      ?? brainAccounts.find((a) => a.status !== 'connected')
+      ?? null;
     if (!account) {
       const n = brainAccounts.length + 1;
       account = await s.client.createMuseAccount(n > 1 ? `Akun Muse ${n}` : 'Akun Muse', 'brain');

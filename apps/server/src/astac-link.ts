@@ -66,7 +66,7 @@ export type VerifyResult =
   | { ok: false; error: 'invalid_code' | 'expired' | 'already_linked' | 'telegram_taken' };
 
 export type ProvisionResult =
-  | { ok: true; agentId: string; agentName: string }
+  | { ok: true; agentId: string; agentName: string; roomId: string | null; workspaceId: string }
   | { ok: false; status: number; error: string };
 
 export type PreflightResult =
@@ -252,14 +252,21 @@ export class AstacService {
     if (existing && existing.source === ASTAC_FREE_SOURCE) {
       this.setLinkStatus(input.meshUserId, 'active');
       void this.checkDeepSeekBalanceOnce().catch(() => {});
-      return { ok: true, agentId: existing.id, agentName: existing.displayName };
+      const roomRow = this.db.prepare('SELECT id FROM rooms WHERE private_agent_id = ? ORDER BY created_at LIMIT 1').get(existing.id) as Row | undefined;
+      return {
+        ok: true,
+        agentId: existing.id,
+        agentName: existing.displayName,
+        roomId: roomRow ? String(roomRow.id) : null,
+        workspaceId: existing.workspaceId,
+      };
     }
 
     const workspaces = listWorkspacesForUser(this.db, input.meshUserId);
     const workspace = workspaces.find((w) => w.role === 'owner') ?? workspaces[0];
     if (!workspace) return { ok: false, status: 409, error: 'no_workspace' };
 
-    const agent = tx(this.db, () => {
+    const provisioned = tx(this.db, () => {
       let handle = 'asta-free';
       let n = 2;
       while (getAgentByHandle(this.db, workspace.id, handle)) handle = `asta-free-${n++}`;
@@ -300,10 +307,16 @@ export class AstacService {
       addMember(this.db, room.id, created.id, 'member', true);
       this.db.prepare('UPDATE astac_links SET status = ?, agent_id = ?, updated_at = ? WHERE user_id = ?')
         .run('active', created.id, this.nowIso(), input.meshUserId);
-      return created;
+      return { agent: created, roomId: room.id };
     });
     void this.checkDeepSeekBalanceOnce().catch(() => {});
-    return { ok: true, agentId: agent.id, agentName: agent.displayName };
+    return {
+      ok: true,
+      agentId: provisioned.agent.id,
+      agentName: provisioned.agent.displayName,
+      roomId: provisioned.roomId,
+      workspaceId: workspace.id,
+    };
   }
 
   disable(meshUserId: string): void {

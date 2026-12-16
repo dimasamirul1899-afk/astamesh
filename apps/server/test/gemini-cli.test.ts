@@ -273,7 +273,7 @@ describe('GeminiCliService + fixture', () => {
     const bad = await svcOut.test();
     expect(bad.ok).toBe(false);
     expect(bad.code).toBe('not_logged_in');
-    expect(bad.detail).toContain('Akun Gemini');
+    expect(bad.detail).toContain('Edit agent');
   });
 });
 
@@ -628,7 +628,7 @@ describe('E2E fixture gemini-cli', () => {
         );
         return found ?? null;
       });
-      expect(messageTextOf(errMsg)).toContain('Akun Gemini');
+      expect(messageTextOf(errMsg)).toContain('Edit agent');
     } finally {
       writeFileSync(modeFile, 'ok');
     }

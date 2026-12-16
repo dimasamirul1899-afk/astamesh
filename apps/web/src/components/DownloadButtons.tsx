@@ -152,37 +152,3 @@ export function SidebarDownloads({ baseUrl, rail }: { baseUrl: string; rail: boo
   );
 }
 
-/** Tautan unduh ringkas di bawah form layar masuk. Kosong → tidak dirender. */
-export function ConnectDownloads({ baseUrl }: { baseUrl: string }) {
-  const info = useDownloads(baseUrl);
-  if (info.files.length === 0) return null;
-  const ordered = [...primaryOrder, 'linux-deb' as const]
-    .map((p) => info.files.find((f) => f.platform === p))
-    .filter((f): f is DownloadFileInfo => !!f);
-
-  return (
-    <div className="mt-4 glass-soft rounded-xl px-4 py-3">
-      <p className="flex items-center gap-2 font-label text-label-lg text-on-surface">
-        <Download size={15} aria-hidden /> Unduh Aplikasi{info.version ? ` · v${info.version}` : ''}
-      </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        {ordered.map((f) => {
-          const Icon = platformIcon(f.platform);
-          return (
-            <a
-              key={f.platform}
-              href={hrefFor(baseUrl, f)}
-              download={f.file}
-              aria-label={`Unduh AstaMesh untuk ${platformName(f.platform)} (${fmtBytes(f.size)})`}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-md glass-soft px-3 font-label text-label-lg text-on-surface transition-colors duration-[var(--motion-state)] hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <Icon size={15} aria-hidden />
-              {platformName(f.platform)}
-              <span className="font-mono text-mono-sm text-on-surface-variant tnum">{fmtBytes(f.size)}</span>
-            </a>
-          );
-        })}
-      </div>
-    </div>
-  );
-}

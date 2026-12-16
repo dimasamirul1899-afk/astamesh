@@ -47,7 +47,10 @@ export type StreamEvent =
       finalMessageId?: string;
     }
   | { type: 'agent.status'; agentId: string; status: AgentStatus }
+  | { type: 'agent.created'; agentId: string }
+  | { type: 'agent.updated'; agentId: string }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
+  | { type: 'room.created'; roomId: string }
   | { type: 'task.updated'; roomId: string; task: Task }
   | { type: 'handoff.updated'; roomId: string; handoff: Handoff }
   | { type: 'member.paused'; roomId: string; agentId: string; paused: boolean }

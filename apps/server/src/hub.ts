@@ -193,6 +193,19 @@ export class Hub implements ToolHost {
     this.emit({ type: 'agent.deleted', agentId, privateRoomIds }, workspaceId);
   }
 
+  /** Agent baru (termasuk provision ASTA Free dari bot) — klien memuat ulang state. */
+  announceAgentCreated(agentId: string, workspaceId: string): void {
+    this.emit({ type: 'agent.created', agentId }, workspaceId);
+  }
+
+  announceAgentUpdated(agentId: string, workspaceId: string): void {
+    this.emit({ type: 'agent.updated', agentId }, workspaceId);
+  }
+
+  announceRoomCreated(roomId: string, workspaceId: string): void {
+    this.emit({ type: 'room.created', roomId }, workspaceId);
+  }
+
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
     const room = getRoom(this.db, roomId);
     if (!room) throw new Error('room tidak ditemukan');

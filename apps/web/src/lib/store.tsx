@@ -343,6 +343,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         if (e.status === 'online') refreshUsage();
         break;
+      case 'agent.created':
+      case 'agent.updated':
+      case 'room.created':
+        // Agent/ruang baru (mis. provision ASTA Free dari bot) tidak
+        // membawa payload penuh — muat ulang state agar daftar agent
+        // dan ruang langsung segar tanpa refresh manual.
+        reloadRef.current();
+        break;
       case 'agent.deleted': {
         setAgents((as) => as.filter((a) => a.id !== e.agentId));
         const gone = new Set(e.privateRoomIds);

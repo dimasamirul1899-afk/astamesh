@@ -273,7 +273,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.1' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -570,7 +570,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.16.0',
+    version: '0.16.1',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -636,6 +636,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!meshUserId || !telegramId) return fail(reply, 400, 'invalid_request');
     const result = astac.provision({ meshUserId, telegramId });
     if (!result.ok) return fail(reply, result.status, result.error);
+    // Provision terjadi di luar sesi UI pengguna — siarkan agar daftar
+    // agent & ruang di klien yang sedang terbuka langsung segar.
+    hub.announceAgentCreated(result.agentId, result.workspaceId);
+    if (result.roomId) hub.announceRoomCreated(result.roomId, result.workspaceId);
     return { agent_id: result.agentId, agent_name: result.agentName };
   });
 
@@ -643,7 +647,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const body = (req.body ?? {}) as { mesh_user_id?: unknown };
     const meshUserId = typeof body.mesh_user_id === 'string' ? body.mesh_user_id : '';
     if (!meshUserId) return fail(reply, 400, 'invalid_request');
+    const link = astac.getLink(meshUserId);
     astac.disable(meshUserId);
+    if (link?.agentId) {
+      const agent = getAgent(db, link.agentId);
+      if (agent) hub.announceAgentUpdated(agent.id, agent.workspaceId);
+    }
     return { ok: true };
   });
 
@@ -738,6 +747,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (policyError) return fail(reply, parsed.data.brainType === 'cli' ? 403 : 400, policyError);
     try {
       const agent = createAgent(db, { ...parsed.data, workspaceId: req.auth!.workspaceId, userId: req.auth!.userId });
+      hub.announceAgentCreated(agent.id, req.auth!.workspaceId);
       return reply.code(201).send({ agent: serializeAgent(agent) });
     } catch (err) {
       return fail(reply, 409, `gagal membuat agent: ${String(err)}`);
@@ -898,6 +908,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         typeof nextConfig.apiKeySecret === 'string' ? nextConfig.apiKeySecret : 'api_key';
       vault.setSecret(db, id, secretName, parsed.data.apiKey);
     }
+    hub.announceAgentUpdated(agent.id, req.auth!.workspaceId);
     return { agent: serializeAgent(agent) };
   });
 
@@ -1501,6 +1512,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     for (const id of parsed.data.memberIds) {
       if (agentInWs(req, id)) addMember(db, room.id, id, 'member', true);
     }
+    hub.announceRoomCreated(room.id, req.auth!.workspaceId);
     return reply.code(201).send({ room, members: listMembers(db, room.id) });
   });
 

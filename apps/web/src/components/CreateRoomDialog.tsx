@@ -101,7 +101,7 @@ export function CreateRoomDialog({ open, onOpenChange }: { open: boolean; onOpen
             ) : (
               <>
                 <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-                  Belum ada agent Sesi Muse milikmu yang terhubung. Hubungkan akun Muse dan buat agent Sesi Muse dulu di halaman Agent.
+                  Belum ada agent Sesi Muse milikmu yang terhubung. Buat agent Sesi Muse lewat Tambah Agent di halaman Agent — login Muse ada di alur itu.
                 </p>
                 <Button size="sm" variant="secondary" className="mt-2.5" onClick={() => { setOpen(false); s.setView('agents'); }}>
                   Buka halaman Agent

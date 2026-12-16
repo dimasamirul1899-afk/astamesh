@@ -45,7 +45,7 @@ export function geminiCliErrorMessage(code: GeminiCliErrorCode, detail?: string)
     not_installed:
       'Gemini CLI belum terpasang di mesin engine. Pasang dengan: npm i -g @google/gemini-cli',
     not_logged_in:
-      'Gemini CLI belum login. Login lewat halaman Agent → Akun Gemini (CLI), lalu coba lagi.',
+      'Gemini CLI belum login. Login lewat Edit agent (akun Gemini CLI) atau Pengaturan → Akun otak, lalu coba lagi.',
     quota_exhausted:
       'Kuota Gemini akun login habis atau kena rate limit. Run ditunda sampai kuota pulih.',
     timeout: 'Gemini CLI tidak menyelesaikan jawaban dalam batas waktu.',

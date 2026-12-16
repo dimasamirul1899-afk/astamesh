@@ -3,7 +3,7 @@ import { AlertTriangle, Check, ChevronLeft, Copy, KeyRound, MessageCircle, Penci
 import { useStore } from '../lib/store';
 import { Avatar, Button, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import type { Agent, GeminiCliAccount, MuseAccount } from '../lib/types';
-import { GeminiCliSection, MuseAccountsSection, MuseLoginFlow } from './BrainAccounts';
+import { MuseLoginFlow } from './BrainAccounts';
 
 import { detectPreset, presetHint, presetModelPlaceholder, presetModels, presetValues } from '../lib/api-presets';
 import type { ApiPreset } from '../lib/api-presets';
@@ -31,7 +31,7 @@ function MuseLeakWarning({ account }: { account: MuseAccount | undefined }) {
       <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0" />
       <span>
         Peringatan: egress akun ini terdeteksi bocor — browser keluar lewat IP langsung server, bukan proxy/VPN-nya.
-        Agent tetap bisa dibuat, tetapi perbaiki jaringan akun ini di panel Akun Muse agar akun tidak berjalan dari IP yang salah.
+        Agent tetap bisa dibuat, tetapi perbaiki jaringan akun ini di Pengaturan → Akun otak agar akun tidak berjalan dari IP yang salah.
       </span>
     </p>
   );
@@ -64,6 +64,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
   const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
   const [geminiAccountId, setGeminiAccountId] = useState('');
   const [geminiLabel, setGeminiLabel] = useState('');
+  const [showGeminiCreate, setShowGeminiCreate] = useState(false);
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiNote, setGeminiNote] = useState('');
   const [copied, setCopied] = useState(false);
@@ -118,6 +119,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
       setGeminiAccounts((list) => [...list, acc]);
       setGeminiAccountId(acc.id);
       setGeminiLabel('');
+      setShowGeminiCreate(false);
       setGeminiNote('Akun dibuat. Jalankan perintah login di terminal mesin engine, lalu klik Tes.');
     } catch (err) {
       s.toast((err as Error).message ?? 'Gagal membuat akun Gemini CLI.', 'error');
@@ -216,7 +218,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
                 </Field>
                 <MuseLeakWarning account={museAccounts.find((a) => a.id === museAccountId)} />
                 <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowMuseLogin(true)}>
-                  Login akun lain
+                  Hubungkan akun lain / hubungkan ulang
                 </button>
               </>
             ) : (
@@ -245,13 +247,30 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
                 <Button variant="primary" disabled={geminiBusy} onClick={() => void createGeminiAccount()}>Buat akun</Button>
               </div>
             ) : (
-              <Field label="Akun Gemini CLI">
-                <select value={geminiAccountId} onChange={(e) => setGeminiAccountId(e.target.value)} className={inputCls}>
-                  {geminiAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>{a.label}{a.status.loggedIn ? ' — Terhubung' : ' — belum login'}</option>
-                  ))}
-                </select>
-              </Field>
+              <>
+                <Field label="Akun Gemini CLI">
+                  <select value={geminiAccountId} onChange={(e) => setGeminiAccountId(e.target.value)} className={inputCls}>
+                    {geminiAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>{a.label}{a.status.loggedIn ? ' — Terhubung' : ' — belum login'}</option>
+                    ))}
+                  </select>
+                </Field>
+                {showGeminiCreate ? (
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-48 flex-1">
+                      <Field label="Nama akun Gemini CLI baru">
+                        <input value={geminiLabel} onChange={(e) => setGeminiLabel(e.target.value)} className={inputCls} placeholder="Akun Gemini" />
+                      </Field>
+                    </div>
+                    <Button variant="primary" disabled={geminiBusy} onClick={() => void createGeminiAccount()}>Buat akun</Button>
+                    <Button variant="ghost" disabled={geminiBusy} onClick={() => setShowGeminiCreate(false)}>Batal</Button>
+                  </div>
+                ) : (
+                  <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowGeminiCreate(true)}>
+                    Buat akun Gemini CLI lain
+                  </button>
+                )}
+              </>
             )}
             {geminiSelected && !geminiSelected.status.installed && (
               <p className="font-body text-body-sm text-on-surface-variant">
@@ -454,6 +473,12 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
   const [deleting, setDeleting] = useState(false);
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
+  const [showMuseLogin, setShowMuseLogin] = useState(false);
+  const [geminiLabel, setGeminiLabel] = useState('');
+  const [showGeminiCreate, setShowGeminiCreate] = useState(false);
+  const [geminiBusy, setGeminiBusy] = useState(false);
+  const [geminiNote, setGeminiNote] = useState('');
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -465,6 +490,34 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
     }
     return () => { alive = false; };
   }, [s.client, brainType]);
+
+  const geminiSelected = geminiAccounts.find((a) => a.id === accountId);
+
+  const createGeminiAccount = async () => {
+    setGeminiBusy(true);
+    try {
+      const acc = await s.client.createGeminiAccount(geminiLabel.trim() || 'Akun Gemini');
+      setGeminiAccounts((list) => [...list, acc]);
+      setAccountId(acc.id);
+      setGeminiLabel('');
+      setShowGeminiCreate(false);
+      setGeminiNote('Akun dibuat. Jalankan perintah login di terminal mesin engine, lalu klik Tes.');
+    } catch (err) {
+      s.toast((err as Error).message ?? 'Gagal membuat akun Gemini CLI.', 'error');
+    } finally { setGeminiBusy(false); }
+  };
+
+  const testGeminiAccount = async () => {
+    if (!geminiSelected) return;
+    setGeminiBusy(true);
+    try {
+      const { result, status } = await s.client.testGeminiAccount(geminiSelected.id);
+      setGeminiAccounts((list) => list.map((a) => (a.id === geminiSelected.id ? { ...a, status } : a)));
+      setGeminiNote(result.detail);
+    } catch (err) {
+      setGeminiNote((err as Error).message ?? 'Tes gagal dijalankan.');
+    } finally { setGeminiBusy(false); }
+  };
 
   const applyApiPreset = (preset: ApiPreset) => {
     setApiPreset(preset);
@@ -614,6 +667,22 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
                 </select>
               </Field>
               <MuseLeakWarning account={museAccounts.find((a) => a.id === accountId)} />
+              {museAccounts.find((a) => a.id === accountId)?.status === 'connected' && !showMuseLogin ? (
+                <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowMuseLogin(true)}>
+                  Hubungkan akun lain / hubungkan ulang
+                </button>
+              ) : (
+                <MuseLoginFlow
+                  brainAccounts={museAccounts.filter((a) => !a.manualOnly)}
+                  preferredAccountId={accountId || undefined}
+                  onAccountsChanged={setMuseAccounts}
+                  onConnected={(account) => {
+                    setMuseAccounts((list) => [...list.filter((a) => a.id !== account.id), account]);
+                    setAccountId(account.id);
+                    setShowMuseLogin(false);
+                  }}
+                />
+              )}
               <Field label="Mode thread" hint="Thread sampingan memulai obrolan baru tiap run agar tidak mencemari obrolan utama akun.">
                 <select value={threadMode} onChange={(e) => setThreadMode(e.target.value as 'side' | 'main')} className={inputCls}>
                   <option value="side">Thread sampingan (disarankan)</option>
@@ -631,6 +700,46 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
                   ))}
                 </select>
               </Field>
+              {geminiSelected && !geminiSelected.status.installed && (
+                <p className="font-body text-body-sm text-on-surface-variant">
+                  Gemini CLI belum terpasang di mesin engine. Pasang dengan <code className="font-mono text-mono-sm">npm i -g @google/gemini-cli</code>.
+                </p>
+              )}
+              {geminiSelected?.status.installed && !geminiSelected.status.loggedIn && (
+                <div className="space-y-2">
+                  <p className="font-body text-body-sm text-on-surface-variant">Jalankan perintah ini di terminal mesin engine, selesaikan login Google, lalu klik Tes.</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="glass-soft rounded-md px-2 py-1 font-mono text-mono-sm text-on-surface">{geminiSelected.status.loginCommand}</code>
+                    <Button size="sm" variant="ghost" onClick={() => {
+                      void navigator.clipboard.writeText(geminiSelected.status.loginCommand).then(() => {
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      }).catch(() => s.toast('Gagal menyalin perintah.', 'error'));
+                    }}>
+                      <Copy size={13} aria-hidden /> {copied ? 'Tersalin' : 'Salin'}
+                    </Button>
+                    <Button size="sm" variant="primary" disabled={geminiBusy} onClick={() => void testGeminiAccount()}>
+                      {geminiBusy ? 'Menguji…' : 'Sudah login — Tes'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {showGeminiCreate ? (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-48 flex-1">
+                    <Field label="Nama akun Gemini CLI baru">
+                      <input value={geminiLabel} onChange={(e) => setGeminiLabel(e.target.value)} className={inputCls} placeholder="Akun Gemini" />
+                    </Field>
+                  </div>
+                  <Button variant="primary" disabled={geminiBusy} onClick={() => void createGeminiAccount()}>Buat akun</Button>
+                  <Button variant="ghost" disabled={geminiBusy} onClick={() => setShowGeminiCreate(false)}>Batal</Button>
+                </div>
+              ) : (
+                <button type="button" className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface" onClick={() => setShowGeminiCreate(true)}>
+                  Buat akun Gemini CLI lain
+                </button>
+              )}
+              {geminiNote && <p role="status" className="font-body text-body-sm text-on-surface-variant">{geminiNote}</p>}
               <Field label="Model (opsional)" hint="Kosongkan untuk model bawaan Gemini CLI.">
                 <input value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="Contoh: gemini-2.5-flash" />
               </Field>
@@ -828,15 +937,6 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
             ))}
           </div>
         )}
-
-        <section aria-label="Kelola akun" className="mt-8">
-          <h2 className="font-title text-title-md text-on-surface">Kelola akun</h2>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Akun otak agent milikmu. Membuat agent cukup lewat tombol Tambah agent di atas.</p>
-          <div className="mt-3 grid gap-4 xl:grid-cols-2">
-            <MuseAccountsSection />
-            <GeminiCliSection />
-          </div>
-        </section>
       </div>
       {adding && <AddAgentWizard onDone={() => setAdding(false)} />}
       {editing && <EditAgentForm agent={editing} onDone={() => setEditing(null)} />}

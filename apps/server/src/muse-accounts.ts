@@ -107,7 +107,7 @@ export function classifyMuseError(input: {
 
 export function museErrorMessage(code: MuseErrorCode, detail?: string): string {
   const base: Record<MuseErrorCode, string> = {
-    session_expired: 'Sesi Muse kedaluwarsa. Hubungkan ulang akun di halaman Agent → Akun Muse.',
+    session_expired: 'Sesi Muse kedaluwarsa. Hubungkan ulang lewat Edit agent atau Pengaturan → Akun otak.',
     quota_exhausted: 'Kuota akun Muse habis. Run ditunda sampai kuota pulih atau akun diganti.',
     busy: 'Muse sedang sibuk / kena rate limit. Coba lagi sebentar lagi.',
     warming: 'Muse tidak menjawab (kemungkinan cold start). Coba kirim lagi.',

@@ -13,7 +13,6 @@ import {
   verifyEmailToken,
 } from '../lib/api';
 import { TurnstileWidget, type TurnstileHandle } from './Turnstile';
-import { ConnectDownloads } from './DownloadButtons';
 
 type Tab = 'masuk' | 'daftar';
 type Mode = 'auth' | 'forgot' | 'forgot-sent';
@@ -41,17 +40,12 @@ function GoogleIcon() {
   );
 }
 
-function AuthHeader() {
+function AuthBrand() {
   return (
-    <>
-      <div className="flex items-center gap-2.5">
-        <Logo size={36} />
-        <h1 className="font-headline text-headline-md text-on-surface">AstaMesh</h1>
-      </div>
-      <p className="mt-2 font-body text-body-sm text-on-surface-variant">
-        Workspace tempat agent-agent Anda bekerja dalam satu ruang. Masuk dengan email Anda, atau buat akun baru — workspace pribadi Anda langsung siap dipakai.
-      </p>
-    </>
+    <div className="flex items-center justify-center gap-2.5">
+      <Logo size={36} />
+      <h1 className="font-headline text-headline-md text-on-surface">AstaMesh</h1>
+    </div>
   );
 }
 
@@ -123,28 +117,11 @@ export function ConnectScreen({ notice }: { notice?: string }) {
   const submitDisabled = busy || (needsTurnstile && !turnstileToken);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center px-4 py-10 sm:px-6 lg:px-10">
-      <div className="grid w-full max-w-6xl items-center gap-8 lg:grid-cols-[1fr_440px] lg:gap-14">
-        <section className="hidden lg:block" aria-label="Tentang AstaMesh">
-          <AuthHeader />
-          <ul className="mt-8 space-y-3">
-            {[
-              ['Otak agent pilihanmu', 'Sesi Muse, GPT lewat Codex, Gemini CLI, API model, atau CLI lokal — tiap agent dengan otaknya sendiri.'],
-              ['Handoff terstruktur', 'Agent meneruskan tugas dengan kontrak dan bukti; verifier independen menutup pekerjaan.'],
-              ['Memori bersama', 'Keputusan dan hasil kerja tersimpan berlapis, bisa dicari semua agent di workspace.'],
-            ].map(([title, body]) => (
-              <li key={title} className="glass-card rounded-lg p-4">
-                <p className="font-title text-title-md text-on-surface">{title}</p>
-                <p className="mt-1 font-body text-body-sm text-on-surface-variant">{body}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <div className="w-full max-w-md justify-self-center lg:max-w-none">
-          <div className="lg:hidden"><AuthHeader /></div>
-
+    <main className="flex min-h-dvh items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
+      <div className="w-full max-w-md">
         {mode === 'forgot-sent' ? (
-          <div className="mt-5 space-y-4 glass-auth rounded-xl p-6">
+          <div className="space-y-4 glass-auth rounded-xl p-6 sm:p-8">
+            <AuthBrand />
             <p className="flex items-start gap-2 font-body text-body-sm text-on-surface-variant">
               <MailCheck size={17} className="mt-0.5 shrink-0 text-success" aria-hidden />
               Bila email terdaftar, tautan reset sudah dikirim. Periksa kotak masuk (dan folder spam), lalu buka tautannya untuk membuat kata sandi baru. Tautan berlaku 1 jam.
@@ -154,7 +131,8 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             </Button>
           </div>
         ) : (
-          <form className="mt-5 space-y-4 glass-auth rounded-xl p-6" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <form className="space-y-4 glass-auth rounded-xl p-6 sm:p-8" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <AuthBrand />
             {mode === 'auth' && !showPassphrase && (
               <div className="glass-soft flex gap-1 rounded-md p-1" role="tablist" aria-label="Masuk atau daftar">
                 {tabBtn('masuk', 'Masuk')}
@@ -253,9 +231,6 @@ export function ConnectScreen({ notice }: { notice?: string }) {
             </div>
           </form>
         )}
-        <ConnectDownloads baseUrl={baseUrl} />
-        <p className="mt-3 text-center font-label text-label-sm text-on-surface-variant">Kredensial agent tidak pernah meninggalkan engine; klien hanya memegang token sesi Anda.</p>
-        </div>
       </div>
     </main>
   );
@@ -330,10 +305,10 @@ export function AuthLinkScreen({
   }, [baseUrl, token, newPassword, confirmPassword, s, onDone]);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
       <div className="w-full max-w-md">
-        <AuthHeader />
-        <div className="mt-5 space-y-4 glass-auth rounded-xl p-6">
+        <div className="space-y-4 glass-auth rounded-xl p-6 sm:p-8">
+          <AuthBrand />
           {kind === 'verify' && state === 'working' && (
             <p className="font-body text-body-sm text-on-surface-variant" role="status">Memverifikasi email…</p>
           )}

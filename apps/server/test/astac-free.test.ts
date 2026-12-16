@@ -3,6 +3,7 @@
 // DeepSeek. Bot dan DeepSeek diganti stub HTTP lokal; tidak ada layanan
 // asli yang disentuh.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -338,6 +339,29 @@ describe('tautan Telegram', () => {
 });
 
 describe('provision ASTA Free', () => {
+  it('provision menyiarkan agent.created + room.created ke klien workspace', async () => {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + ani.token);
+    const events: Record<string, unknown>[] = [];
+    ws.on('message', (raw) => events.push(JSON.parse(String(raw))));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+      events.length = 0;
+
+      const res = await internal<{ agent_id: string }>(
+        '/api/internal/free-agent/provision', { mesh_user_id: ani.user.id, telegram_id: '111' },
+      );
+      expect(res.status).toBe(200);
+      await expect.poll(() => events.some((e) => e.type === 'agent.created' && e.agentId === res.json.agent_id)).toBe(true);
+      await expect.poll(() => events.some((e) => e.type === 'room.created')).toBe(true);
+    } finally {
+      ws.terminate();
+    }
+  });
+
   it('provision membuat agent + ruang pribadi, idempoten, status aktif', async () => {
     const res = await internal<{ agent_id: string; agent_name: string }>(
       '/api/internal/free-agent/provision', { mesh_user_id: ani.user.id, telegram_id: '111' },
