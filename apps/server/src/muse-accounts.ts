@@ -22,7 +22,7 @@ import type { BrowserContext, Page } from 'playwright-core';
 import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
-import { MuseManualBrowser, vpnBrowserArgs } from './muse-manual-browser.js';
+import { MuseManualBrowser, proxiedBrowserArgs } from './muse-manual-browser.js';
 import { extractProfileArchive } from './muse-profile-archive.js';
 import { MuseVpn, checkMuseRoute, fetchEgressIp, parseVpnProfile, type MuseRoute } from './muse-vpn.js';
 import {
@@ -450,6 +450,8 @@ interface LiveSession {
   context: BrowserContext;
   page: Page;
   route?: MuseNetworkHandle;
+  /** Error navigasi terakhir (mis. net::ERR_PROXY_CONNECTION_FAILED). */
+  navError?: string;
 }
 
 interface AccountRow {
@@ -1152,7 +1154,7 @@ export class MuseSessionManager {
         ...(executablePath ? { executablePath } : {}),
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 1280, height: 900 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
       });
     } catch (err) {
       await route?.close();
@@ -1186,7 +1188,7 @@ export class MuseSessionManager {
         }
       }
     }
-    await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    await this.gotoMuse(page);
     return session;
   }
 
@@ -1215,7 +1217,7 @@ export class MuseSessionManager {
       browser = await chromium.launch({
         headless: true,
         ...(executablePath ? { executablePath } : {}),
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
       });
     } catch (err) {
       await route?.close();
@@ -1241,7 +1243,7 @@ export class MuseSessionManager {
         }
       }
       const page = await context.newPage();
-      await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      await this.gotoMuse(page);
       let released = false;
       const release = async (): Promise<void> => {
         if (released) return;
@@ -1586,7 +1588,7 @@ export class MuseSessionManager {
         ...(executablePath ? { executablePath } : {}),
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 960, height: 600 },
-        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? vpnBrowserArgs : [])],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
       });
     } catch (err) {
       await route?.close();
@@ -1607,7 +1609,7 @@ export class MuseSessionManager {
     };
     try {
       const page = context.pages()[0] ?? (await context.newPage());
-      await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      await this.gotoMuse(page);
       return { context, page, close };
     } catch (err) {
       await close();
@@ -1834,6 +1836,21 @@ export class MuseSessionManager {
   }
 
   /** Best-effort failure capture (screenshot + page text) for diagnosis. Never throws. */
+  /** Error navigasi terakhir per halaman, untuk diagnosis jujur. */
+  private navErrors = new WeakMap<object, string>();
+
+  /** Navigasi ke Muse; error dicatat, tidak ditelan diam-diam. */
+  private async gotoMuse(page: Page): Promise<void> {
+    try {
+      await page.goto(`${this.baseUrl()}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      this.navErrors.delete(page);
+    } catch (err) {
+      const text = String(err);
+      const net = text.match(/net::[A-Z_]+/)?.[0];
+      this.navErrors.set(page, net ?? text.split('\n')[0].slice(0, 200));
+    }
+  }
+
   private async captureDebug(page: Page, id: string, tag: string): Promise<void> {
     try {
       const dir = join(this.opts.profileRoot, '..', 'muse-debug');
@@ -1854,6 +1871,7 @@ export class MuseSessionManager {
         url: page.url(),
         title: await page.title().catch(() => ''),
         sessionStatus,
+        navError: this.navErrors.get(page) ?? null,
         bodyText,
       };
       writeFileSync(join(dir, `${stamp}.json`), JSON.stringify(meta, null, 2), { mode: 0o600 });
@@ -1916,6 +1934,11 @@ export class MuseSessionManager {
     selectors: MuseSelectors,
     accountId = 'unknown',
   ): Promise<void> {
+    // Navigasi awal gagal (mis. proxy sesaat): coba muat ulang sekali
+    // sebelum menyimpulkan apa pun tentang UI.
+    if (this.navErrors.has(page) || page.url().startsWith('chrome-error:')) {
+      await this.gotoMuse(page);
+    }
     // SPA settle: domcontentloaded fires long before the chat UI renders.
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
     let composer = await this.findFirst(page, selectors.composer, 12_000);
@@ -1931,6 +1954,15 @@ export class MuseSessionManager {
       await this.captureDebug(page, accountId, 'composer-missing');
       const probe = await this.probeSession({ context: page.context(), page });
       if (probe === 'expired') throw new MuseBrainError('session_expired', museErrorMessage('session_expired'));
+      // Halaman tidak termuat sama sekali = kegagalan jaringan/proxy,
+      // bukan perubahan UI. Laporkan apa adanya.
+      const navError = this.navErrors.get(page);
+      if (navError || page.url().startsWith('chrome-error:') || page.url() === 'about:blank') {
+        throw new MuseBrainError(
+          'proxy_unreachable',
+          `Halaman Muse tidak termuat${navError ? ` (${navError})` : ''}. Periksa koneksi/proxy akun ini lalu coba lagi.`,
+        );
+      }
       throw new MuseBrainError('ui_changed', museErrorMessage('ui_changed'));
     }
     await composer.click({ timeout: 5000 }).catch(() => {});

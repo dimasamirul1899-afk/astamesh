@@ -4,7 +4,23 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isMuseLocalOrigin, isMuseLoopback, MuseManualBrowser } from '../src/muse-manual-browser.js';
+import { isMuseLocalOrigin, isMuseLoopback, MuseManualBrowser, proxiedBrowserArgs } from '../src/muse-manual-browser.js';
+
+describe('proxiedBrowserArgs', () => {
+  it('mengecualikan host proxy dari aturan resolver (regresi ERR_PROXY_CONNECTION_FAILED)', () => {
+    const args = proxiedBrowserArgs('http://proxies.example.test:8443');
+    const rules = args.find((a) => a.startsWith('--host-resolver-rules='));
+    expect(rules).toContain('MAP * ~NOTFOUND');
+    expect(rules).toContain('EXCLUDE proxies.example.test');
+    expect(rules).toContain('EXCLUDE localhost');
+  });
+
+  it('proxy loopback dan tanpa proxy memakai aturan bawaan', () => {
+    expect(proxiedBrowserArgs('socks5://127.0.0.1:1080').join(' ')).not.toContain('EXCLUDE 127.0.0.1, EXCLUDE 127.0.0.1');
+    expect(proxiedBrowserArgs(undefined).join(' ')).toContain('MAP * ~NOTFOUND');
+    expect(proxiedBrowserArgs('bukan-url').join(' ')).toContain('MAP * ~NOTFOUND');
+  });
+});
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 

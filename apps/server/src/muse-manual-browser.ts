@@ -9,6 +9,29 @@ export const vpnBrowserArgs = [
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
 ];
 
+/**
+ * Argumen anti-bocor untuk browser berproxy. Aturan resolver memblokir
+ * semua DNS agar proxy yang menyelesaikan nama — tetapi host proxy itu
+ * sendiri wajib dikecualikan, kalau tidak Chromium gagal mencapai
+ * proxy (ERR_PROXY_CONNECTION_FAILED) untuk proxy berhostname.
+ */
+export function proxiedBrowserArgs(proxyServer?: string): string[] {
+  const excludes = ['localhost', '127.0.0.1'];
+  if (proxyServer) {
+    try {
+      const host = new URL(proxyServer).hostname;
+      if (host && !excludes.includes(host)) excludes.push(host);
+    } catch {
+      // server proxy tidak terparse: pakai aturan bawaan
+    }
+  }
+  return [
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--host-resolver-rules=MAP * ~NOTFOUND, ${excludes.map((h) => `EXCLUDE ${h}`).join(', ')}`,
+  ];
+}
+
 const MUSE_URL = 'https://muse.ai/';
 
 export function isMuseLoopback(value?: string | null): boolean {
