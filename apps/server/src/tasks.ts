@@ -233,6 +233,7 @@ export function createHandoffRow(
     intent: Handoff['intent'];
     taskId?: string | null;
     messageId: string;
+    sourceMessageId?: string | null;
   },
 ): Handoff {
   const id = uuidv7();
@@ -245,9 +246,9 @@ export function createHandoffRow(
     )?.ws ??
     defaultWorkspaceId(db);
   db.prepare(
-    `INSERT INTO handoffs (id, workspace_id, from_agent, to_agent, intent, task_id, message_id, status, result_message_id, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'stored', NULL, ?, NULL)`,
-  ).run(id, workspaceId, input.fromAgent, input.toAgent, input.intent, input.taskId ?? null, input.messageId, nowIso());
+    `INSERT INTO handoffs (id, workspace_id, from_agent, to_agent, intent, task_id, message_id, source_message_id, status, result_message_id, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stored', NULL, ?, NULL)`,
+  ).run(id, workspaceId, input.fromAgent, input.toAgent, input.intent, input.taskId ?? null, input.messageId, input.sourceMessageId ?? null, nowIso());
   return getHandoff(db, id)!;
 }
 

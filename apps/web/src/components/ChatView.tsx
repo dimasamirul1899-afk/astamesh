@@ -94,10 +94,8 @@ export function ChatView() {
   };
 
   const handoff = (m: Message) => {
-    s.setRightTab('agent');
-    s.setRightOpen(true);
-    s.toast('Pilih agent tujuan di panel kanan untuk meneruskan pesan ini.', 'info');
-    void m;
+    if (!roomId) return;
+    s.openHandoffDialog({ roomId, sourceMessageId: m.id });
   };
 
   if (s.loading) {

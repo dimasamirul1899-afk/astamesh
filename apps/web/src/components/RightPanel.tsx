@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { ArrowRightLeft, Pause, Search, UserMinus, UserPlus, X } from 'lucide-react';
+import { ArrowRightLeft, Pause, Play, Search, UserMinus, UserPlus, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, Chip, EmptyState, IconButton, StatusDot, agentColor, cx } from './ui';
 import { MarkdownText } from './Markdown';
 import { fmtNumber, fmtRelative } from '../lib/format';
-import type { TaskStatus } from '../lib/types';
+import { HANDOFF_INTENT_LABEL, HANDOFF_STATUS_LABEL } from '../lib/handoff';
+import type { HandoffStatus, TaskStatus } from '../lib/types';
 
 const TASK_STATUS: Record<TaskStatus, string> = {
   submitted: 'Diajukan', working: 'Berjalan', input_required: 'Butuh masukan',
@@ -67,6 +68,47 @@ function RoomSettings() {
   );
 }
 
+function handoffChip(status: HandoffStatus) {
+  if (status === 'completed') return <Chip tone="success">{HANDOFF_STATUS_LABEL[status]}</Chip>;
+  if (status === 'failed') return <Chip tone="error">{HANDOFF_STATUS_LABEL[status]}</Chip>;
+  if (status === 'delivered' || status === 'acknowledged') return <Chip tone="primary">{HANDOFF_STATUS_LABEL[status]}</Chip>;
+  return <Chip tone="neutral">{HANDOFF_STATUS_LABEL[status]}</Chip>;
+}
+
+function HandoffsSection() {
+  const s = useStore();
+  const list = s.activeRoomId ? (s.handoffs[s.activeRoomId] ?? []) : [];
+  return (
+    <section className="glass-card rounded-lg p-3" aria-label="Handoff ruang ini">
+      <h3 className="flex items-center gap-2 font-label text-label-lg text-on-surface">
+        <ArrowRightLeft size={15} aria-hidden /> Handoff
+      </h3>
+      {list.length === 0 ? (
+        <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">Belum ada handoff di ruang ini. Gunakan tombol Handoff pada pesan atau "Handoff ke sini" pada agent.</p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {list.map((h) => {
+            const target = s.agentById(h.toAgent);
+            return (
+              <li key={h.id} className="glass-soft rounded-md px-3 py-2">
+                <span className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate font-label text-label-md text-on-surface">
+                    ke {target?.handle ?? 'Agent terhapus'}
+                  </span>
+                  {handoffChip(h.status)}
+                </span>
+                <span className="mt-0.5 block font-body text-body-sm text-on-surface-variant">
+                  {HANDOFF_INTENT_LABEL[h.intent]} · {fmtRelative(h.createdAt)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function AgentTab() {
   const s = useStore();
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
@@ -86,6 +128,18 @@ function AgentTab() {
     } finally { setBusyId(null); }
   };
 
+  const togglePause = async (agentId: string, displayName: string, paused: boolean) => {
+    if (!room) return;
+    setBusyId(agentId);
+    try {
+      await s.setMemberPaused(room.id, agentId, !paused);
+      s.toast(!paused ? `${displayName} dijeda untuk room ini.` : `${displayName} dilanjutkan di room ini.`, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Gagal mengubah jeda agent.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
   const remove = async (agentId: string, displayName: string) => {
     if (!room) return;
     if (!window.confirm(`Keluarkan ${displayName} dari ruang ini? Riwayat pesannya tetap ada, tetapi ia tidak lagi menerima mention di sini.`)) return;
@@ -102,6 +156,7 @@ function AgentTab() {
   return (
     <div className="space-y-3 p-4">
       <RoomSettings />
+      <HandoffsSection />
       {room && (
         <section className="glass-card rounded-lg p-3" aria-label="Undang agent">
           <h3 className="flex items-center gap-2 font-label text-label-lg text-on-surface">
@@ -129,6 +184,7 @@ function AgentTab() {
       )}
       {members.map((a) => {
         const working = a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking';
+        const paused = room?.pausedMemberIds.includes(a.id) ?? false;
         return (
           <section key={a.id} className="glass-card rounded-lg p-3" aria-label={`Agent ${a.displayName}`}>
             <div className="flex items-start gap-3">
@@ -136,10 +192,11 @@ function AgentTab() {
               <div className="min-w-0 flex-1">
                 <h3 className="truncate font-title text-title-md text-on-surface">{a.displayName}</h3>
                 <p className="font-mono text-mono-sm" style={{ color: a.kind === 'human' ? 'var(--on-surface-variant)' : agentColor(a) }}>{a.handle}</p>
-                <span className="mt-1 inline-flex">
+                <span className="mt-1 inline-flex flex-wrap items-center gap-1.5">
                   {working
                     ? <Chip tone="primary">Sedang bekerja</Chip>
                     : <StatusDot status={a.status} />}
+                  {paused && <Chip tone="warning">Dijeda</Chip>}
                 </span>
               </div>
             </div>
@@ -192,10 +249,19 @@ function AgentTab() {
 
             {a.kind !== 'human' && (
               <div className="mt-3 flex items-center gap-2 border-t border-outline-variant pt-3">
-                <Button variant="secondary" size="sm" className="flex-1" onClick={() => s.toast(`${a.displayName} dijeda untuk room ini.`, 'info')}>
-                  <Pause size={13} aria-hidden /> Jeda
+                <Button variant="secondary" size="sm" className="flex-1" disabled={busyId === a.id} onClick={() => void togglePause(a.id, a.displayName, paused)}>
+                  {paused ? <><Play size={13} aria-hidden /> Lanjutkan</> : <><Pause size={13} aria-hidden /> Jeda</>}
                 </Button>
-                <Button variant="secondary" size="sm" className="flex-1" onClick={() => void s.sendMessage(`@${a.handle.slice(1)} ambil alih tugas yang sedang berjalan`)}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => {
+                    if (!room) return;
+                    const latest = [...s.messages].filter((m) => m.roomId === room.id).sort((x, y) => y.seq - x.seq)[0];
+                    s.openHandoffDialog({ roomId: room.id, targetAgentId: a.id, sourceMessageId: latest?.id });
+                  }}
+                >
                   <ArrowRightLeft size={13} aria-hidden /> Handoff ke sini
                 </Button>
                 <Button variant="ghost" size="sm" disabled={busyId === a.id} onClick={() => void remove(a.id, a.displayName)} aria-label={`Keluarkan ${a.displayName} dari ruang ini`}>

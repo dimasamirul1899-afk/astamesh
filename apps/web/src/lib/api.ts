@@ -1,7 +1,7 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
 import type {
-  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
 } from './types';
 
 export interface MuseLoginConfig {
@@ -335,6 +335,16 @@ export interface AstaClient {
   submitTaskForVerification(taskId: string): Promise<Task>;
   cancelTask(taskId: string): Promise<Task>;
   verifyTask(taskId: string, decision?: 'approve' | 'reject', note?: string): Promise<Task>;
+  createHandoff(input: {
+    roomId: string;
+    toAgent: string;
+    intent: HandoffIntent;
+    taskId?: string | null;
+    sourceMessageId?: string | null;
+    text: string;
+  }): Promise<{ handoff?: Handoff; approval?: Approval }>;
+  listHandoffs(roomId: string): Promise<Handoff[]>;
+  setMemberPaused(roomId: string, agentId: string, paused: boolean): Promise<{ agentId: string; paused: boolean }>;
   searchMemory(q: string, scope?: string): Promise<ContextItem[]>;
   listKnowledge(): Promise<KnowledgeItem[]>;
   proposeKnowledge(title: string, body: string): Promise<KnowledgeItem>;
@@ -447,6 +457,7 @@ function mapRoom(raw: Raw): Room {
     mode: str(raw.mode, 'open') as Room['mode'],
     hopLimit: typeof raw.hopLimit === 'number' ? raw.hopLimit : 3,
     memberIds: members.map((m) => str(m.agentId)),
+    pausedMemberIds: members.filter((m) => m.paused === true).map((m) => str(m.agentId)),
     unread: 0,
     lastActivity: str(raw.createdAt, new Date().toISOString()),
     stretchCount: 0,
@@ -464,6 +475,8 @@ function partsText(parts: unknown): string {
 function mapMessage(raw: Raw): Message {
   const kind = str(raw.kind, 'chat') as Message['kind'];
   const text = partsText(raw.parts);
+  const dataPart = arr(raw.parts).find((p) => (p as Raw).type === 'data') as Raw | undefined;
+  const data = (dataPart?.data ?? {}) as Raw;
   const m: Message = {
     id: str(raw.id),
     roomId: str(raw.roomId),
@@ -475,6 +488,7 @@ function mapMessage(raw: Raw): Message {
     replyTo: typeof raw.replyTo === 'string' ? raw.replyTo : undefined,
     taskId: typeof raw.taskId === 'string' ? raw.taskId : undefined,
     sendState: 'sent',
+    handoffTo: kind === 'handoff' && typeof data.toAgent === 'string' ? data.toAgent : undefined,
     pass: (raw.meta as Raw | undefined)?.pass === true || text.trim() === '[PASS]',
   };
   if (kind === 'tool_trace') {
@@ -542,6 +556,25 @@ function mapEvidence(raw: Raw): Task['evidence'][number] {
     kind: str(raw.kind, 'note') as Task['evidence'][number]['kind'],
     payload: str(raw.payload),
     createdAt: str(raw.createdAt),
+  };
+}
+
+export function mapHandoff(raw: Raw, roomId = ''): Handoff {
+  const intent = str(raw.intent, 'ask');
+  const status = str(raw.status, 'stored');
+  return {
+    id: str(raw.id),
+    roomId: typeof raw.roomId === 'string' ? raw.roomId : roomId,
+    fromAgent: str(raw.fromAgent),
+    toAgent: str(raw.toAgent),
+    intent: (['ask', 'tell', 'queue'].includes(intent) ? intent : 'ask') as HandoffIntent,
+    taskId: typeof raw.taskId === 'string' ? raw.taskId : null,
+    messageId: str(raw.messageId),
+    sourceMessageId: typeof raw.sourceMessageId === 'string' ? raw.sourceMessageId : null,
+    status: (['stored', 'delivered', 'acknowledged', 'completed', 'failed'].includes(status) ? status : 'stored') as Handoff['status'],
+    resultMessageId: typeof raw.resultMessageId === 'string' ? raw.resultMessageId : null,
+    createdAt: str(raw.createdAt),
+    completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
   };
 }
 
@@ -720,6 +753,12 @@ class EngineClient implements AstaClient {
         break;
       case 'task.updated':
         emit({ type: 'task.updated', task: mapTask((raw.task ?? {}) as Raw) });
+        break;
+      case 'handoff.updated':
+        emit({ type: 'handoff.updated', roomId: str(raw.roomId), handoff: mapHandoff((raw.handoff ?? {}) as Raw, str(raw.roomId)) });
+        break;
+      case 'member.paused':
+        emit({ type: 'member.paused', roomId: str(raw.roomId), agentId: str(raw.agentId), paused: raw.paused === true });
         break;
       case 'approval.requested':
         emit({ type: 'approval.requested', approval: mapApproval((raw.approval ?? {}) as Raw) });
@@ -975,6 +1014,44 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({ decision, ...(note ? { note } : {}) }),
     });
     return mapTask(r.task);
+  }
+
+  async createHandoff(input: {
+    roomId: string;
+    toAgent: string;
+    intent: HandoffIntent;
+    taskId?: string | null;
+    sourceMessageId?: string | null;
+    text: string;
+  }): Promise<{ handoff?: Handoff; approval?: Approval }> {
+    const r = await this.req<{ handoff?: Raw; approval?: Raw }>('/api/handoffs', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: input.roomId,
+        toAgent: input.toAgent,
+        intent: input.intent,
+        taskId: input.taskId ?? null,
+        sourceMessageId: input.sourceMessageId ?? null,
+        text: input.text,
+      }),
+    });
+    return {
+      handoff: r.handoff ? mapHandoff(r.handoff, input.roomId) : undefined,
+      approval: r.approval ? mapApproval(r.approval) : undefined,
+    };
+  }
+
+  async listHandoffs(roomId: string): Promise<Handoff[]> {
+    const r = await this.req<{ handoffs: Raw[] }>(`/api/handoffs?roomId=${encodeURIComponent(roomId)}`);
+    return r.handoffs.map((h) => mapHandoff(h, roomId));
+  }
+
+  async setMemberPaused(roomId: string, agentId: string, paused: boolean): Promise<{ agentId: string; paused: boolean }> {
+    const r = await this.req<{ member: Raw }>(`/api/rooms/${roomId}/members/${agentId}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    });
+    return { agentId: str(r.member.agentId, agentId), paused: r.member.paused === true };
   }
 
   async searchMemory(q: string, scope?: string): Promise<ContextItem[]> {

@@ -683,6 +683,9 @@ function migrateMuseAccountsOwner(db: Db): void {
   // B08: idempotensi pengiriman klien — retry dengan ID yang sama tidak
   // menggandakan pesan maupun routing.
   ensureColumn(db, 'messages', 'client_message_id', 'TEXT');
+  // B12: jeda agen per ruang. F02: pesan sumber handoff.
+  ensureColumn(db, 'room_members', 'paused', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'handoffs', 'source_message_id', 'TEXT');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages (room_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL',
   );
@@ -787,6 +790,7 @@ export function rowToMember(r: Row): RoomMember {
     autoReply: n(r.auto_reply) === 1,
     joinedAt: s(r.joined_at),
     seenSeq: n(r.seen_seq),
+    paused: n(r.paused) === 1,
   };
 }
 
@@ -862,6 +866,7 @@ export function rowToHandoff(r: Row): Handoff {
     intent: s(r.intent) as Handoff['intent'],
     taskId: sn(r.task_id),
     messageId: s(r.message_id),
+    sourceMessageId: sn(r.source_message_id),
     status: s(r.status) as Handoff['status'],
     resultMessageId: sn(r.result_message_id),
     createdAt: s(r.created_at),

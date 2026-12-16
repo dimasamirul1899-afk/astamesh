@@ -195,6 +195,9 @@ export const MessageItem = memo(function MessageItem({
   }
 
   if (isMe) {
+    const sourceMsg = message.kind === 'handoff' && message.replyTo
+      ? s.messages.find((m) => m.id === message.replyTo)
+      : undefined;
     return (
       <article className="glass-flat flex items-start gap-3 rounded-lg p-4" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
         <Avatar agent={sender} size={32} />
@@ -203,6 +206,11 @@ export const MessageItem = memo(function MessageItem({
             <span className="font-label text-label-lg text-on-surface">{sender?.displayName ?? 'Anda'}</span>
             <span className="font-mono text-mono-sm text-on-surface-variant tnum">{fmtTime(message.createdAt)}</span>
           </p>
+          {sourceMsg && (
+            <p className="mt-0.5 truncate font-body text-body-sm text-on-surface-variant">
+              dari pesan: {sourceMsg.text.slice(0, 120)}{sourceMsg.text.length > 120 ? '…' : ''}
+            </p>
+          )}
           <div className="mt-0.5">
             <MarkdownText text={message.text} />
           </div>
@@ -218,6 +226,9 @@ export const MessageItem = memo(function MessageItem({
 
   const traceActive = message.streaming || sender?.aiState === 'tool-calling';
   const handoffTarget = message.handoffTo ? s.agentById(message.handoffTo) : undefined;
+  const handoffSource = message.kind === 'handoff' && message.replyTo
+    ? s.messages.find((m) => m.id === message.replyTo)
+    : undefined;
 
   return (
     <article
@@ -265,6 +276,12 @@ export const MessageItem = memo(function MessageItem({
             <p className="mt-1 flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">
               <span className="pulse-dot inline-block h-2 w-2 rounded-full" style={{ background: color }} aria-hidden />
               {sender?.displayName} sedang {stateLabel || 'bekerja'}…
+            </p>
+          )}
+
+          {handoffSource && (
+            <p className="mt-1 truncate font-body text-body-sm text-on-surface-variant">
+              dari pesan: {handoffSource.text.slice(0, 120)}{handoffSource.text.length > 120 ? '…' : ''}
             </p>
           )}
 

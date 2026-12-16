@@ -174,6 +174,7 @@ export interface ToolHost {
     intent: 'ask' | 'tell' | 'queue';
     taskId?: string | null;
     text: string;
+    sourceMessageId?: string | null;
   }): Promise<{ handoff?: Handoff; approval?: Approval }>;
 }
 

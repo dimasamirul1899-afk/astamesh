@@ -15,6 +15,7 @@ import { SettingsView } from './components/SettingsView';
 import { CommandPalette } from './components/CommandPalette';
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
 import { CreateRoomDialog } from './components/CreateRoomDialog';
+import { HandoffDialog } from './components/HandoffDialog';
 import { Button, ErrorState } from './components/ui';
 
 interface AuthLink {
@@ -151,6 +152,7 @@ function Shell() {
         </div>
       </div>
       <CreateRoomDialog open={createRoomOpen} onOpenChange={setCreateRoomOpen} />
+      <HandoffDialog />
       <CommandPalette />
 
       <div className="pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[80] flex w-[min(360px,90vw)] flex-col gap-2 md:bottom-4" aria-live="polite">

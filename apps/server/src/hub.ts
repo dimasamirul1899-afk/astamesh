@@ -38,6 +38,7 @@ import {
   createHandoffRow,
   DomainError,
   failHandoff,
+  getHandoff,
   getHandoffByMessage,
   listEvidence,
   MAX_HANDOFFS_PER_TASK,
@@ -85,6 +86,9 @@ interface RoomRuntime {
   stopRequested: boolean;
   activeController: AbortController | null;
   activeAgentId: string | null;
+  /** F02: handoff intent queue menunggu rantai ruang selesai. */
+  queuedHandoffs: Message[];
+  processing: boolean;
 }
 
 export interface PostMessageInput {
@@ -119,7 +123,7 @@ export class Hub implements ToolHost {
   private rt(roomId: string): RoomRuntime {
     let r = this.runtime.get(roomId);
     if (!r) {
-      r = { consecutiveErrors: 0, consecutivePasses: 0, passEndedStretchId: null, hopCapStretchId: null, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null };
+      r = { consecutiveErrors: 0, consecutivePasses: 0, passEndedStretchId: null, hopCapStretchId: null, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null, queuedHandoffs: [], processing: false };
       this.runtime.set(roomId, r);
     }
     return r;
@@ -273,6 +277,42 @@ export class Hub implements ToolHost {
   // ---------- routing + runs ----------
 
   private async processMessage(msg: Message): Promise<void> {
+    const r = this.rt(msg.roomId);
+    r.processing = true;
+    try {
+      await this.processMessageInner(msg);
+    } finally {
+      r.processing = false;
+      this.flushQueuedHandoffs(msg.roomId);
+    }
+  }
+
+  /** F02: kirim handoff antrean berikutnya setelah rantai ruang selesai. */
+  private flushQueuedHandoffs(roomId: string): void {
+    const r = this.rt(roomId);
+    if (r.processing || r.activeAgentId) return;
+    const next = r.queuedHandoffs.shift();
+    if (!next) return;
+    const handoff = getHandoffByMessage(this.db, next.id);
+    if (handoff && handoff.status === 'stored') {
+      setHandoffStatus(this.db, handoff.id, 'delivered');
+      this.announceHandoff(handoff.id, roomId);
+    }
+    this.maybeProcess(next);
+  }
+
+  /** Event perubahan handoff untuk klien (daftar handoff langsung segar). */
+  announceHandoff(handoffId: string, roomId: string): void {
+    const handoff = getHandoff(this.db, handoffId);
+    if (handoff) this.emit({ type: 'handoff.updated', roomId, handoff });
+  }
+
+  /** B12: umumkan jeda/lanjut agen ke klien ruang. */
+  announceMemberPaused(roomId: string, agentId: string, paused: boolean): void {
+    this.emit({ type: 'member.paused', roomId, agentId, paused });
+  }
+
+  private async processMessageInner(msg: Message): Promise<void> {
     const room = getRoom(this.db, msg.roomId);
     if (!room) return;
     const r = this.rt(msg.roomId);
@@ -322,6 +362,7 @@ export class Hub implements ToolHost {
 
     const members = listMembers(this.db, msg.roomId);
     const routerMembers = members
+      .filter((m) => !m.paused) // B12: agen dijeda tidak dipilih router
       .map((m) => {
         const agent = getAgent(this.db, m.agentId);
         if (!agent) return null;
@@ -575,7 +616,10 @@ export class Hub implements ToolHost {
       if (!this.canceledAgents.has(agent.id)) {
         this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
       }
-      if (isHandoffTarget) failHandoff(this.db, handoff.id);
+      if (isHandoffTarget) {
+        failHandoff(this.db, handoff.id);
+        this.announceHandoff(handoff.id, room.id);
+      }
       emitDone('failed');
       return 'error';
     }
@@ -614,6 +658,7 @@ export class Hub implements ToolHost {
       this.emit({ type: 'message.created', roomId: room.id, message: passMsg });
       if (isHandoffTarget && handoff.intent === 'tell') {
         completeHandoff(this.db, handoff.id, trigger.id);
+        this.announceHandoff(handoff.id, room.id);
       }
       emitDone('passed', passMsg.id);
       return 'pass';
@@ -661,6 +706,7 @@ export class Hub implements ToolHost {
 
     if (isHandoffTarget) {
       const first = completeHandoff(this.db, handoff.id, reply.id);
+      if (first) this.announceHandoff(handoff.id, room.id);
       if (first && handoff.intent !== 'tell') {
         // Roll-up exactly once: directed result back to the requester.
         const rollup = insertMessage(this.db, {
@@ -698,11 +744,18 @@ export class Hub implements ToolHost {
     intent: Handoff['intent'];
     taskId?: string | null;
     text: string;
+    sourceMessageId?: string | null;
   }): Promise<{ handoff?: Handoff; approval?: Approval }> {
     const room = getRoom(this.db, input.roomId);
     const target = getAgent(this.db, input.toAgent);
     if (!room || !target || target.workspaceId !== room.workspaceId) {
       throw new DomainError('agent tujuan tidak ditemukan', 404);
+    }
+    if (input.sourceMessageId) {
+      const source = getMessage(this.db, input.sourceMessageId);
+      if (!source || source.roomId !== input.roomId) {
+        throw new DomainError('pesan sumber tidak ditemukan di ruang ini', 404);
+      }
     }
     if (input.taskId && countHandoffsForTask(this.db, input.taskId) >= MAX_HANDOFFS_PER_TASK) {
       const approval = requestApproval(this.db, {
@@ -720,8 +773,19 @@ export class Hub implements ToolHost {
     }
     const handoff = tx(this.db, () => this.writeHandoff(room.workspaceId, input));
     this.emit({ type: 'message.created', roomId: input.roomId, message: handoff.message });
-    this.maybeProcess(handoff.message);
-    return { handoff: handoff.handoff };
+    this.announceHandoff(handoff.handoff.id, input.roomId);
+    // F02: intent queue menunggu rantai ruang selesai; ask/tell langsung.
+    const r = this.rt(input.roomId);
+    if (input.intent === 'queue' && (r.processing || r.activeAgentId)) {
+      r.queuedHandoffs.push(handoff.message);
+    } else {
+      if (input.intent === 'queue') {
+        setHandoffStatus(this.db, handoff.handoff.id, 'delivered');
+        this.announceHandoff(handoff.handoff.id, input.roomId);
+      }
+      this.maybeProcess(handoff.message);
+    }
+    return { handoff: getHandoff(this.db, handoff.handoff.id) ?? handoff.handoff };
   }
 
   /**
@@ -731,7 +795,7 @@ export class Hub implements ToolHost {
    */
   private writeHandoff(
     workspaceId: string,
-    input: { roomId: string; fromAgent: string; toAgent: string; intent: Handoff['intent']; taskId?: string | null; text: string },
+    input: { roomId: string; fromAgent: string; toAgent: string; intent: Handoff['intent']; taskId?: string | null; text: string; sourceMessageId?: string | null },
   ): { handoff: Handoff; message: Message } {
     const msg = insertMessageTx(this.db, {
       roomId: input.roomId,
@@ -739,8 +803,9 @@ export class Hub implements ToolHost {
       kind: 'handoff',
       parts: [
         { type: 'text', text: input.text },
-        { type: 'data', data: { intent: input.intent, toAgent: input.toAgent } },
+        { type: 'data', data: { intent: input.intent, toAgent: input.toAgent, sourceMessageId: input.sourceMessageId ?? null } },
       ],
+      replyTo: input.sourceMessageId ?? null,
       taskId: input.taskId ?? null,
       audience: [input.toAgent],
     });
@@ -751,6 +816,7 @@ export class Hub implements ToolHost {
       intent: input.intent,
       taskId: input.taskId ?? null,
       messageId: msg.id,
+      sourceMessageId: input.sourceMessageId ?? null,
     });
     if (input.intent === 'tell') setHandoffStatus(this.db, handoff.id, 'delivered');
     return { handoff: { ...handoff, status: input.intent === 'tell' ? 'delivered' : 'stored' }, message: msg };

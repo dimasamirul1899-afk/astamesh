@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
-import type { Agent, Approval, ContextItem, Device, DeviceExec, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
+import type { Agent, Approval, ContextItem, Device, DeviceExec, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
 export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings';
 export type ThemePref = 'light' | 'dark' | 'system';
@@ -24,6 +24,21 @@ interface Store {
   rooms: Room[];
   messages: Message[];
   tasks: Task[];
+  /** F02: handoff per ruang (kunci roomId), terbaru di depan. */
+  handoffs: Record<string, Handoff[]>;
+  createHandoff: (input: {
+    roomId: string;
+    toAgent: string;
+    intent: HandoffIntent;
+    taskId?: string | null;
+    sourceMessageId?: string | null;
+    text: string;
+  }) => Promise<{ handoff?: Handoff; approval?: Approval }>;
+  /** B12: jeda/lanjutkan agen di ruang; state diperbarui dari respons. */
+  setMemberPaused: (roomId: string, agentId: string, paused: boolean) => Promise<void>;
+  handoffDialog: { roomId: string; sourceMessageId?: string; targetAgentId?: string } | null;
+  openHandoffDialog: (input: { roomId: string; sourceMessageId?: string; targetAgentId?: string }) => void;
+  closeHandoffDialog: () => void;
   memory: ContextItem[];
   knowledge: KnowledgeItem[];
   approvals: Approval[];
@@ -118,6 +133,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [handoffs, setHandoffs] = useState<Record<string, Handoff[]>>({});
+  const [handoffDialog, setHandoffDialog] = useState<Store['handoffDialog']>(null);
   const [memory, setMemory] = useState<ContextItem[]>([]);
   const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -304,7 +321,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setRooms((rs) =>
           rs
             .filter((r) => !gone.has(r.id))
-            .map((r) => ({ ...r, memberIds: r.memberIds.filter((id) => id !== e.agentId) })),
+            .map((r) => ({ ...r, memberIds: r.memberIds.filter((id) => id !== e.agentId), pausedMemberIds: r.pausedMemberIds.filter((id) => id !== e.agentId) })),
         );
         if (gone.size > 0) {
           setMessages((ms) => ms.filter((m) => !gone.has(m.roomId)));
@@ -326,6 +343,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             : e.task;
           return old ? ts.map((t) => (t.id === e.task.id ? merged : t)) : [merged, ...ts];
         });
+        break;
+      case 'handoff.updated':
+        setHandoffs((hs) => {
+          const list = hs[e.roomId] ?? [];
+          const idx = list.findIndex((h) => h.id === e.handoff.id);
+          const next = idx >= 0
+            ? list.map((h) => (h.id === e.handoff.id ? e.handoff : h))
+            : [e.handoff, ...list];
+          return { ...hs, [e.roomId]: next };
+        });
+        break;
+      case 'member.paused':
+        setRooms((rs) => rs.map((r) => (r.id === e.roomId
+          ? {
+              ...r,
+              pausedMemberIds: e.paused
+                ? [...new Set([...r.pausedMemberIds, e.agentId])]
+                : r.pausedMemberIds.filter((id) => id !== e.agentId),
+            }
+          : r)));
         break;
       case 'approval.requested':
         setApprovals((as) => (as.some((a) => a.id === e.approval.id) ? as : [e.approval, ...as]));
@@ -402,6 +439,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         roomPagesRef.current.set(first, { oldestSeq: res.page.oldestSeq, hasMoreOlder: res.page.hasMore, loaded: true, loading: false });
         setMessages(mergeTraceMessages(res.messages));
         setPageTick((t) => t + 1);
+        const hs = await c.listHandoffs(first).catch(() => [] as Handoff[]);
+        setHandoffs({ [first]: [...hs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
       }
       setConnected(true);
     } catch (err) {
@@ -490,6 +529,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [client, mergeIncoming]);
 
+  const loadHandoffs = useCallback(async (roomId: string) => {
+    try {
+      const list = await client.listHandoffs(roomId);
+      setHandoffs((hs) => ({ ...hs, [roomId]: [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }));
+    } catch { /* daftar handoff tetap memakai data terakhir */ }
+  }, [client]);
+
+  const createHandoff = useCallback(async (input: {
+    roomId: string;
+    toAgent: string;
+    intent: HandoffIntent;
+    taskId?: string | null;
+    sourceMessageId?: string | null;
+    text: string;
+  }) => {
+    const res = await client.createHandoff(input);
+    if (res.handoff) {
+      const h = res.handoff;
+      setHandoffs((hs) => {
+        const list = hs[input.roomId] ?? [];
+        return list.some((x) => x.id === h.id) ? hs : { ...hs, [input.roomId]: [h, ...list] };
+      });
+    }
+    if (res.approval) {
+      setApprovals((as) => (as.some((a) => a.id === res.approval!.id) ? as : [res.approval!, ...as]));
+    }
+    return res;
+  }, [client]);
+
+  const setMemberPaused = useCallback(async (roomId: string, agentId: string, paused: boolean) => {
+    const res = await client.setMemberPaused(roomId, agentId, paused);
+    setRooms((rs) => rs.map((r) => (r.id === roomId
+      ? {
+          ...r,
+          pausedMemberIds: res.paused
+            ? [...new Set([...r.pausedMemberIds, res.agentId])]
+            : r.pausedMemberIds.filter((id) => id !== res.agentId),
+        }
+      : r)));
+  }, [client]);
+
+  const openHandoffDialog = useCallback((input: { roomId: string; sourceMessageId?: string; targetAgentId?: string }) => {
+    setHandoffDialog(input);
+  }, []);
+  const closeHandoffDialog = useCallback(() => setHandoffDialog(null), []);
+
   const loadOlderMessages = useCallback(async (roomId: string): Promise<boolean> => {
     const page = roomPagesRef.current.get(roomId);
     if (!page || !page.loaded || page.loading || !page.hasMoreOlder || page.oldestSeq === null) return false;
@@ -514,7 +599,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setView('chat');
     const page = roomPagesRef.current.get(id);
     if (page && !page.loaded) void loadRoomLatest(id);
-  }, [loadRoomLatest]);
+    void loadHandoffs(id);
+  }, [loadRoomLatest, loadHandoffs]);
 
   const inviteAgentToRoom = useCallback(async (roomId: string, agentId: string) => {
     await client.addRoomMember(roomId, agentId);
@@ -708,14 +794,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     client, connection, setConnection, connected, online, loading, loadError,
     retryLoad: () => void loadAll(client),
-    agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage,
+    agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, knowledge, approvals, usage,
     devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

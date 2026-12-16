@@ -86,6 +86,8 @@ export interface Room {
   /** Batas giliran agent beruntun per stretch chat (1–20). */
   hopLimit: number;
   memberIds: string[];
+  /** B12: agent yang dijeda di ruang ini (router tidak memilihnya). */
+  pausedMemberIds: string[];
   unread: number;
   lastActivity: string;
   stretchCount: number; // run otonom sejak manusia terakhir bicara
@@ -169,6 +171,24 @@ export interface TaskVerification {
   createdAt: string;
 }
 
+export type HandoffIntent = 'ask' | 'tell' | 'queue';
+export type HandoffStatus = 'stored' | 'delivered' | 'acknowledged' | 'completed' | 'failed';
+
+export interface Handoff {
+  id: string;
+  roomId: string;
+  fromAgent: string;
+  toAgent: string;
+  intent: HandoffIntent;
+  taskId: string | null;
+  messageId: string;
+  sourceMessageId: string | null;
+  status: HandoffStatus;
+  resultMessageId: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
 export type MemoryScope = 'room' | 'agent' | 'user' | 'global';
 export type EvidenceRank = 'outcome' | 'human' | 'agent';
 
@@ -214,6 +234,8 @@ export type StreamEvent =
   | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; task: Task }
+  | { type: 'handoff.updated'; roomId: string; handoff: Handoff }
+  | { type: 'member.paused'; roomId: string; agentId: string; paused: boolean }
   | { type: 'approval.requested'; approval: Approval }
   | { type: 'approval.decided'; approval: Approval }
   | { type: 'memory.written'; item: ContextItem }

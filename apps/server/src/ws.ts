@@ -213,6 +213,8 @@ export class WsHub {
       ev.type === 'message.done' ||
       ev.type === 'routing.decided' ||
       ev.type === 'task.updated' ||
+      ev.type === 'handoff.updated' ||
+      ev.type === 'member.paused' ||
       ev.type === 'room.typing' ||
       ev.type === 'error';
     for (const client of this.clients) {

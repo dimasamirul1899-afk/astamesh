@@ -107,6 +107,8 @@ export interface RoomMember {
   autoReply: boolean;
   joinedAt: string;
   seenSeq: number;
+  /** B12: agen dijeda di ruang ini — router tidak memilihnya. */
+  paused: boolean;
 }
 
 export const MESSAGE_KINDS = [
@@ -230,6 +232,8 @@ export interface Handoff {
   intent: HandoffIntent;
   taskId: string | null;
   messageId: string;
+  /** F02: pesan asal yang diteruskan, bila handoff dibuat dari pesan. */
+  sourceMessageId: string | null;
   status: HandoffStatus;
   resultMessageId: string | null;
   createdAt: string;

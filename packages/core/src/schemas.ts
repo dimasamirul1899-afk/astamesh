@@ -152,10 +152,11 @@ export const verifySchema = z.object({
 });
 
 export const createHandoffSchema = z.object({
-  fromAgent: z.string().min(1),
+  fromAgent: z.string().min(1).optional(),
   toAgent: z.string().min(1),
   intent: z.enum(HANDOFF_INTENTS),
   taskId: z.string().nullable().optional(),
+  sourceMessageId: z.string().nullable().optional(),
   text: z.string().min(1),
 });
 

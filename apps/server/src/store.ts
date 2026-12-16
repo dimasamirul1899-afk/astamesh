@@ -393,6 +393,14 @@ export function removeMember(db: Db, roomId: string, agentId: string): boolean {
   return Number(res.changes) > 0;
 }
 
+/** B12: jeda/lanjutkan agen di satu ruang. */
+export function setMemberPaused(db: Db, roomId: string, agentId: string, paused: boolean): RoomMember | null {
+  const res = db
+    .prepare('UPDATE room_members SET paused = ? WHERE room_id = ? AND agent_id = ?')
+    .run(paused ? 1 : 0, roomId, agentId);
+  return Number(res.changes) > 0 ? getMember(db, roomId, agentId) : null;
+}
+
 export function updateSeenSeq(db: Db, roomId: string, agentId: string, seq: number): void {
   db.prepare('UPDATE room_members SET seen_seq = MAX(seen_seq, ?) WHERE room_id = ? AND agent_id = ?').run(
     seq,

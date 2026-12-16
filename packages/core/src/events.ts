@@ -6,6 +6,7 @@ import type {
   Approval,
   ContextItem,
   DeviceExecInfo,
+  Handoff,
   Message,
   RoutingCandidate,
   Task,
@@ -48,6 +49,8 @@ export type StreamEvent =
   | { type: 'agent.status'; agentId: string; status: AgentStatus }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; roomId: string; task: Task }
+  | { type: 'handoff.updated'; roomId: string; handoff: Handoff }
+  | { type: 'member.paused'; roomId: string; agentId: string; paused: boolean }
   | { type: 'approval.requested'; roomId: string | null; approval: Approval }
   | { type: 'approval.decided'; roomId: string | null; approval: Approval }
   | { type: 'memory.written'; item: ContextItem }
