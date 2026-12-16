@@ -22,3 +22,7 @@ apps/desktop-tauri/src-tauri/binaries/
 # Ledger progres rencana implementasi (lokal, tidak di-commit)
 .superpowers-progress.md
 .tmp-build/
+
+# Tauri-generated ACL permissions (regenerated at build)
+apps/desktop-tauri/src-tauri/permissions/
+data/

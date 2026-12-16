@@ -130,6 +130,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   connectionRef.current = connection;
   const activeRoomRef = useRef<string | null>(null);
   activeRoomRef.current = activeRoomId;
+  const reloadRef = useRef<() => void>(() => {});
 
   const toast = useCallback((text: string, tone: Toast['tone'] = 'info', errorId?: string) => {
     const id = `toast-${Date.now()}-${Math.random()}`;
@@ -241,12 +242,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         break;
       case 'agent.deleted': {
         setAgents((as) => as.filter((a) => a.id !== e.agentId));
-        if (e.privateRoomIds.length > 0) {
-          const gone = new Set(e.privateRoomIds);
-          setRooms((rs) => rs.filter((r) => !gone.has(r.id)));
+        const gone = new Set(e.privateRoomIds);
+        setRooms((rs) =>
+          rs
+            .filter((r) => !gone.has(r.id))
+            .map((r) => ({ ...r, memberIds: r.memberIds.filter((id) => id !== e.agentId) })),
+        );
+        if (gone.size > 0) {
           setMessages((ms) => ms.filter((m) => !gone.has(m.roomId)));
           setActiveRoomIdState((cur) => (cur && gone.has(cur) ? null : cur));
         }
+        // Tugas & persetujuan yang terdampak dimuat ulang dari server.
+        reloadRef.current();
         break;
       }
       case 'task.updated':
@@ -347,6 +354,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    reloadRef.current = () => void loadAll(client);
     const unsub = client.subscribe(handleEvent);
     void loadAll(client);
     return unsub;
@@ -503,9 +511,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const removeAgent = useCallback((agentId: string, privateRoomIds: string[]) => {
     setAgents((xs) => xs.filter((a) => a.id !== agentId));
-    if (privateRoomIds.length > 0) {
-      const gone = new Set(privateRoomIds);
-      setRooms((rs) => rs.filter((r) => !gone.has(r.id)));
+    const gone = new Set(privateRoomIds);
+    setRooms((rs) =>
+      rs
+        .filter((r) => !gone.has(r.id))
+        .map((r) => ({ ...r, memberIds: r.memberIds.filter((id) => id !== agentId) })),
+    );
+    if (gone.size > 0) {
       setMessages((ms) => ms.filter((m) => !gone.has(m.roomId)));
       setActiveRoomIdState((cur) => (cur && gone.has(cur) ? null : cur));
     }

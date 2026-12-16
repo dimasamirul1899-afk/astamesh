@@ -145,6 +145,7 @@ beforeAll(async () => {
     workspaceId: owner.activeWorkspaceId,
     name: 'Ruang @opo',
     createdBy: owner.agentId,
+    privateAgentId: opoId,
   });
   privateRoomId = privateRoom.id;
   addMember(built.db, privateRoom.id, owner.agentId, 'lead', false);

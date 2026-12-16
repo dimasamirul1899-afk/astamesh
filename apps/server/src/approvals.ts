@@ -22,7 +22,12 @@ const VOLATILE_PARAM_KEYS = new Set(['triggerMessageId', 'messageId']);
 
 export function hashAction(action: ApprovalAction): string {
   const params = { ...action.params };
-  for (const k of VOLATILE_PARAM_KEYS) delete params[k];
+  // B04: izin CLI bersifat per permintaan — pemicu berbeda berarti
+  // persetujuan berbeda, jadi triggerMessageId ikut di-hash untuk cli.run.
+  for (const k of VOLATILE_PARAM_KEYS) {
+    if (action.type === 'cli.run' && k === 'triggerMessageId') continue;
+    delete params[k];
+  }
   const canonical = JSON.stringify({ type: action.type, params: sortKeys(params) });
   return createHash('sha256').update(canonical).digest('hex');
 }
@@ -101,6 +106,14 @@ export function decideApproval(
   decision: 'approve' | 'reject',
   decidedBy: string,
 ): Approval | null {
+  // B04: persetujuan yang melewati tenggat tidak bisa diputuskan lagi;
+  // tandai kedaluwarsa agar UI menampilkan status yang jelas.
+  const expired = db
+    .prepare(
+      "UPDATE approvals SET status = 'expired' WHERE id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?",
+    )
+    .run(id, nowIso());
+  if (Number(expired.changes) > 0) return getApproval(db, id);
   const res = db
     .prepare("UPDATE approvals SET status = ?, decided_by = ? WHERE id = ? AND status = 'pending'")
     .run(decision === 'approve' ? 'approved' : 'rejected', decidedBy, id);
@@ -122,7 +135,9 @@ export function markExecuted(db: Db, id: string): boolean {
  */
 export function hasStandingApproval(db: Db, workspaceId: string, action: ApprovalAction): boolean {
   const row = db
-    .prepare("SELECT id FROM approvals WHERE workspace_id = ? AND action_hash = ? AND status = 'approved' LIMIT 1")
-    .get(workspaceId, hashAction(action)) as { id: string } | undefined;
+    .prepare(
+      "SELECT id FROM approvals WHERE workspace_id = ? AND action_hash = ? AND status = 'approved' AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+    )
+    .get(workspaceId, hashAction(action), nowIso()) as { id: string } | undefined;
   return !!row;
 }

@@ -194,7 +194,7 @@ export interface Approval {
   detail: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
 }
 
 export type StreamEvent =

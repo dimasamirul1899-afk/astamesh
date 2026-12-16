@@ -109,6 +109,8 @@ export const createRoomSchema = z.object({
   groupMode: z.enum(GROUP_MODES).default('relay'),
   hopLimit: z.number().int().min(1).max(20).default(3),
   memberIds: z.array(z.string()).default([]),
+  // B01: penanda ruang pribadi eksplisit; server memvalidasi agen + anggota.
+  privateAgentId: z.string().nullable().optional(),
 });
 
 export const updateRoomSchema = z.object({

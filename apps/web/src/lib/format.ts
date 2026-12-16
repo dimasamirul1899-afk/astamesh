@@ -38,7 +38,8 @@ export function fmtDuration(ms?: number): string {
   return `${(ms / 1000).toFixed(1).replace('.', ',')} dtk`;
 }
 
-export function fmtCountdown(expiresAt: string): string {
+export function fmtCountdown(expiresAt: string | null): string {
+  if (!expiresAt) return 'tanpa batas waktu';
   const ms = new Date(expiresAt).getTime() - Date.now();
   if (ms <= 0) return 'kedaluwarsa';
   const m = Math.floor(ms / 60_000);

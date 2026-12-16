@@ -315,7 +315,7 @@ export function AgentDetail() {
     if (existing) { s.setActiveRoomId(existing.id); return; }
     setOpeningRoom(true);
     try {
-      const room = await s.client.createRoom(roomName, `Ruang pribadi dengan ${agent.displayName}`, [agent.id]);
+      const room = await s.client.createRoom(roomName, `Ruang pribadi dengan ${agent.displayName}`, [agent.id], agent.id);
       s.toast(`Ruang pribadi dengan ${agent.displayName} dibuat.`, 'success');
       s.retryLoad();
       setTimeout(() => s.setActiveRoomId(room.id), 400);

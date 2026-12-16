@@ -201,8 +201,11 @@ export class WsHub {
     }
   }
 
-  broadcast(ev: ClientEvent): void {
-    const evWs = this.eventWorkspace(ev);
+  broadcast(ev: ClientEvent, scopeWorkspaceId?: string): void {
+    const evWs = scopeWorkspaceId ?? this.eventWorkspace(ev);
+    // B02: event yang semestinya terbatas workspace dibuang bila konteksnya
+    // hilang — jangan pernah disiarkan ke semua workspace.
+    if (ev.type === 'agent.deleted' && !evWs) return;
     const roomId = 'roomId' in ev ? ev.roomId : null;
     const roomScoped =
       ev.type === 'message.created' ||

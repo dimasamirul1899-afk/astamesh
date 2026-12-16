@@ -39,7 +39,9 @@ npm run build        # core + server + web
 npm test             # per-workspace test suites
 ```
 
-Workspaces: `packages/core`, `apps/server`, `apps/web`, `apps/desktop-tauri`, `apps/mobile`.
+The root build and test scripts cover `packages/core`, `apps/server`, and `apps/web`. Other npm workspaces are `apps/desktop-tauri`, `apps/desktop` (Electron), `apps/mobile`, and `apps/device-agent`.
+
+The [development review and implementation plan](docs/pengembangan/README.md) includes a file map, reproducible local checks, bug reports, and feature specifications in Indonesian.
 
 ## Status
 

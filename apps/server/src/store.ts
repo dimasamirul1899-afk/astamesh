@@ -187,8 +187,9 @@ export interface AgentDeletionResult {
  * Delete an agent and everything that belongs to it alone:
  * - the agent row, its room memberships, API tokens, and vault secrets
  *   (brain API key included);
- * - its private rooms (sole non-human member) with their messages and
- *   room-scoped memory;
+ * - its explicitly marked private rooms (private_agent_id = this agent,
+ *   still sole non-human member) with their messages and room-scoped
+ *   memory; unmarked rooms are never cascade-deleted (B01);
  * - agent-scoped memory (`/agent/<id>`);
  * - active tasks it owns/verifies → canceled; pending approvals it
  *   requested (or that sit in its private rooms) → rejected; open
@@ -196,21 +197,42 @@ export interface AgentDeletionResult {
  * Shared-room messages, workspace/room memory, completed tasks, and the
  * brain accounts (Muse/Gemini CLI) it used are left untouched.
  */
+export interface AgentDeletionPreview {
+  /** Ruang bertanda pribadi milik agen ini yang benar-benar akan terhapus. */
+  privateRooms: { id: string; name: string }[];
+  /** Ruang tak bertanda tempat agen ini satu-satunya agen — tetap dipertahankan. */
+  keptSoleRooms: { id: string; name: string }[];
+}
+
+/**
+ * B01: ruang hanya boleh ikut terhapus bila bertanda private_agent_id =
+ * agen ini DAN agen ini masih satu-satunya anggota non-manusia saat
+ * transaksi berjalan. Ruang lama (penanda NULL) tidak pernah terhapus
+ * otomatis — ruang tim yang menyusut jadi satu agen tetap aman.
+ */
+export function agentDeletionPreview(db: Db, agent: Agent): AgentDeletionPreview {
+  const sole = (marked: boolean) =>
+    db
+      .prepare(
+        `SELECT r.id AS id, r.name AS name FROM rooms r
+         JOIN room_members m ON m.room_id = r.id AND m.agent_id = ?
+         WHERE r.workspace_id = ?
+           AND r.private_agent_id ${marked ? '= ?' : 'IS NULL'}
+           AND (SELECT COUNT(*) FROM room_members m2 JOIN agents a2 ON a2.id = m2.agent_id
+                WHERE m2.room_id = r.id AND a2.kind <> 'human') = 1`,
+      )
+      .all(...(marked ? [agent.id, agent.workspaceId, agent.id] : [agent.id, agent.workspaceId])) as {
+      id: string;
+      name: string;
+    }[];
+  return { privateRooms: sole(true), keptSoleRooms: sole(false) };
+}
+
 export function deleteAgentCascade(db: Db, agent: Agent): AgentDeletionResult {
   return tx(db, () => {
     const ws = agent.workspaceId;
     const now = nowIso();
-    const privateRoomIds = (
-      db
-        .prepare(
-          `SELECT r.id AS id FROM rooms r
-           JOIN room_members m ON m.room_id = r.id AND m.agent_id = ?
-           WHERE r.workspace_id = ?
-             AND (SELECT COUNT(*) FROM room_members m2 JOIN agents a2 ON a2.id = m2.agent_id
-                  WHERE m2.room_id = r.id AND a2.kind <> 'human') = 1`,
-        )
-        .all(agent.id, ws) as { id: string }[]
-    ).map((r) => r.id);
+    const privateRoomIds = agentDeletionPreview(db, agent).privateRooms.map((r) => r.id);
 
     const deleteMemoryScope = (scope: string) => {
       db.prepare(
@@ -279,11 +301,13 @@ export function createRoom(
     groupMode?: Room['groupMode'];
     hopLimit?: number;
     createdBy: string;
+    /** Penanda ruang pribadi eksplisit (B01); pemanggil memvalidasi agen. */
+    privateAgentId?: string | null;
   },
 ): Room {
   const id = uuidv7();
   db.prepare(
-    'INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, hop_limit, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, hop_limit, created_by, created_at, private_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     id,
     input.workspaceId ?? defaultWorkspaceId(db),
@@ -294,6 +318,7 @@ export function createRoom(
     input.hopLimit ?? 3,
     input.createdBy,
     nowIso(),
+    input.privateAgentId ?? null,
   );
   return getRoom(db, id)!;
 }
@@ -337,6 +362,13 @@ export function addMember(
      VALUES (?, ?, ?, ?, ?, 0)
      ON CONFLICT(room_id, agent_id) DO UPDATE SET role = excluded.role, auto_reply = excluded.auto_reply`,
   ).run(roomId, agentId, role, autoReply ? 1 : 0, nowIso());
+  // B01: menambah agen non-manusia lain ke ruang bertanda pribadi melepas
+  // penanda secara permanen — ruang itu tidak lagi milik satu agen.
+  db.prepare(
+    `UPDATE rooms SET private_agent_id = NULL
+     WHERE id = ? AND private_agent_id IS NOT NULL AND private_agent_id <> ?
+       AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND kind <> 'human')`,
+  ).run(roomId, agentId, agentId);
   return getMember(db, roomId, agentId)!;
 }
 
@@ -385,8 +417,8 @@ export interface InsertMessageInput {
   meta?: Record<string, unknown>;
 }
 
-export function insertMessage(db: Db, input: InsertMessageInput): Message {
-  return tx(db, () => {
+/** Penulisan pesan tanpa transaksi sendiri — untuk digabung dalam tx pemanggil (B03). */
+export function insertMessageTx(db: Db, input: InsertMessageInput): Message {
     const id = uuidv7();
     const row = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE room_id = ?').get(input.roomId) as {
       m: number;
@@ -412,7 +444,10 @@ export function insertMessage(db: Db, input: InsertMessageInput): Message {
       nowIso(),
     );
     return getMessage(db, id)!;
-  });
+}
+
+export function insertMessage(db: Db, input: InsertMessageInput): Message {
+  return tx(db, () => insertMessageTx(db, input));
 }
 
 export function getMessage(db: Db, id: string): Message | null {

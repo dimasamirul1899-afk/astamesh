@@ -666,6 +666,10 @@ function migrateMuseAccountsOwner(db: Db): void {
   ensureColumn(db, 'muse_accounts', 'proxy_profile_id', 'TEXT');
   // Per-room agent-turn brake (chat stretches): default 3, range 1–20.
   ensureColumn(db, 'rooms', 'hop_limit', 'INTEGER NOT NULL DEFAULT 3');
+  // Penanda ruang pribadi eksplisit (B01): hanya ruang bertanda yang boleh
+  // ikut terhapus bersama agennya. Ruang lama NULL = tidak pernah dihapus
+  // otomatis, berapa pun jumlah anggotanya.
+  ensureColumn(db, 'rooms', 'private_agent_id', 'TEXT');
   const ownerId = bootstrapOwnerId(db);
   const columns = tableColumns(db, 'muse_accounts');
   if (!columns.has('network_mode')) {

@@ -425,6 +425,17 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
   const [permissionLevel, setPermissionLevel] = useState(agent.permissionLevel ?? 3);
   const [busy, setBusy] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePreview, setDeletePreview] = useState<{ privateRooms: { id: string; name: string }[]; keptSoleRooms: { id: string; name: string }[] } | null>(null);
+
+  const openDeleteConfirm = async () => {
+    setConfirmingDelete(true);
+    setDeletePreview(null);
+    try {
+      setDeletePreview(await s.client.deleteAgentPreview(agent.id));
+    } catch {
+      setDeletePreview({ privateRooms: [], keptSoleRooms: [] });
+    }
+  };
   const [deleting, setDeleting] = useState(false);
   const [museAccounts, setMuseAccounts] = useState<MuseAccount[]>([]);
   const [geminiAccounts, setGeminiAccounts] = useState<GeminiCliAccount[]>([]);
@@ -631,7 +642,7 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
                 <span className="block font-body text-body-sm text-on-surface-variant">Hapus agent ini beserta ruang pribadi dan memori khususnya.</span>
               </span>
             </span>
-            <Button variant="ghost" className="text-error hover:bg-error-container" disabled={busy || deleting} onClick={() => setConfirmingDelete(true)}>
+            <Button variant="ghost" className="text-error hover:bg-error-container" disabled={busy || deleting} onClick={() => void openDeleteConfirm()}>
               <Trash2 size={15} aria-hidden /> Hapus agent
             </Button>
           </div>
@@ -659,7 +670,16 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
               </div>
             </div>
             <ul className="list-disc space-y-2 pl-5 font-body text-body-sm text-on-surface">
-              <li>Ruang pribadi agent beserta seluruh pesannya dihapus permanen.</li>
+              <li>
+                {deletePreview === null
+                  ? 'Memeriksa ruang pribadi agent…'
+                  : deletePreview.privateRooms.length > 0
+                    ? `Ruang pribadi berikut beserta seluruh pesannya dihapus permanen: ${deletePreview.privateRooms.map((r) => `“${r.name}”`).join(', ')}.`
+                    : 'Agent ini tidak memiliki ruang pribadi bertanda; tidak ada ruang yang ikut terhapus.'}
+              </li>
+              {deletePreview && deletePreview.keptSoleRooms.length > 0 && (
+                <li>Ruang {deletePreview.keptSoleRooms.map((r) => `“${r.name}”`).join(', ')} tetap dipertahankan beserta riwayatnya.</li>
+              )}
               <li>Memori khusus agent dan memori ruang pribadinya dihapus permanen.</li>
               <li>Tugas aktif agent dibatalkan dan persetujuan pending yang melibatkannya dibatalkan.</li>
               <li>Pesan agent di room bersama tetap menjadi riwayat dan ditampilkan sebagai “Agent terhapus”.</li>
@@ -712,7 +732,7 @@ export function AgentsView({ openCreate, onCreateHandled }: { openCreate?: boole
     }
     setOpeningRoom(agent.id);
     try {
-      const room = await s.client.createRoom(roomName, `Ruang pribadi dengan ${agent.displayName}`, [agent.id]);
+      const room = await s.client.createRoom(roomName, `Ruang pribadi dengan ${agent.displayName}`, [agent.id], agent.id);
       s.toast(`Ruang pribadi dengan ${agent.displayName} dibuat.`, 'success');
       s.retryLoad();
       setTimeout(() => s.setActiveRoomId(room.id), 400);

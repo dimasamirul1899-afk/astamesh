@@ -95,6 +95,7 @@ import {
   addMember,
   createAgent,
   createRoom,
+  agentDeletionPreview,
   deleteAgentCascade,
   getAgent,
   getAgentByHandle,
@@ -253,7 +254,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.1' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -550,7 +551,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.13.0',
+    version: '0.13.1',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -762,6 +763,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { agent: serializeAgent(agent) };
   });
 
+  app.get('/api/agents/:id/delete-preview', { preHandler: ownerOnly }, async (req, reply) => {
+    const agent = agentInWs(req, (req.params as { id: string }).id);
+    if (!agent) return fail(reply, 404, 'agent tidak ditemukan');
+    return { preview: agentDeletionPreview(db, agent) };
+  });
+
   app.delete('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const agent = agentInWs(req, id);
@@ -783,7 +790,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         hub.postSystemNote(task.roomId, `Tugas "${task.title}" dibatalkan karena agent @${agent.handle} dihapus.`);
       }
     }
-    hub.announceAgentDeleted(id, result.privateRoomIds);
+    hub.announceAgentDeleted(id, result.privateRoomIds, req.auth!.workspaceId);
     return {
       ok: true,
       deleted: {
@@ -1318,6 +1325,20 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post('/api/rooms', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createRoomSchema.safeParse(req.body);
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
+    // B01: penanda pribadi hanya sah bila agen ada di workspace ini,
+    // bukan manusia, dan menjadi satu-satunya anggota non-manusia awal.
+    let privateAgentId: string | null = null;
+    if (parsed.data.privateAgentId) {
+      const target = agentInWs(req, parsed.data.privateAgentId);
+      const nonHumanMembers = parsed.data.memberIds.filter((id) => {
+        const a = agentInWs(req, id);
+        return a && a.kind !== 'human';
+      });
+      if (!target || target.kind === 'human' || nonHumanMembers.length !== 1 || nonHumanMembers[0] !== target.id) {
+        return fail(reply, 400, 'ruang pribadi harus berisi tepat satu agent tujuan');
+      }
+      privateAgentId = target.id;
+    }
     const room = createRoom(db, {
       workspaceId: req.auth!.workspaceId,
       name: parsed.data.name,
@@ -1326,6 +1347,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       groupMode: parsed.data.groupMode,
       hopLimit: parsed.data.hopLimit,
       createdBy: req.auth!.agentId,
+      privateAgentId,
     });
     addMember(db, room.id, req.auth!.agentId, 'lead', false);
     for (const id of parsed.data.memberIds) {
@@ -1589,11 +1611,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     const approval = decideApproval(db, id, parsed.data.decision, req.auth!.agentId);
     if (!approval) return fail(reply, 404, 'approval tidak ditemukan atau sudah diputuskan');
+    // B04: satu event keputusan untuk kedua hasil (termasuk kedaluwarsa).
+    hub.announceApprovalDecided(approval);
+    if (approval.status === 'expired') {
+      return reply.code(410).send({ approval, error: 'persetujuan sudah kedaluwarsa' });
+    }
     if (parsed.data.decision === 'approve') {
       await hub.executeApproval(approval);
-    } else {
-      const fresh = getApproval(db, id)!;
-      return { approval: fresh };
     }
     return { approval: getApproval(db, id) };
   });

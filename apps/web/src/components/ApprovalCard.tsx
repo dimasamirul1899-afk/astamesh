@@ -43,7 +43,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
         <h3 className="min-w-0 flex-1 font-label text-label-lg text-on-surface">
           Persetujuan Diperlukan: {approval.actionTitle}
         </h3>
-        <span className="shrink-0 font-mono text-mono-sm text-warning tnum">Kedaluwarsa {left}</span>
+        <span className="shrink-0 font-mono text-mono-sm text-warning tnum">{approval.expiresAt ? `Kedaluwarsa ${left}` : 'Tanpa batas waktu'}</span>
       </header>
 
       <div className="flex flex-col gap-2">

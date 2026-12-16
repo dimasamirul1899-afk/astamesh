@@ -15,7 +15,7 @@ import {
   type Room,
   type TokenUsage,
 } from '@astamesh/core';
-import type { Db } from './db.js';
+import { tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
 import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError } from './brain-policy.js';
@@ -26,13 +26,13 @@ import { estimateTokens, quotaExhausted, release, reserve, settle } from './budg
 import { recordAgentUsage, splitUsage } from './agent-usage.js';
 import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
 import {
-  hasStandingApproval,
   markExecuted,
   requestApproval,
 } from './approvals.js';
 import {
   completeHandoff,
   countHandoffsForTask,
+  getTask,
   createHandoffRow,
   DomainError,
   failHandoff,
@@ -46,6 +46,7 @@ import {
   getMessage,
   getRoom,
   insertMessage,
+  insertMessageTx,
   listMembers,
   recordRouting,
   roomHistory,
@@ -99,7 +100,7 @@ export class Hub implements ToolHost {
   constructor(
     private db: Db,
     private vault: Vault,
-    private emit: (ev: ClientEvent) => void,
+    private emit: (ev: ClientEvent, workspaceId?: string) => void,
     private muse: MuseSessionManager | null = null,
     private geminiCli: GeminiCliService | null = null,
     private geminiAccounts: GeminiAccountsManager | null = null,
@@ -174,8 +175,8 @@ export class Hub implements ToolHost {
     this.postSystem(roomId, text, 'system');
   }
 
-  announceAgentDeleted(agentId: string, privateRoomIds: string[]): void {
-    this.emit({ type: 'agent.deleted', agentId, privateRoomIds });
+  announceAgentDeleted(agentId: string, privateRoomIds: string[], workspaceId: string): void {
+    this.emit({ type: 'agent.deleted', agentId, privateRoomIds }, workspaceId);
   }
 
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
@@ -431,19 +432,19 @@ export class Hub implements ToolHost {
           args: Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : [],
         },
       };
-      if (!hasStandingApproval(this.db, room.workspaceId, action)) {
-        const approval = requestApproval(this.db, {
-          workspaceId: room.workspaceId,
-          roomId: room.id,
-          requestedBy: agent.id,
-          action,
-        });
-        this.emit({ type: 'approval.requested', roomId: room.id, approval });
-        this.postSystem(room.id, `${agent.displayName} menunggu approval untuk menjalankan CLI.`, 'approval_request', {
-          approvalId: approval.id,
-        });
-        return 'approval_pending';
-      }
+      // B04: izin CLI per permintaan — persetujuan lama tidak dipakai
+      // ulang sebagai persetujuan baru untuk pemicu berikutnya.
+      const approval = requestApproval(this.db, {
+        workspaceId: room.workspaceId,
+        roomId: room.id,
+        requestedBy: agent.id,
+        action,
+      });
+      this.emit({ type: 'approval.requested', roomId: room.id, approval });
+      this.postSystem(room.id, `${agent.displayName} menunggu approval untuk menjalankan CLI.`, 'approval_request', {
+        approvalId: approval.id,
+      });
+      return 'approval_pending';
     }
 
     const history = roomHistory(this.db, room.id, 30);
@@ -679,7 +680,22 @@ export class Hub implements ToolHost {
       this.emit({ type: 'approval.requested', roomId: input.roomId, approval });
       return { approval };
     }
-    const msg = insertMessage(this.db, {
+    const handoff = tx(this.db, () => this.writeHandoff(room.workspaceId, input));
+    this.emit({ type: 'message.created', roomId: input.roomId, message: handoff.message });
+    this.maybeProcess(handoff.message);
+    return { handoff: handoff.handoff };
+  }
+
+  /**
+   * Tulis pesan + baris handoff dalam transaksi pemanggil (atau transaksi
+   * sendiri bila dipanggil dari jalur permintaan baru). Pemeriksaan batas
+   * jumlah TIDAK dilakukan di sini — itu milik jalur permintaan (B03).
+   */
+  private writeHandoff(
+    workspaceId: string,
+    input: { roomId: string; fromAgent: string; toAgent: string; intent: Handoff['intent']; taskId?: string | null; text: string },
+  ): { handoff: Handoff; message: Message } {
+    const msg = insertMessageTx(this.db, {
       roomId: input.roomId,
       senderId: input.fromAgent,
       kind: 'handoff',
@@ -691,7 +707,7 @@ export class Hub implements ToolHost {
       audience: [input.toAgent],
     });
     const handoff = createHandoffRow(this.db, {
-      workspaceId: room.workspaceId,
+      workspaceId,
       fromAgent: input.fromAgent,
       toAgent: input.toAgent,
       intent: input.intent,
@@ -699,18 +715,74 @@ export class Hub implements ToolHost {
       messageId: msg.id,
     });
     if (input.intent === 'tell') setHandoffStatus(this.db, handoff.id, 'delivered');
-    this.emit({ type: 'message.created', roomId: input.roomId, message: msg });
-    this.maybeProcess(msg);
-    return { handoff: { ...handoff, status: input.intent === 'tell' ? 'delivered' : 'stored' } };
+    return { handoff: { ...handoff, status: input.intent === 'tell' ? 'delivered' : 'stored' }, message: msg };
   }
 
   // ---------- approvals execution ----------
 
+  /**
+   * B03: laksanakan persetujuan handoff tambahan tepat satu kali.
+   * Keputusan, pesan, baris handoff, dan penanda eksekusi ditulis dalam
+   * satu transaksi; jalur ini tidak memeriksa ulang batas jumlah (itu
+   * milik permintaan baru) dan tidak menerima pembebasan batas dari luar.
+   */
+  private executeHandoffApproval(approval: Approval): void {
+    const params = approval.action.params;
+    const roomId = String(params.roomId ?? '');
+    const fromAgent = String(params.fromAgent ?? '');
+    const toAgent = String(params.toAgent ?? '');
+    const taskId = typeof params.taskId === 'string' ? params.taskId : null;
+    const room = getRoom(this.db, roomId);
+    const target = getAgent(this.db, toAgent);
+    const sender = getAgent(this.db, fromAgent);
+    const task = taskId ? getTask(this.db, taskId) : null;
+    const valid =
+      room !== null &&
+      room.workspaceId === approval.workspaceId &&
+      approval.roomId === roomId &&
+      target !== null &&
+      target.workspaceId === approval.workspaceId &&
+      sender !== null &&
+      sender.workspaceId === approval.workspaceId &&
+      (taskId === null || (task !== null && task.workspaceId === approval.workspaceId && task.roomId === roomId));
+    if (!valid) {
+      // Jangan tandai tereksekusi; beri alasan yang bisa dibaca pengguna.
+      if (room && room.workspaceId === approval.workspaceId) {
+        this.postSystem(roomId, 'Handoff tambahan tidak dijalankan: tujuan atau tugas sudah tidak valid.', 'approval_request', {
+          approvalId: approval.id,
+        });
+      }
+      return;
+    }
+    const written = tx(this.db, () => {
+      if (!markExecuted(this.db, approval.id)) return null;
+      return this.writeHandoff(approval.workspaceId, {
+        roomId,
+        fromAgent,
+        toAgent,
+        intent: (params.intent as Handoff['intent']) ?? 'ask',
+        taskId,
+        text: String(params.text ?? ''),
+      });
+    });
+    if (!written) return;
+    this.emit({ type: 'message.created', roomId, message: written.message });
+    this.maybeProcess(written.message);
+  }
+
+  /** B04: satu event keputusan untuk approve maupun reject, setelah tersimpan. */
+  announceApprovalDecided(approval: Approval): void {
+    this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
+  }
+
   /** Execute an approved action exactly once. Called after decide=approve. */
   async executeApproval(approval: Approval): Promise<void> {
-    if (!markExecuted(this.db, approval.id)) return;
     const { type, params } = approval.action;
-    this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
+    if (type === 'handoff.create') {
+      this.executeHandoffApproval(approval);
+      return;
+    }
+    if (!markExecuted(this.db, approval.id)) return;
     if (type === 'memory.write') {
       // Defense in depth: an approved write originating in a private
       // room stays in that room's scope, never global.
@@ -734,15 +806,6 @@ export class Hub implements ToolHost {
           memoryId: item.id,
         });
       }
-    } else if (type === 'handoff.create') {
-      await this.createHandoff({
-        roomId: String(params.roomId),
-        fromAgent: String(params.fromAgent),
-        toAgent: String(params.toAgent),
-        intent: (params.intent as Handoff['intent']) ?? 'ask',
-        taskId: typeof params.taskId === 'string' ? params.taskId : null,
-        text: String(params.text ?? ''),
-      });
     } else if (type === 'continue-stretch') {
       const roomId = String(params.roomId);
       const r = this.rt(roomId);

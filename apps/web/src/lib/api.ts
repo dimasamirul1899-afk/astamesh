@@ -302,7 +302,7 @@ export interface AstaClient {
   resendVerification(): Promise<{ alreadyVerified: boolean }>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
-  createRoom(name: string, topic: string, memberIds: string[]): Promise<Room>;
+  createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
   addRoomMember(roomId: string, agentId: string): Promise<void>;
   removeRoomMember(roomId: string, agentId: string): Promise<void>;
   updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room>;
@@ -329,6 +329,7 @@ export interface AstaClient {
   usage(): Promise<UsageSummary>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
   updateAgent(id: string, input: UpdateAgentInput): Promise<Agent>;
+  deleteAgentPreview(id: string): Promise<{ privateRooms: { id: string; name: string }[]; keptSoleRooms: { id: string; name: string }[] }>;
   deleteAgent(id: string): Promise<{ privateRooms: number; privateRoomIds: string[]; canceledTasks: number; canceledApprovals: number }>;
   testAgent(id: string): Promise<{ ok: boolean; detail: string }>;
   listMuseAccounts(): Promise<MuseAccount[]>;
@@ -562,7 +563,9 @@ function mapApproval(raw: Raw): Approval {
     detail: JSON.stringify(params),
     status: str(raw.status, 'pending') as Approval['status'],
     createdAt: str(raw.createdAt),
-    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : new Date(Date.now() + 15 * 60_000).toISOString(),
+    // B04: tanpa tenggat dari server berarti tanpa batas waktu — jangan
+    // mengarang batas 15 menit di klien.
+    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : null,
   };
 }
 
@@ -819,10 +822,10 @@ class EngineClient implements AstaClient {
     return r.rooms.map(mapRoom);
   }
 
-  async createRoom(name: string, topic: string, memberIds: string[]): Promise<Room> {
+  async createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room> {
     const r = await this.req<{ room: Raw; members: Raw[] }>('/api/rooms', {
       method: 'POST',
-      body: JSON.stringify({ name, topic, mode: 'open', groupMode: 'relay', memberIds }),
+      body: JSON.stringify({ name, topic, mode: 'open', groupMode: 'relay', memberIds, ...(privateAgentId ? { privateAgentId } : {}) }),
     });
     return mapRoom({ ...r.room, members: r.members });
   }
@@ -1047,6 +1050,11 @@ class EngineClient implements AstaClient {
       }),
     });
     return mapAgent(r.agent);
+  }
+
+  async deleteAgentPreview(id: string) {
+    const r = await this.req<{ preview: { privateRooms: { id: string; name: string }[]; keptSoleRooms: { id: string; name: string }[] } }>(`/api/agents/${id}/delete-preview`);
+    return r.preview;
   }
 
   async deleteAgent(id: string) {

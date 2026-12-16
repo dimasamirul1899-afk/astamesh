@@ -125,7 +125,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     }
   });
   let ws: WsHub | null = null;
-  const emit = (ev: ClientEvent) => ws?.broadcast(ev);
+  const emit = (ev: ClientEvent, workspaceId?: string) => ws?.broadcast(ev, workspaceId);
   const profileRoot =
     opts.muse?.profileRoot ??
     process.env.ASTAMESH_MUSE_PROFILE_ROOT ??
