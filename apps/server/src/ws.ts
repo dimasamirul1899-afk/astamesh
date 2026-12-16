@@ -210,6 +210,7 @@ export class WsHub {
     const roomScoped =
       ev.type === 'message.created' ||
       ev.type === 'message.delta' ||
+      ev.type === 'message.done' ||
       ev.type === 'routing.decided' ||
       ev.type === 'task.updated' ||
       ev.type === 'room.typing' ||

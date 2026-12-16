@@ -50,6 +50,31 @@ export function ChatView() {
 
   useEffect(() => { setShown(WINDOW); setStick(true); }, [roomId]);
 
+  // B05: tombol muat lama mengambil halaman server berikutnya dan
+  // mempertahankan posisi gulir setelah pesan lama disisipkan di atas.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadOlder = async () => {
+    if (!roomId || loadingOlder) return;
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    setLoadingOlder(true);
+    try {
+      if (roomMessages.length > shown) {
+        setShown((v) => v + WINDOW);
+      } else {
+        await s.loadOlderMessages(roomId);
+        setShown((v) => v + WINDOW);
+      }
+      requestAnimationFrame(() => {
+        const node = scrollRef.current;
+        if (node) node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stick) el.scrollTop = el.scrollHeight;
@@ -96,10 +121,10 @@ export function ChatView() {
             />
           ) : (
             <>
-              {roomMessages.length > shown && (
+              {(roomMessages.length > shown || (roomId && s.hasOlderMessages(roomId))) && (
                 <div className="text-center">
-                  <Button variant="ghost" size="sm" onClick={() => setShown((v) => v + WINDOW)}>
-                    Muat {Math.min(WINDOW, roomMessages.length - shown)} pesan lebih lama
+                  <Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                    {loadingOlder ? 'Memuat…' : 'Muat pesan lebih lama'}
                   </Button>
                 </div>
               )}

@@ -288,6 +288,18 @@ export interface UpdateAgentInput {
   capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean };
 }
 
+export interface MessagePageResult {
+  messages: Message[];
+  page: { oldestSeq: number | null; newestSeq: number | null; hasMore: boolean };
+}
+
+export interface ListMessagesOpts {
+  mode?: 'after' | 'latest' | 'before';
+  cursor?: number;
+  limit?: number;
+  seen?: boolean;
+}
+
 export interface AstaClient {
   health(): Promise<{ ok: boolean; latencyMs: number }>;
   me(): Promise<MeInfo>;
@@ -306,8 +318,8 @@ export interface AstaClient {
   addRoomMember(roomId: string, agentId: string): Promise<void>;
   removeRoomMember(roomId: string, agentId: string): Promise<void>;
   updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room>;
-  listMessages(roomId: string, afterSeq?: number): Promise<Message[]>;
-  sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message>;
+  listMessages(roomId: string, opts?: ListMessagesOpts): Promise<MessagePageResult>;
+  sendMessage(roomId: string, text: string, replyTo?: string, clientMessageId?: string): Promise<Message>;
   listTasks(): Promise<Task[]>;
   createTask(input: {
     roomId: string;
@@ -665,6 +677,16 @@ class EngineClient implements AstaClient {
       case 'message.delta':
         emit({ type: 'message.delta', messageId: str(raw.messageId), roomId: str(raw.roomId), agentId: str(raw.agentId), delta: str(raw.delta) });
         break;
+      case 'message.done':
+        emit({
+          type: 'message.done',
+          messageId: str(raw.messageId),
+          roomId: str(raw.roomId),
+          agentId: str(raw.agentId),
+          outcome: (['completed', 'passed', 'stopped', 'failed'].includes(str(raw.outcome)) ? str(raw.outcome) : undefined) as 'completed' | 'passed' | 'stopped' | 'failed' | undefined,
+          finalMessageId: typeof raw.finalMessageId === 'string' ? raw.finalMessageId : undefined,
+        });
+        break;
       case 'agent.status': {
         const status = str(raw.status, 'online') as Agent['status'];
         emit({ type: 'agent.status', agentId: str(raw.agentId), status, aiState: status === 'busy' ? 'thinking' : 'idle' });
@@ -849,15 +871,30 @@ class EngineClient implements AstaClient {
     await this.req(`/api/rooms/${roomId}/members/${agentId}`, { method: 'DELETE' });
   }
 
-  async listMessages(roomId: string, afterSeq = 0): Promise<Message[]> {
-    const r = await this.req<{ messages: Raw[] }>(`/api/rooms/${roomId}/messages?after_seq=${afterSeq}&limit=200`);
-    return r.messages.map(mapMessage);
+  async listMessages(roomId: string, opts: ListMessagesOpts = {}): Promise<MessagePageResult> {
+    const params = new URLSearchParams();
+    const mode = opts.mode ?? 'after';
+    if (mode === 'latest') params.set('latest', '1');
+    else if (mode === 'before') params.set('before_seq', String(opts.cursor ?? 0));
+    else params.set('after_seq', String(opts.cursor ?? 0));
+    params.set('limit', String(opts.limit ?? 60));
+    if (opts.seen) params.set('seen', '1');
+    const r = await this.req<{ messages: Raw[]; page?: MessagePageResult['page'] }>(`/api/rooms/${roomId}/messages?${params}`);
+    const messages = r.messages.map(mapMessage);
+    return {
+      messages,
+      page: r.page ?? {
+        oldestSeq: messages.length ? messages[0].seq : null,
+        newestSeq: messages.length ? messages[messages.length - 1].seq : null,
+        hasMore: false,
+      },
+    };
   }
 
-  async sendMessage(roomId: string, text: string, replyTo?: string): Promise<Message> {
+  async sendMessage(roomId: string, text: string, replyTo?: string, clientMessageId?: string): Promise<Message> {
     const r = await this.req<{ message: Raw }>(`/api/rooms/${roomId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text, replyTo: replyTo ?? null }),
+      body: JSON.stringify({ text, replyTo: replyTo ?? null, ...(clientMessageId ? { clientMessageId } : {}) }),
     });
     return mapMessage(r.message);
   }

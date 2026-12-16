@@ -670,6 +670,12 @@ function migrateMuseAccountsOwner(db: Db): void {
   // ikut terhapus bersama agennya. Ruang lama NULL = tidak pernah dihapus
   // otomatis, berapa pun jumlah anggotanya.
   ensureColumn(db, 'rooms', 'private_agent_id', 'TEXT');
+  // B08: idempotensi pengiriman klien — retry dengan ID yang sama tidak
+  // menggandakan pesan maupun routing.
+  ensureColumn(db, 'messages', 'client_message_id', 'TEXT');
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages (room_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL',
+  );
   const ownerId = bootstrapOwnerId(db);
   const columns = tableColumns(db, 'muse_accounts');
   if (!columns.has('network_mode')) {

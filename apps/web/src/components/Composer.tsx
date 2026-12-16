@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Paperclip, Send, Square } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, StatusDot, cx } from './ui';
@@ -11,6 +11,20 @@ export function Composer() {
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
+  // B07: teks composer adalah draf ruang aktif — berpindah ruang memuat
+  // draf ruang tujuan, kembali memulihkan draf ruang asal.
+  useEffect(() => {
+    if (!s.activeRoomId) return;
+    setText(s.getDraft(s.activeRoomId).text);
+    setMentionQuery(null);
+    setMentionIdx(0);
+    if (taRef.current) taRef.current.style.height = 'auto';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.activeRoomId, s.draftTick]);
+  const changeText = (value: string) => {
+    setText(value);
+    if (s.activeRoomId) s.setDraft(s.activeRoomId, value);
+  };
   const streaming = s.messages.some((m) => m.roomId === s.activeRoomId && m.streaming);
   const members = useMemo(
     () => s.agents.filter((a) => a.kind !== 'human' && room?.memberIds.includes(a.id)),
@@ -33,7 +47,7 @@ export function Composer() {
     const caret = ta.selectionStart;
     const before = text.slice(0, caret).replace(/@([a-z0-9_-]*)$/i, `${handle} `);
     const next = before + text.slice(caret);
-    setText(next);
+    changeText(next);
     setMentionQuery(null);
     requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(before.length, before.length); });
   };
@@ -41,7 +55,7 @@ export function Composer() {
   const submit = async () => {
     if (!text.trim()) return;
     const value = text;
-    setText('');
+    changeText('');
     setMentionQuery(null);
     await s.sendMessage(value);
   };
@@ -87,7 +101,7 @@ export function Composer() {
             rows={2}
             placeholder="Tulis pesan atau ketik @ untuk memanggil agen..."
             className="max-h-48 min-h-10 w-full resize-none border-0 bg-transparent p-0 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:ring-0"
-            onChange={(e) => { setText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
+            onChange={(e) => { changeText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
             onKeyDown={(e) => {
               if (mentionMatches.length > 0) {
                 if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((mentionIdx + 1) % mentionMatches.length); return; }

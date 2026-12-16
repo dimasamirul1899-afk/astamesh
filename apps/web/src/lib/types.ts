@@ -200,7 +200,7 @@ export interface Approval {
 export type StreamEvent =
   | { type: 'message.created'; message: Message }
   | { type: 'message.delta'; messageId: string; roomId: string; agentId?: string; delta: string }
-  | { type: 'message.done'; messageId: string; roomId: string }
+  | { type: 'message.done'; messageId: string; roomId: string; agentId?: string; outcome?: 'completed' | 'passed' | 'stopped' | 'failed'; finalMessageId?: string }
   | { type: 'agent.status'; agentId: string; status: AgentStatus; aiState: AiState; currentTask?: string }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; task: Task }

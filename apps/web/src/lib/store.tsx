@@ -52,6 +52,14 @@ interface Store {
   dismissToast: (id: string) => void;
   queuedCount: number;
   sendMessage: (text: string) => Promise<void>;
+  /** B05: muat halaman pesan lebih lama untuk ruang; false bila habis. */
+  loadOlderMessages: (roomId: string) => Promise<boolean>;
+  /** B05: apakah ruang masih punya riwayat lebih lama di server. */
+  hasOlderMessages: (roomId: string) => boolean;
+  /** B07: draf per ruang (memori saja, tidak persisten). */
+  getDraft: (roomId: string) => { text: string; version: number };
+  setDraft: (roomId: string, text: string) => number;
+  draftTick: number;
   inviteAgentToRoom: (roomId: string, agentId: string) => Promise<void>;
   removeAgentFromRoom: (roomId: string, agentId: string) => Promise<void>;
   updateRoomHopLimit: (roomId: string, hopLimit: number) => Promise<void>;
@@ -125,7 +133,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
   const [me, setMeState] = useState<MeInfo | null>(null);
-  const queueRef = useRef<{ roomId: string; text: string }[]>([]);
+  const meRef = useRef<MeInfo | null>(null);
+  meRef.current = me;
+  interface QueueEntry { roomId: string; text: string; clientMessageId: string; identityKey: string }
+  const queueRef = useRef<QueueEntry[]>([]);
+  // B05: status halaman per ruang; B07: draf per ruang+identitas.
+  const roomPagesRef = useRef(new Map<string, { oldestSeq: number | null; hasMoreOlder: boolean; loaded: boolean; loading: boolean }>());
+  const [, setPageTick] = useState(0);
+  const draftsRef = useRef(new Map<string, { text: string; version: number }>());
+  const [draftTick, setDraftTick] = useState(0);
+  const identityKey = useCallback(() => {
+    const m = meRef.current;
+    return `${connectionRef.current.baseUrl}|${m?.user.id ?? ''}|${m?.activeWorkspaceId ?? ''}`;
+  }, []);
+  const getDraft = useCallback((roomId: string) => draftsRef.current.get(`${identityKey()}|${roomId}`) ?? { text: '', version: 0 }, [identityKey]);
+  const setDraft = useCallback((roomId: string, text: string) => {
+    const key = `${identityKey()}|${roomId}`;
+    const version = (draftsRef.current.get(key)?.version ?? 0) + 1;
+    if (text) draftsRef.current.set(key, { text, version });
+    else draftsRef.current.delete(key);
+    return version;
+  }, [identityKey]);
+  const clearDraftIfVersion = useCallback((roomId: string, version: number) => {
+    const key = `${identityKey()}|${roomId}`;
+    if (draftsRef.current.get(key)?.version === version) draftsRef.current.delete(key);
+  }, [identityKey]);
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const activeRoomRef = useRef<string | null>(null);
@@ -170,6 +202,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .catch(() => { /* usage opsional */ })
       .finally(() => { usageRefreshRef.current = false; });
   }, [client]);
+
+  /** Gabungkan pesan masuk menurut ID, lampirkan trace, urutkan per seq. */
+  const mergeIncoming = useCallback((incoming: Message[]) => {
+    if (incoming.length === 0) return;
+    setMessages((ms) => {
+      const known = new Set(ms.map((m) => m.id));
+      const fresh = incoming.filter((m) => !known.has(m.id));
+      if (fresh.length === 0) return ms;
+      return mergeTraceMessages([...ms, ...fresh].sort((a, b) => a.seq - b.seq || a.createdAt.localeCompare(b.createdAt)));
+    });
+  }, []);
 
   const handleEvent = useCallback((e: StreamEvent) => {
     switch (e.type) {
@@ -220,9 +263,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setAgents((as) => as.map((a) => (a.id === e.agentId ? { ...a, aiState: 'streaming', status: 'busy' } : a)));
         }
         break;
-      case 'message.done':
-        setMessages((ms) => ms.map((m) => (m.id === e.messageId ? { ...m, streaming: false, provisional: false } : m)));
+      case 'message.done': {
+        // B06: bubble provisional selalu dibersihkan pada hasil terminal.
+        setMessages((ms) => {
+          if (e.outcome === 'completed' && e.finalMessageId && ms.some((m) => m.id === e.finalMessageId)) {
+            return ms.filter((m) => m.id !== e.messageId);
+          }
+          if (e.outcome === 'passed' || e.outcome === 'failed' || e.outcome === 'stopped') {
+            return ms.filter((m) => m.id !== e.messageId);
+          }
+          return ms.map((m) => (m.id === e.messageId ? { ...m, streaming: false, provisional: false } : m));
+        });
+        if (e.agentId) {
+          setAgents((as) => as.map((a) => (a.id === e.agentId && a.aiState === 'streaming' ? { ...a, aiState: 'idle' } : a)));
+        }
         break;
+      }
       case 'tool.trace':
         setMessages((ms) => ms.map((m) => {
           if (m.id !== e.messageId) return m;
@@ -327,12 +383,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ]);
       setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem); setKnowledge(kn); setApprovals(ap); setUsage(us); setDevices(dev);
       c.subscribeRooms(rm.map((r) => r.id));
-      const first = rm[1]?.id ?? rm[0]?.id ?? null;
+      // B05: pertahankan ruang aktif yang masih valid; muat 60 pesan
+      // terbaru ruang aktif saja — ruang lain dimuat saat dibuka.
+      const current = activeRoomRef.current;
+      const first = (current && rm.some((r) => r.id === current) ? current : null) ?? rm[1]?.id ?? rm[0]?.id ?? null;
       setActiveRoomIdState(first);
+      roomPagesRef.current = new Map(rm.map((r) => [r.id, { oldestSeq: null, hasMoreOlder: false, loaded: false, loading: false }]));
       if (first) {
-        const all: Message[] = [];
-        for (const r of rm) all.push(...(await c.listMessages(r.id)));
-        setMessages(mergeTraceMessages(all.sort((a, b) => a.seq - b.seq)));
+        const res = await c.listMessages(first, { mode: 'latest', limit: 60, seen: true });
+        roomPagesRef.current.set(first, { oldestSeq: res.page.oldestSeq, hasMoreOlder: res.page.hasMore, loaded: true, loading: false });
+        setMessages(mergeTraceMessages(res.messages));
+        setPageTick((t) => t + 1);
       }
       setConnected(true);
     } catch (err) {
@@ -386,6 +447,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const switchWorkspace = useCallback(async (workspaceId: string) => {
     const info = await client.switchWorkspace(workspaceId);
     setMeState(info);
+    // B07/B08: draf dan antrean terikat identitas — jangan terbawa.
+    draftsRef.current.clear();
+    queueRef.current = [];
+    setQueuedCount(0);
     // WS terikat workspace aktif saat koneksi dibuat — buat klien baru.
     setClient((prev) => {
       prev.dispose();
@@ -396,15 +461,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await client.logout().catch(() => undefined);
+    draftsRef.current.clear();
+    queueRef.current = [];
+    setQueuedCount(0);
     setMeState(null);
     setConnection({ ...connectionRef.current, token: '' });
   }, [client, setConnection]);
+
+  const loadRoomLatest = useCallback(async (roomId: string) => {
+    const page = roomPagesRef.current.get(roomId);
+    if (!page || page.loading) return;
+    page.loading = true;
+    try {
+      const res = await client.listMessages(roomId, { mode: 'latest', limit: 60, seen: true });
+      roomPagesRef.current.set(roomId, { oldestSeq: res.page.oldestSeq, hasMoreOlder: res.page.hasMore, loaded: true, loading: false });
+      mergeIncoming(res.messages);
+      setPageTick((t) => t + 1);
+    } catch {
+      page.loading = false;
+    }
+  }, [client, mergeIncoming]);
+
+  const loadOlderMessages = useCallback(async (roomId: string): Promise<boolean> => {
+    const page = roomPagesRef.current.get(roomId);
+    if (!page || !page.loaded || page.loading || !page.hasMoreOlder || page.oldestSeq === null) return false;
+    page.loading = true;
+    try {
+      const res = await client.listMessages(roomId, { mode: 'before', cursor: page.oldestSeq, limit: 60 });
+      roomPagesRef.current.set(roomId, { oldestSeq: res.page.oldestSeq, hasMoreOlder: res.page.hasMore, loaded: true, loading: false });
+      mergeIncoming(res.messages);
+      setPageTick((t) => t + 1);
+      return res.page.hasMore;
+    } catch {
+      page.loading = false;
+      return false;
+    }
+  }, [client, mergeIncoming]);
+
+  const hasOlderMessages = useCallback((roomId: string) => roomPagesRef.current.get(roomId)?.hasMoreOlder ?? false, []);
 
   const setActiveRoomId = useCallback((id: string) => {
     setActiveRoomIdState(id);
     setRooms((rs) => rs.map((r) => (r.id === id ? { ...r, unread: 0 } : r)));
     setView('chat');
-  }, []);
+    const page = roomPagesRef.current.get(id);
+    if (page && !page.loaded) void loadRoomLatest(id);
+  }, [loadRoomLatest]);
 
   const inviteAgentToRoom = useCallback(async (roomId: string, agentId: string) => {
     await client.addRoomMember(roomId, agentId);
@@ -428,15 +530,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const sendMessage = useCallback(async (text: string) => {
     const roomId = activeRoomRef.current;
     if (!roomId || !text.trim()) return;
+    const trimmed = text.trim();
+    // B07: ambil salinan ruang + versi draf saat pengiriman dimulai.
+    const draftVersion = getDraft(roomId).version;
+    const clientMessageId = crypto.randomUUID();
     try {
-      await client.sendMessage(roomId, text.trim());
+      const sent = await client.sendMessage(roomId, trimmed, undefined, clientMessageId);
+      mergeIncoming([sent]);
+      clearDraftIfVersion(roomId, draftVersion);
     } catch (err) {
-      const e = err as { message?: string; errorId?: string };
-      queueRef.current.push({ roomId, text: text.trim() });
+      const e = err as { message?: string; errorId?: string; status?: number };
+      // B08: penolakan tetap tidak diantrekan — teks dipulihkan ke draf.
+      if (e.status !== undefined && [400, 403, 404, 422].includes(e.status)) {
+        setDraft(roomId, trimmed);
+        setDraftTick((t) => t + 1);
+        toast(e.message ?? 'Pesan ditolak server.', 'error', e.errorId);
+        return;
+      }
+      if (e.status === 401) {
+        setDraft(roomId, trimmed);
+        setDraftTick((t) => t + 1);
+        toast('Sesi berakhir. Masuk kembali untuk mengirim.', 'error', e.errorId);
+        return;
+      }
+      queueRef.current.push({ roomId, text: trimmed, clientMessageId, identityKey: identityKey() });
       setQueuedCount(queueRef.current.length);
       toast(e.message ?? 'Pesan gagal terkirim dan masuk antrean.', 'error', e.errorId);
     }
-  }, [client, toast]);
+  }, [client, toast, getDraft, setDraft, clearDraftIfVersion, mergeIncoming, identityKey]);
 
   // Kirim ulang antrean saat kembali online + ambil pesan yang terlewat
   const wasOffline = useRef(false);
@@ -445,29 +566,57 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (wasOffline.current && connected) {
       wasOffline.current = false;
       void (async () => {
-        try {
-          const fresh: Message[] = [];
-          for (const r of rooms) fresh.push(...(await client.listMessages(r.id)));
-          setMessages((ms) => {
-            const known = new Set(ms.map((m) => m.id));
-            const missing = mergeTraceMessages(fresh.filter((m) => !known.has(m.id)));
-            return missing.length ? [...ms, ...missing].sort((a, b) => a.seq - b.seq) : ms;
-          });
-        } catch { /* refetch gagal — WS berikutnya akan menyusul */ }
+        // B06: bubble provisional dari sebelum putus sudah usang.
+        setMessages((ms) => ms.filter((m) => !m.provisional));
+        // B05: kejar ketertinggalan per ruang yang sudah dimuat, dari seq
+        // persisten terakhir yang berkesinambungan sampai habis.
+        for (const [roomId, page] of roomPagesRef.current) {
+          if (!page.loaded) continue;
+          try {
+            let cursor = 0;
+            setMessages((ms) => {
+              cursor = Math.max(0, ...ms.filter((m) => m.roomId === roomId && !m.provisional).map((m) => m.seq));
+              return ms;
+            });
+            for (let guard = 0; guard < 20; guard++) {
+              const res = await client.listMessages(roomId, { mode: 'after', cursor, limit: 200, seen: roomId === activeRoomRef.current });
+              mergeIncoming(res.messages);
+              if (!res.page.hasMore || res.page.newestSeq === null) break;
+              cursor = res.page.newestSeq;
+            }
+          } catch { /* refetch gagal — WS berikutnya akan menyusul */ }
+        }
       })();
     }
-    if (queueRef.current.length === 0) return;
-    const items = [...queueRef.current];
-    queueRef.current = [];
-    setQueuedCount(0);
+    const mine = queueRef.current.filter((q) => q.identityKey === identityKey());
+    if (mine.length === 0) return;
+    queueRef.current = queueRef.current.filter((q) => q.identityKey !== identityKey());
     void (async () => {
-      for (const it of items) {
-        try { await client.sendMessage(it.roomId, it.text); } catch { queueRef.current.push(it); }
+      let sent = 0;
+      let failed = 0;
+      for (const it of mine) {
+        try {
+          const msg = await client.sendMessage(it.roomId, it.text, undefined, it.clientMessageId);
+          mergeIncoming([msg]);
+          sent++;
+        } catch (err) {
+          const e = err as { status?: number };
+          if (e.status === 401) {
+            queueRef.current.push(it, ...mine.slice(mine.indexOf(it) + 1));
+            break;
+          }
+          if (e.status !== undefined && [400, 403, 404, 422].includes(e.status)) {
+            failed++;
+          } else {
+            queueRef.current.push(it);
+          }
+        }
       }
       setQueuedCount(queueRef.current.length);
-      if (items.length) toast(`${items.length} pesan antrean terkirim.`, 'success');
+      if (sent > 0) toast(`${sent} pesan antrean terkirim.`, 'success');
+      if (failed > 0) toast(`${failed} pesan antrean ditolak server dan tidak diulang.`, 'error');
     })();
-  }, [online, client, toast, rooms, connected]);
+  }, [online, client, toast, rooms, connected, mergeIncoming, identityKey]);
 
   const refreshMemory = useCallback(async (q: string, scope: string) => {
     try { setMemory(await client.searchMemory(q, scope)); }
@@ -542,9 +691,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
+    sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

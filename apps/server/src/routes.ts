@@ -105,6 +105,7 @@ import {
   listAgents,
   listMembers,
   listMessages,
+  listMessagesPage,
   listRooms,
   removeMember,
   renameRoom,
@@ -254,7 +255,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.1' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.2' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -551,7 +552,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.13.1',
+    version: '0.13.2',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -1400,14 +1401,31 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     const roomId = (req.params as { id: string }).id;
     if (!roomInWs(req, roomId)) return fail(reply, 404, 'room tidak ditemukan');
-    const q = req.query as { after_seq?: string; limit?: string };
-    const afterSeq = Number(q.after_seq ?? 0) || 0;
-    const limit = Math.min(500, Number(q.limit ?? 100) || 100);
-    const messages = listMessages(db, roomId, afterSeq, limit);
-    if (messages.length > 0) {
+    const q = req.query as { after_seq?: string; before_seq?: string; latest?: string; limit?: string; seen?: string };
+    // B05: tiga arah halaman saling eksklusif; tanpa parameter = perilaku lama.
+    const modes = [q.after_seq !== undefined, q.before_seq !== undefined, q.latest !== undefined].filter(Boolean).length;
+    if (modes > 1) return fail(reply, 400, 'after_seq, before_seq, dan latest saling eksklusif');
+    const limitRaw = q.limit === undefined ? 100 : Number(q.limit);
+    if (!Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 500) return fail(reply, 400, 'limit harus bilangan bulat 1-500');
+    let mode: 'after' | 'latest' | 'before' = 'after';
+    let cursor: number | undefined;
+    if (q.latest !== undefined) {
+      mode = 'latest';
+    } else if (q.before_seq !== undefined) {
+      cursor = Number(q.before_seq);
+      if (!Number.isInteger(cursor) || cursor < 1) return fail(reply, 400, 'before_seq harus bilangan bulat >= 1');
+      mode = 'before';
+    } else {
+      cursor = q.after_seq === undefined ? 0 : Number(q.after_seq);
+      if (!Number.isInteger(cursor) || cursor < 0) return fail(reply, 400, 'after_seq harus bilangan bulat >= 0');
+    }
+    const { messages, page } = listMessagesPage(db, roomId, { mode, cursor, limit: limitRaw });
+    // seen_seq hanya maju bila klien menandai ruang ini aktif (seen=1)
+    // dan halaman bergerak maju (after/latest), bukan saat memuat riwayat lama.
+    if (q.seen === '1' && mode !== 'before' && messages.length > 0) {
       updateSeenSeq(db, roomId, req.auth!.agentId, messages[messages.length - 1].seq);
     }
-    return { messages };
+    return { messages, page };
   });
 
   app.post('/api/rooms/:id/stop', { preHandler: authGuard }, async (req, reply) => {
@@ -1436,6 +1454,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       taskId: parsed.data.taskId ?? null,
       audience: parsed.data.audience ?? null,
       meta: parsed.data.meta,
+      clientMessageId: parsed.data.clientMessageId,
     });
     return reply.code(201).send({ message });
   });

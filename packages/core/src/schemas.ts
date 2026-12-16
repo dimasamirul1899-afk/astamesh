@@ -42,6 +42,8 @@ export const postMessageSchema = z.object({
   taskId: z.string().nullable().optional(),
   audience: z.array(z.string()).nullable().optional(),
   meta: z.record(z.unknown()).optional(),
+  // B08: ID idempotensi pengiriman; retry dengan ID sama tidak menggandakan.
+  clientMessageId: z.string().min(1).max(128).optional(),
 }).refine((v) => (v.parts && v.parts.length > 0) || (v.text && v.text.length > 0), {
   message: 'parts or text is required',
 });

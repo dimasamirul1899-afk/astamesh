@@ -44,6 +44,7 @@ import {
   activeHandoffTargets,
   getAgent,
   getMessage,
+  getMessageByClientId,
   getRoom,
   insertMessage,
   insertMessageTx,
@@ -88,6 +89,7 @@ export interface PostMessageInput {
   taskId?: string | null;
   audience?: string[] | null;
   meta?: Record<string, unknown>;
+  clientMessageId?: string;
 }
 
 export class Hub implements ToolHost {
@@ -186,6 +188,16 @@ export class Hub implements ToolHost {
       input.parts && input.parts.length > 0
         ? input.parts
         : [{ type: 'text', text: input.text ?? '' }];
+    // B08: retry dengan clientMessageId yang sama mengembalikan pesan
+    // semula tanpa routing ulang; isi berbeda dengan ID sama ditolak.
+    if (input.clientMessageId) {
+      const existing = getMessageByClientId(this.db, roomId, senderId, input.clientMessageId);
+      if (existing) {
+        const sameText = messageText(existing) === parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
+        if (!sameText) throw new DomainError('clientMessageId sudah dipakai untuk isi berbeda', 409);
+        return existing;
+      }
+    }
     let hop = 0;
     let stretchId: string | undefined;
     let causationId: string | null = null;
@@ -210,6 +222,7 @@ export class Hub implements ToolHost {
       audience: input.audience ?? null,
       causationId,
       meta: input.meta ?? {},
+      clientMessageId: input.clientMessageId ?? null,
     });
     this.emit({ type: 'message.created', roomId, message: msg });
 
@@ -385,6 +398,10 @@ export class Hub implements ToolHost {
           r.passEndedStretchId = msg.stretchId ?? msg.id;
           break;
         }
+      } else if (outcome === 'stopped') {
+        // B06: Stop pengguna mengakhiri rantai tanpa hukuman error/pass.
+        updateAdmission(this.db, msg.id, agentId, 'skip', 'stopped');
+        break;
       } else if (outcome === 'error') {
         updateAdmission(this.db, msg.id, agentId, 'skip', 'brain_error');
         r.consecutiveErrors++;
@@ -475,6 +492,11 @@ export class Hub implements ToolHost {
     const traces: string[] = [];
     let outcome: 'replied' | 'pass' | 'error' = 'error';
     let errorMessage = '';
+    let stopped = false;
+    // B06: satu event terminal per run, setelah hasil final tersimpan.
+    const emitDone = (doneOutcome: 'completed' | 'passed' | 'stopped' | 'failed', finalMessageId?: string) => {
+      this.emit({ type: 'message.done', roomId: room.id, agentId: agent.id, messageId: provisionalId, outcome: doneOutcome, finalMessageId });
+    };
 
     try {
       const members = listMembers(this.db, room.id)
@@ -494,6 +516,7 @@ export class Hub implements ToolHost {
       });
       for await (const ev of stream) {
         if (rtRoom.stopRequested) {
+          stopped = true;
           controller.abort();
           break;
         }
@@ -537,10 +560,17 @@ export class Hub implements ToolHost {
       release(this.db, reserveId, agent.id, room.id);
       // A run canceled for agent deletion ends quietly — the deletion
       // flow posts its own system notes.
+      if (stopped || rtRoom.stopRequested) {
+        // B06: Stop oleh pengguna bukan error — tidak menambah penghitung
+        // error dan tidak memasang pesan sistem kegagalan.
+        emitDone('stopped');
+        return 'stopped';
+      }
       if (!this.canceledAgents.has(agent.id)) {
         this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
       }
       if (isHandoffTarget) failHandoff(this.db, handoff.id);
+      emitDone('failed');
       return 'error';
     }
     // Token accounting: measured provider counts replace the chars/4
@@ -579,6 +609,7 @@ export class Hub implements ToolHost {
       if (isHandoffTarget && handoff.intent === 'tell') {
         completeHandoff(this.db, handoff.id, trigger.id);
       }
+      emitDone('passed', passMsg.id);
       return 'pass';
     }
 
@@ -647,6 +678,7 @@ export class Hub implements ToolHost {
       }
     }
 
+    emitDone('completed', reply.id);
     this.maybeProcess(reply);
     return 'replied';
   }

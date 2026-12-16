@@ -415,6 +415,8 @@ export interface InsertMessageInput {
   audience?: string[] | null;
   causationId?: string | null;
   meta?: Record<string, unknown>;
+  /** B08: ID idempotensi dari klien pengirim. */
+  clientMessageId?: string | null;
 }
 
 /** Penulisan pesan tanpa transaksi sendiri — untuk digabung dalam tx pemanggil (B03). */
@@ -425,8 +427,8 @@ export function insertMessageTx(db: Db, input: InsertMessageInput): Message {
     };
     const seq = Number(row.m) + 1;
     db.prepare(
-      `INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at, client_message_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.roomId,
@@ -442,6 +444,7 @@ export function insertMessageTx(db: Db, input: InsertMessageInput): Message {
       input.causationId ?? null,
       JSON.stringify(input.meta ?? {}),
       nowIso(),
+      input.clientMessageId ?? null,
     );
     return getMessage(db, id)!;
 }
@@ -455,12 +458,63 @@ export function getMessage(db: Db, id: string): Message | null {
   return row ? rowToMessage(row) : null;
 }
 
+/** B08: pesan yang sudah tersimpan untuk ID idempotensi klien ini. */
+export function getMessageByClientId(db: Db, roomId: string, senderId: string, clientMessageId: string): Message | null {
+  const row = db
+    .prepare('SELECT * FROM messages WHERE room_id = ? AND sender_id = ? AND client_message_id = ?')
+    .get(roomId, senderId, clientMessageId) as Record<string, unknown> | undefined;
+  return row ? rowToMessage(row) : null;
+}
+
 export function listMessages(db: Db, roomId: string, afterSeq = 0, limit = 100): Message[] {
   return (
     db
       .prepare('SELECT * FROM messages WHERE room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
       .all(roomId, afterSeq, limit) as Record<string, unknown>[]
   ).map(rowToMessage);
+}
+
+export interface MessagePage {
+  messages: Message[];
+  page: { oldestSeq: number | null; newestSeq: number | null; hasMore: boolean };
+}
+
+/**
+ * B05: halaman pesan tiga arah. 'after' = sesudah kursor (perilaku lama),
+ * 'latest' = halaman terbaru, 'before' = halaman sebelum kursor. Hasil
+ * selalu urutan naik; hasMore menunjuk arah yang diminta.
+ */
+export function listMessagesPage(
+  db: Db,
+  roomId: string,
+  opts: { mode: 'after' | 'latest' | 'before'; cursor?: number; limit: number },
+): MessagePage {
+  const limit = Math.max(1, Math.min(500, Math.floor(opts.limit)));
+  let rows: Record<string, unknown>[];
+  let hasMore: boolean;
+  if (opts.mode === 'after') {
+    rows = db
+      .prepare('SELECT * FROM messages WHERE room_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      .all(roomId, opts.cursor ?? 0, limit + 1) as Record<string, unknown>[];
+    hasMore = rows.length > limit;
+    rows = rows.slice(0, limit);
+  } else {
+    const before = opts.mode === 'before' ? (opts.cursor ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+    rows = db
+      .prepare('SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+      .all(roomId, before, limit + 1) as Record<string, unknown>[];
+    hasMore = rows.length > limit;
+    rows = rows.slice(0, limit).reverse();
+  }
+  const messages = rows.map(rowToMessage);
+  return {
+    messages,
+    page: {
+      oldestSeq: messages.length ? messages[0].seq : null,
+      newestSeq: messages.length ? messages[messages.length - 1].seq : null,
+      hasMore,
+    },
+  };
 }
 
 export function roomHistory(db: Db, roomId: string, limit = 30): Message[] {

@@ -34,6 +34,17 @@ export type StreamEvent =
       agentId: string;
       delta: string;
     }
+  | {
+      // B06: hasil terminal satu run agen — dikirim sekali setelah pesan
+      // final tersimpan (atau kegagalan ditetapkan), agar klien selalu
+      // bisa membersihkan bubble provisional.
+      type: 'message.done';
+      roomId: string;
+      agentId: string;
+      messageId: string; // provisional id
+      outcome: 'completed' | 'passed' | 'stopped' | 'failed';
+      finalMessageId?: string;
+    }
   | { type: 'agent.status'; agentId: string; status: AgentStatus }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'task.updated'; roomId: string; task: Task }
