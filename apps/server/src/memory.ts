@@ -82,46 +82,53 @@ export interface ScoredItem {
   relevance: number;
 }
 
-export function searchMemory(
-  db: Db,
-  opts: { workspaceId?: string; q?: string; scopes?: string[]; limit?: number; touch?: boolean },
-): ScoredItem[] {
-  const limit = opts.limit ?? 10;
+export type MemoryCategory = 'global' | 'room' | 'agent' | 'user';
+
+/** Fixed SQL condition per category — applied before any LIMIT (B10). */
+const CATEGORY_CLAUSE: Record<MemoryCategory, string> = {
+  global: "c.scope = '/global'",
+  room: "c.scope LIKE '/room/%'",
+  agent: "c.scope LIKE '/agent/%'",
+  user: "c.scope LIKE '/user/%'",
+};
+
+export function isMemoryCategory(v: string): v is MemoryCategory {
+  return v === 'global' || v === 'room' || v === 'agent' || v === 'user';
+}
+
+/** Controlled failure of the FTS engine, distinct from "no results". */
+export class MemorySearchError extends Error {
+  constructor(cause: unknown) {
+    super('pencarian memori tidak tersedia');
+    this.name = 'MemorySearchError';
+    this.cause = cause;
+  }
+}
+
+interface MemoryQueryOpts {
+  workspaceId?: string;
+  q?: string;
+  scopes?: string[];
+  category?: MemoryCategory;
+  limit?: number;
+  touch?: boolean;
+}
+
+function memoryClauses(opts: MemoryQueryOpts): { clause: string; params: string[] } {
+  const workspaceId = opts.workspaceId ?? '';
   const scopes = opts.scopes ?? [];
-  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
-  const scopeClause = `AND c.workspace_id = ?${scopes.length > 0 ? ` AND c.scope IN (${scopes.map(() => '?').join(',')})` : ''}`;
-  const scopeParams: string[] = [workspaceId, ...scopes];
+  let clause = 'AND c.workspace_id = ?';
+  const params: string[] = [workspaceId];
+  if (scopes.length > 0) {
+    clause += ` AND c.scope IN (${scopes.map(() => '?').join(',')})`;
+    params.push(...scopes);
+  }
+  if (opts.category) clause += ` AND ${CATEGORY_CLAUSE[opts.category]}`;
+  return { clause, params };
+}
+
+function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, limit: number, touch: boolean): ScoredItem[] {
   const now = Date.now();
-  let rows: Record<string, unknown>[] = [];
-
-  const q = (opts.q ?? '').trim();
-  if (q) {
-    const match = ftsQuery(q);
-    if (match) {
-      try {
-        rows = db
-          .prepare(
-            `SELECT c.*, bm25(context_fts) AS rank
-             FROM context_fts f JOIN context_items c ON c.id = f.id
-             WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${scopeClause}
-             ORDER BY rank LIMIT 100`,
-          )
-          .all(match, ...scopeParams) as Record<string, unknown>[];
-      } catch {
-        rows = [];
-      }
-    }
-  }
-  if (rows.length === 0) {
-    rows = db
-      .prepare(
-        `SELECT c.*, 0 AS rank FROM context_items c
-         WHERE c.superseded_by_id IS NULL ${scopeClause}
-         ORDER BY c.created_at DESC LIMIT 100`,
-      )
-      .all(...scopeParams) as Record<string, unknown>[];
-  }
-
   const scored = rows.map((r) => {
     const item = rowToContextItem(r);
     const relevance = q ? bm25ToRelevance(Number(r.rank ?? 0)) : 0.3;
@@ -136,11 +143,92 @@ export function searchMemory(
   });
   scored.sort((a, b) => b.score - a.score);
   const top = scored.slice(0, limit);
-  if (opts.touch !== false) {
+  if (touch) {
     const stmt = db.prepare('UPDATE context_items SET last_accessed_at = ? WHERE id = ?');
     for (const t of top) stmt.run(nowIso(), t.item.id);
   }
   return top;
+}
+
+function recentRows(db: Db, clause: string, params: string[]): Record<string, unknown>[] {
+  return db
+    .prepare(
+      `SELECT c.*, 0 AS rank FROM context_items c
+       WHERE c.superseded_by_id IS NULL ${clause}
+       ORDER BY c.created_at DESC LIMIT 100`,
+    )
+    .all(...params) as Record<string, unknown>[];
+}
+
+/**
+ * Agent-context retrieval: FTS matches first, recent notes as the
+ * fallback so an agent run always has context. Interactive UI search
+ * must use searchMemoryStrict instead (B10).
+ */
+export function searchMemory(db: Db, opts: MemoryQueryOpts): ScoredItem[] {
+  const limit = opts.limit ?? 10;
+  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
+  const { clause, params } = memoryClauses({ ...opts, workspaceId });
+  const q = (opts.q ?? '').trim();
+  let rows: Record<string, unknown>[] = [];
+
+  if (q) {
+    const match = ftsQuery(q);
+    if (match) {
+      try {
+        rows = db
+          .prepare(
+            `SELECT c.*, bm25(context_fts) AS rank
+             FROM context_fts f JOIN context_items c ON c.id = f.id
+             WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
+             ORDER BY rank LIMIT 100`,
+          )
+          .all(match, ...params) as Record<string, unknown>[];
+      } catch {
+        rows = [];
+      }
+    }
+  }
+  if (rows.length === 0) rows = recentRows(db, clause, params);
+  return scoreRows(db, rows, q, limit, opts.touch !== false);
+}
+
+export interface StrictSearchResult {
+  items: ScoredItem[];
+  /** 'no-terms' when the input has no searchable terms. */
+  hint: 'no-terms' | null;
+}
+
+/**
+ * Interactive search (B10): a meaningful query with no match returns
+ * an empty list — never recent notes. An empty query still returns
+ * recommendations. FTS failures throw MemorySearchError so the UI
+ * can show an error state distinct from empty results.
+ */
+export function searchMemoryStrict(db: Db, opts: MemoryQueryOpts): StrictSearchResult {
+  const limit = opts.limit ?? 10;
+  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
+  const { clause, params } = memoryClauses({ ...opts, workspaceId });
+  const q = (opts.q ?? '').trim();
+  if (!q) {
+    return { items: scoreRows(db, recentRows(db, clause, params), '', limit, opts.touch !== false), hint: null };
+  }
+  const match = ftsQuery(q);
+  if (!match) return { items: [], hint: 'no-terms' };
+  let rows: Record<string, unknown>[];
+  try {
+    rows = db
+      .prepare(
+        `SELECT c.*, bm25(context_fts) AS rank
+         FROM context_fts f JOIN context_items c ON c.id = f.id
+         WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
+         ORDER BY rank LIMIT 100`,
+      )
+      .all(match, ...params) as Record<string, unknown>[];
+  } catch (err) {
+    throw new MemorySearchError(err);
+  }
+  return { items: scoreRows(db, rows, q, limit, opts.touch !== false), hint: null };
 }
 
 // ---------- private-room isolation ----------

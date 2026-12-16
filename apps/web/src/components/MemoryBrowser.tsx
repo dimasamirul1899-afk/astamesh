@@ -63,7 +63,19 @@ export function MemoryBrowser() {
 
         <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]">
           <section aria-label="Hasil memori">
-            {s.memory.length === 0 ? (
+            {s.memoryError ? (
+              <EmptyState
+                title="Pencarian memori gagal"
+                body={`${s.memoryError} Hasil kosong bukan berarti tidak ada memori — coba lagi.`}
+                action={<Button variant="secondary" onClick={() => runSearch(q, scope)}>Coba lagi</Button>}
+              />
+            ) : s.memoryHint === 'no-terms' ? (
+              <EmptyState
+                title="Kata pencarian terlalu pendek"
+                body="Tulis kata yang lebih spesifik (lebih dari satu huruf) agar bisa dicari, misalnya nama keputusan atau topiknya."
+                action={<Button variant="secondary" onClick={() => runSearch('', 'all')}>Hapus pencarian</Button>}
+              />
+            ) : s.memory.length === 0 ? (
               <EmptyState
                 title="Tidak ada memori yang cocok"
                 body={q ? `Tidak ada hasil untuk "${q}" pada scope ini. Coba kata yang lebih umum.` : 'Memori bersama masih kosong. Agent menulis memori dari hasil kerja dan keputusan room.'}

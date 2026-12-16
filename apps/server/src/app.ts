@@ -12,6 +12,7 @@ import { registerRoutes } from './routes.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
 import { ensureUserAgent } from './store.js';
+import { AstacService, type AstacServiceOptions } from './astac-link.js';
 import { DeviceHub } from './devices.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
@@ -79,6 +80,8 @@ export interface AppOptions {
   };
   /** Direktori artefak unduhan aplikasi; default <dbDir>/downloads. */
   downloadsDir?: string;
+  /** Agent gratis ASTAC: opsi bot/kunci operator; bawaan membaca env. */
+  astac?: AstacServiceOptions;
 }
 
 export interface BuiltApp {
@@ -92,6 +95,7 @@ export interface BuiltApp {
   geminiCli: GeminiCliService;
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
+  astac: AstacService;
   close: () => Promise<void>;
 }
 
@@ -166,7 +170,9 @@ export function buildApp(opts: AppOptions): BuiltApp {
     baseDir: geminiCliHome,
     legacyOwnerId: bootstrapOwnerId(db),
   });
-  const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts);
+  const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
+  astac.start();
+  const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac);
   const devices = new DeviceHub(db, (userId, ev) => ws?.sendToUser(userId, ev));
   const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
   const turnstile = opts.turnstile ?? createTurnstile();
@@ -177,7 +183,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
     (opts.dbPath === ':memory:'
       ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads')
       : join(dirname(opts.dbPath), 'downloads'));
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir });
+  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac });
   ws = new WsHub(app.server, db, hub, devices, remoteLogin);
 
   return {
@@ -191,7 +197,9 @@ export function buildApp(opts: AppOptions): BuiltApp {
     geminiCli,
     geminiAccounts,
     devices,
+    astac,
     close: async () => {
+      astac.stop();
       devices.close();
       // Hub ditunggu: sesi login jarak jauh (browser + verifikasi)
       // harus selesai sebelum Muse dan DB ditutup.

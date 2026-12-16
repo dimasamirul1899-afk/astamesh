@@ -8,6 +8,8 @@ import { GeminiBrain, type GeminiConfig } from './gemini.js';
 import { GeminiCliBrain, type GeminiCliConfig } from './gemini-cli.js';
 import { MockBrain, type MockConfig } from './mock.js';
 import { MuseSessionBrain, type MuseSessionConfig } from './muse-session.js';
+import { AstacFreeBrain } from './astac-free.js';
+import { ASTAC_FREE_SOURCE, type AstacService } from '../astac-link.js';
 import { OpenAiCompatBrain, type OpenAiCompatConfig } from './openai-compat.js';
 import type { MuseSessionManager } from '../muse-accounts.js';
 import type { GeminiCliService } from '../gemini-cli.js';
@@ -20,6 +22,7 @@ export interface BrainDeps {
   muse?: MuseSessionManager | null;
   geminiCli?: GeminiCliService | null;
   geminiAccounts?: GeminiAccountsManager | null;
+  astac?: AstacService | null;
 }
 
 class UnavailableBrain implements Brain {
@@ -37,6 +40,11 @@ class UnavailableBrain implements Brain {
 
 export function createBrain(agent: Agent, deps: BrainDeps): Brain {
   const cfg = agent.brainConfig ?? {};
+  // Agent gratis ASTAC: brain terkunci dengan gerbang saldo fail-closed;
+  // konfigurasi tersimpan tidak pernah membuka parameternya.
+  if (agent.source === ASTAC_FREE_SOURCE) {
+    return new AstacFreeBrain(deps.astac ?? null);
+  }
   // Kebijakan kemampuan host ditegakkan juga di runtime: konfigurasi
   // legacy non-owner (mis. brain cli) gagal tertutup di sini, bukan
   // hanya saat create/update. Gemini CLI memakai allowlist runtime.

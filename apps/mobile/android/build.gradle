@@ -22,6 +22,15 @@ allprojects {
         google()
         mavenCentral()
     }
+    // Samakan versi kotlin-stdlib-jdk7/jdk8 dengan kotlin-stdlib 1.8.22:
+    // sejak Kotlin 1.8 kelas jdk7/jdk8 menyatu ke stdlib, campuran versi
+    // lama (1.6.21) memicu duplicate class saat dex.
+    configurations.all {
+        resolutionStrategy {
+            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
+            force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
+        }
+    }
 }
 
 task clean(type: Delete) {

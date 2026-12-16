@@ -72,8 +72,43 @@ export interface Agent {
   tokensToday: number;
   /** True bila angka token hari ini mengandung estimasi chars/4. */
   tokensEstimated?: boolean;
+  /** True bila atribusi Muse hari ini baru mulai di tengah hari (B11). */
+  tokensAttributionPartial?: boolean;
   currentTask?: string;
   secretStored?: boolean;
+  /** Penanda asal agent sistem (mis. 'astac-free' untuk ASTA Free). */
+  source?: string | null;
+  /** Meter ASTAC untuk agent ASTA Free (saldo terakhir diketahui). */
+  astac?: AstacMeter;
+}
+
+export interface AstacMeter {
+  balance: number | null;
+  todayTokens: number | null;
+  cap: number;
+  lastDebitAstac: number | null;
+  lastDebitAt: string | null;
+  checkedAt: string | null;
+}
+
+export type TelegramLinkStatus = 'not_linked' | 'pending' | 'active' | 'disabled' | 'disconnected';
+
+export interface TelegramLinkInfo {
+  status: TelegramLinkStatus;
+  telegramUsername: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  meter: AstacMeter | null;
+  tariff: { tokensPerAstac: number; minChargeAstac: number; capTokens: number; bonusAstac: number };
+}
+
+export interface TelegramLinkIssue {
+  linked: boolean;
+  status?: TelegramLinkStatus;
+  telegramUsername?: string | null;
+  code?: string;
+  deepLink?: string;
+  expiresAt?: string;
 }
 
 export type RoomMode = 'open' | 'sequential' | 'moderator' | 'workflow';
@@ -435,4 +470,27 @@ export interface UsageSummary {
   tokensToday: number;
   costToday: number;
   perAgent: { agentId: string; tokens: number; estimated: boolean }[];
+  /** Hari pertama atribusi per-agen Muse tercatat (B11); null di engine lama. */
+  museAttributedFrom: string | null;
+  /** Atribusi Muse hari ini baru mulai di tengah hari. */
+  museAttributionPartial: boolean;
+}
+
+export interface UsageHistoryRow {
+  date: string;
+  agentId: string;
+  tokensIn: number;
+  tokensOut: number;
+  estTokensIn: number;
+  estTokensOut: number;
+  runs: number;
+}
+
+export interface UsageHistory {
+  timeZone: string;
+  from: string;
+  to: string;
+  museAttributedFrom: string | null;
+  museAttributionPartial: boolean;
+  rows: UsageHistoryRow[];
 }

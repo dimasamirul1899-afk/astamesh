@@ -5,6 +5,8 @@ import { Button, Chip, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
 import { initials } from '../lib/format';
 import { createClient } from '../lib/api';
+import { UsageHistorySection } from './UsageHistory';
+import { TelegramLinkSection } from './TelegramLinkSection';
 import type { WorkspaceMember } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
@@ -223,6 +225,14 @@ export function SettingsView() {
       <div className="page-fluid page-fluid--form space-y-6 py-5">
         <ProfileSection />
         <WorkspaceSection />
+
+        <section aria-label="Hubungkan Telegram" className={sectionCls}>
+          <TelegramLinkSection />
+        </section>
+
+        <section aria-label="Pemakaian agen" className={sectionCls}>
+          <UsageHistorySection />
+        </section>
 
         <section aria-label="Koneksi engine" className={sectionCls}>
           <h2 className="font-title text-title-md text-on-surface">Koneksi engine</h2>

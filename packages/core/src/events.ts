@@ -78,7 +78,7 @@ export type StreamEvent =
   | { type: 'brain.delta'; text: string }
   | { type: 'brain.tool_trace'; text: string }
   | { type: 'brain.tool_call'; callId: string; name: string; args: Record<string, unknown> }
-  | { type: 'brain.pass'; reason?: string }
+  | { type: 'brain.pass'; reason?: string; usage?: TokenUsage }
   | { type: 'brain.done'; usage?: TokenUsage }
   | { type: 'brain.error'; message: string };
 

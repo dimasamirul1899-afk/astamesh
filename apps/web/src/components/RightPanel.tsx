@@ -219,8 +219,31 @@ function AgentTab() {
                 <dd className="font-mono text-mono-sm text-on-surface tnum">
                   {fmtNumber(a.tokensToday)}
                   {a.tokensEstimated && <span className="text-on-surface-variant"> (estimasi)</span>}
+                  {a.tokensAttributionPartial && <span className="text-on-surface-variant"> (atribusi parsial)</span>}
                 </dd>
               </div>
+              {a.source === 'astac-free' && a.astac && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="font-label text-label-sm text-on-surface-variant">Saldo ASTAC</dt>
+                    <dd className="font-mono text-mono-sm text-on-surface tnum">
+                      {a.astac.balance === null ? '—' : fmtNumber(a.astac.balance)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="font-label text-label-sm text-on-surface-variant">Batas ASTAC hari ini</dt>
+                    <dd className="font-mono text-mono-sm text-on-surface tnum">
+                      {a.astac.todayTokens === null ? '—' : `${fmtNumber(a.astac.todayTokens)} / ${fmtNumber(a.astac.cap)} token`}
+                    </dd>
+                  </div>
+                  {a.astac.lastDebitAstac !== null && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="font-label text-label-sm text-on-surface-variant">Debit terakhir</dt>
+                      <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.astac.lastDebitAstac)} ASTAC</dd>
+                    </div>
+                  )}
+                </>
+              )}
             </dl>
 
             {a.quotaRemaining != null && (

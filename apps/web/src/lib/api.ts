@@ -1,7 +1,7 @@
 // Klien API AstaMesh — REST + WebSocket sesuai DESIGN.md §7 dan kontrak
 // server terverifikasi (packages/core events/types, apps/server routes).
 import type {
-  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageSummary, WorkspaceMember,
+  Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageHistory, UsageSummary, WorkspaceMember,
 } from './types';
 
 export interface MuseLoginConfig {
@@ -345,13 +345,14 @@ export interface AstaClient {
   }): Promise<{ handoff?: Handoff; approval?: Approval }>;
   listHandoffs(roomId: string): Promise<Handoff[]>;
   setMemberPaused(roomId: string, agentId: string, paused: boolean): Promise<{ agentId: string; paused: boolean }>;
-  searchMemory(q: string, scope?: string): Promise<ContextItem[]>;
+  searchMemory(q: string, category?: string): Promise<{ items: ContextItem[]; hint: 'no-terms' | null }>;
   listKnowledge(): Promise<KnowledgeItem[]>;
   proposeKnowledge(title: string, body: string): Promise<KnowledgeItem>;
   reviewKnowledge(id: string, approve: boolean): Promise<KnowledgeItem>;
   listApprovals(): Promise<Approval[]>;
   decideApproval(id: string, approve: boolean): Promise<Approval>;
   usage(): Promise<UsageSummary>;
+  usageHistory(days: 7 | 30, agentId?: string): Promise<UsageHistory>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
   updateAgent(id: string, input: UpdateAgentInput): Promise<Agent>;
   deleteAgentPreview(id: string): Promise<{ privateRooms: { id: string; name: string }[]; keptSoleRooms: { id: string; name: string }[] }>;
@@ -377,6 +378,9 @@ export interface AstaClient {
   updateMuseNetwork(id: string, update: import('./types').MuseNetworkUpdate): Promise<MuseAccount>;
   testMuseNetwork(id: string): Promise<import('./types').MuseNetworkTestResult>;
   auditAllMuseAccounts(): Promise<import('./types').MuseAuditAllResult>;
+  telegramLinkStatus(): Promise<import('./types').TelegramLinkInfo>;
+  issueTelegramLink(): Promise<import('./types').TelegramLinkIssue>;
+  unlinkTelegram(): Promise<{ ok: boolean; botNotified: boolean }>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
@@ -446,6 +450,22 @@ function mapAgent(raw: Raw, tokensToday = 0, tokensEstimated = false): Agent {
     tokensToday,
     tokensEstimated,
     secretStored: raw.hasApiKey === true ? true : str(raw.brainType) === 'mock' ? false : undefined,
+    source: typeof raw.source === 'string' ? raw.source : null,
+    astac: mapAstacMeter(raw.astac),
+  };
+}
+
+function mapAstacMeter(raw: unknown): Agent['astac'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Raw;
+  const nn = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+  return {
+    balance: nn(r.balance),
+    todayTokens: nn(r.todayTokens),
+    cap: num(r.cap, 200000),
+    lastDebitAstac: nn(r.lastDebitAstac),
+    lastDebitAt: typeof r.lastDebitAt === 'string' ? r.lastDebitAt : null,
+    checkedAt: typeof r.checkedAt === 'string' ? r.checkedAt : null,
   };
 }
 
@@ -1055,11 +1075,12 @@ class EngineClient implements AstaClient {
     return { agentId: str(r.member.agentId, agentId), paused: r.member.paused === true };
   }
 
-  async searchMemory(q: string, scope?: string): Promise<ContextItem[]> {
+  async searchMemory(q: string, category?: string): Promise<{ items: ContextItem[]; hint: 'no-terms' | null }> {
     const p = new URLSearchParams({ q, limit: '50' });
-    const r = await this.req<{ results: Raw[] }>(`/api/memory/search?${p}`);
-    const items = r.results.map(mapMemory);
-    return scope && scope !== 'all' ? items.filter((i) => i.scope === scope) : items;
+    // Kategori difilter server sebelum limit (B10) — jangan saring di klien.
+    if (category && category !== 'all') p.set('category', category);
+    const r = await this.req<{ results: Raw[]; hint?: string | null }>(`/api/memory/search?${p}`);
+    return { items: r.results.map(mapMemory), hint: r.hint === 'no-terms' ? 'no-terms' : null };
   }
 
   async listKnowledge(): Promise<KnowledgeItem[]> {
@@ -1094,13 +1115,41 @@ class EngineClient implements AstaClient {
   }
 
   async usage(): Promise<UsageSummary> {
-    const r = await this.req<{ usage: Raw[] }>('/api/usage/summary');
+    const r = await this.req<{ usage: Raw[]; museAttributedFrom?: string | null; museAttributionPartial?: boolean }>('/api/usage/summary');
     const perAgent = r.usage.map((u) => ({
       agentId: str(u.agentId),
       tokens: num(u.tokensIn) + num(u.tokensOut) + num(u.estTokensIn) + num(u.estTokensOut),
       estimated: u.estimated === true || num(u.estTokensIn) + num(u.estTokensOut) > 0,
     }));
-    return { tokensToday: perAgent.reduce((n, p) => n + p.tokens, 0), costToday: 0, perAgent };
+    return {
+      tokensToday: perAgent.reduce((n, p) => n + p.tokens, 0),
+      costToday: 0,
+      perAgent,
+      museAttributedFrom: typeof r.museAttributedFrom === 'string' ? r.museAttributedFrom : null,
+      museAttributionPartial: r.museAttributionPartial === true,
+    };
+  }
+
+  async usageHistory(days: 7 | 30, agentId?: string): Promise<UsageHistory> {
+    const p = new URLSearchParams({ days: String(days) });
+    if (agentId) p.set('agentId', agentId);
+    const r = await this.req<{ timeZone: string; from: string; to: string; museAttributedFrom?: string | null; museAttributionPartial?: boolean; rows: Raw[] }>(`/api/usage/history?${p}`);
+    return {
+      timeZone: str(r.timeZone, 'Asia/Jakarta'),
+      from: str(r.from),
+      to: str(r.to),
+      museAttributedFrom: typeof r.museAttributedFrom === 'string' ? r.museAttributedFrom : null,
+      museAttributionPartial: r.museAttributionPartial === true,
+      rows: (r.rows ?? []).map((u) => ({
+        date: str(u.date),
+        agentId: str(u.agentId),
+        tokensIn: num(u.tokensIn),
+        tokensOut: num(u.tokensOut),
+        estTokensIn: num(u.estTokensIn),
+        estTokensOut: num(u.estTokensOut),
+        runs: num(u.runs),
+      })),
+    };
   }
 
   async createAgent(input: CreateAgentInput): Promise<Agent> {
@@ -1446,6 +1495,52 @@ class EngineClient implements AstaClient {
       method: 'POST',
       body: '{}',
     });
+  }
+
+  async telegramLinkStatus(): Promise<import('./types').TelegramLinkInfo> {
+    const r = await this.req<Raw>('/api/link/telegram/status');
+    const nn = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+    const meter = (r.meter ?? null) as Raw | null;
+    const tariff = (r.tariff ?? {}) as Raw;
+    return {
+      status: str(r.status, 'not_linked') as import('./types').TelegramLinkStatus,
+      telegramUsername: typeof r.telegram_username === 'string' ? r.telegram_username : null,
+      agentId: typeof r.agent_id === 'string' ? r.agent_id : null,
+      agentName: typeof r.agent_name === 'string' ? r.agent_name : null,
+      meter: meter
+        ? {
+            balance: nn(meter.balance),
+            todayTokens: nn(meter.today_tokens),
+            cap: num(meter.cap, 200000),
+            lastDebitAstac: nn(meter.last_debit_astac),
+            lastDebitAt: typeof meter.last_debit_at === 'string' ? meter.last_debit_at : null,
+            checkedAt: typeof meter.checked_at === 'string' ? meter.checked_at : null,
+          }
+        : null,
+      tariff: {
+        tokensPerAstac: num(tariff.tokens_per_astac, 4),
+        minChargeAstac: num(tariff.min_charge_astac, 1500),
+        capTokens: num(tariff.cap_tokens, 200000),
+        bonusAstac: num(tariff.bonus_astac, 500),
+      },
+    };
+  }
+
+  async issueTelegramLink(): Promise<import('./types').TelegramLinkIssue> {
+    const r = await this.req<Raw>('/api/link/telegram/issue', { method: 'POST', body: '{}' });
+    return {
+      linked: r.linked === true,
+      status: typeof r.status === 'string' ? (r.status as import('./types').TelegramLinkStatus) : undefined,
+      telegramUsername: typeof r.telegram_username === 'string' ? r.telegram_username : null,
+      code: typeof r.code === 'string' ? r.code : undefined,
+      deepLink: typeof r.deep_link === 'string' ? r.deep_link : undefined,
+      expiresAt: typeof r.expires_at === 'string' ? r.expires_at : undefined,
+    };
+  }
+
+  async unlinkTelegram(): Promise<{ ok: boolean; botNotified: boolean }> {
+    const r = await this.req<Raw>('/api/link/telegram/unlink', { method: 'POST', body: '{}' });
+    return { ok: r.ok === true, botNotified: r.bot_notified === true };
   }
 
   async getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }> {

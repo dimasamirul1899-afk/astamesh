@@ -145,7 +145,13 @@ export class MuseSessionBrain implements Brain {
       .then((text) => {
         const trimmed = text.trim();
         if (/^\[PASS\]$/i.test(trimmed)) {
-          push({ type: 'brain.pass', reason: 'agent memilih tidak menambah' });
+          // Pass tetap eksekusi yang dapat diatribusikan ke agen ini:
+          // sertakan estimasi agar hub mencatatnya per agen (B11).
+          push({
+            type: 'brain.pass',
+            reason: 'agent memilih tidak menambah',
+            usage: { tokensIn: Math.ceil(prompt.length / 4), tokensOut: 1, estimated: true },
+          });
           return;
         }
         push({

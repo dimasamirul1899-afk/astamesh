@@ -721,6 +721,73 @@ function migrateMuseLeakGuard(db: Db): void {
   ensureColumn(db, 'muse_accounts', 'egress_detail', 'TEXT');
 }
 
+/**
+ * B11: stamp the first day per-agent Muse attribution is recorded.
+ * Keys mirror MUSE_ATTRIBUTED_FROM_KEY / _AT_KEY in agent-usage.ts
+ * (kept literal here to avoid an import cycle). Idempotent: the stamp
+ * is written once and never moved; historical account aggregates are
+ * not backfilled into agents.
+ */
+function migrateMuseAttribution(db: Db): void {
+  if (getMeta(db, 'muse_attributed_from')) return;
+  const now = new Date();
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(now);
+  setMeta(db, 'muse_attributed_from', today);
+  setMeta(db, 'muse_attributed_from_at', now.toISOString());
+}
+
+/**
+ * Agent gratis ASTAC (Model A): tautan Telegram per pengguna, kode
+ * tautan sekali pakai, dan outbox debit agar laporan pemakaian ke bot
+ * tidak pernah hilang atau terdebit dua kali. Kolom agents.source
+ * menandai agent ASTA Free ('astac-free') agar jalur eksekusi dan UI
+ * dapat memperlakukannya khusus.
+ */
+function migrateAstacFree(db: Db): void {
+  ensureColumn(db, 'agents', 'source', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS astac_links (
+      user_id TEXT PRIMARY KEY REFERENCES users(id),
+      telegram_id TEXT UNIQUE,
+      telegram_username TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      agent_id TEXT,
+      last_balance INTEGER,
+      last_today_tokens INTEGER,
+      last_debit_astac INTEGER,
+      last_debit_at TEXT,
+      balance_checked_at TEXT,
+      linked_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS astac_link_codes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      code_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_astac_codes_user ON astac_link_codes(user_id, created_at);
+    CREATE TABLE IF NOT EXISTS astac_debit_outbox (
+      request_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      telegram_id TEXT NOT NULL,
+      total_tokens INTEGER NOT NULL,
+      prompt_tokens INTEGER NOT NULL,
+      completion_tokens INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT NOT NULL,
+      last_error TEXT,
+      debited_astac INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_astac_outbox_pending ON astac_debit_outbox(status, next_retry_at);
+  `);
+}
+
 function migrate(db: Db, opts: OpenDbOptions): void {
   db.exec(SCHEMA);
   rebuildLegacyAgents(db);
@@ -749,6 +816,8 @@ function migrate(db: Db, opts: OpenDbOptions): void {
   bootstrapTenancy(db, opts);
   migrateMuseAccountsOwner(db);
   migrateMuseLeakGuard(db);
+  migrateMuseAttribution(db);
+  migrateAstacFree(db);
 }
 
 // ---------- row mappers ----------
@@ -776,6 +845,7 @@ export function rowToAgent(r: Row): Agent {
     kind: s(r.kind) as Agent['kind'],
     brainType: s(r.brain_type) as Agent['brainType'],
     brainConfig: j(r.brain_config, {}),
+    source: sn(r.source),
     card: j(r.card, {} as Agent['card']),
     status: s(r.status) as Agent['status'],
     permissionLevel: n(r.permission_level),

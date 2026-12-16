@@ -52,6 +52,8 @@ export interface CreateAgentInput {
   kind?: Agent['kind'];
   brainType: BrainType;
   brainConfig?: Record<string, unknown>;
+  /** System-provisioned origin marker (e.g. 'astac-free'); user routes never set this. */
+  source?: string | null;
   card?: Partial<AgentCard>;
   permissionLevel?: number;
 }
@@ -74,8 +76,8 @@ export function createAgent(db: Db, input: CreateAgentInput): Agent {
   const id = input.id ?? uuidv7();
   const card = buildCard(input);
   db.prepare(
-    `INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+    `INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, source, card, status, permission_level, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
   ).run(
     id,
     input.workspaceId ?? defaultWorkspaceId(db),
@@ -86,6 +88,7 @@ export function createAgent(db: Db, input: CreateAgentInput): Agent {
     input.kind ?? 'api',
     input.brainType,
     JSON.stringify(input.brainConfig ?? {}),
+    input.source ?? null,
     JSON.stringify(card),
     input.permissionLevel ?? 3,
     nowIso(),

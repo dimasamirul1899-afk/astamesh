@@ -23,6 +23,7 @@ import { brainConfigPolicyError } from './brain-policy.js';
 import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
+import type { AstacService } from './astac-link.js';
 import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
 import { recordAgentUsage, splitUsage } from './agent-usage.js';
 import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
@@ -116,6 +117,7 @@ export class Hub implements ToolHost {
     private muse: MuseSessionManager | null = null,
     private geminiCli: GeminiCliService | null = null,
     private geminiAccounts: GeminiAccountsManager | null = null,
+    private astac: AstacService | null = null,
   ) {
     this.tools = new ToolGateway(db, emit, this);
   }
@@ -529,7 +531,7 @@ export class Hub implements ToolHost {
     this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' });
 
     const provisionalId = uuidv7();
-    const brain = createBrain(agent, { db: this.db, vault: this.vault, muse: this.muse, geminiCli: this.geminiCli, geminiAccounts: this.geminiAccounts });
+    const brain = createBrain(agent, { db: this.db, vault: this.vault, muse: this.muse, geminiCli: this.geminiCli, geminiAccounts: this.geminiAccounts, astac: this.astac });
     const controller = new AbortController();
     const rtRoom = this.rt(room.id);
     rtRoom.activeController = controller;
@@ -582,6 +584,7 @@ export class Hub implements ToolHost {
           traces.push(`tool: ${ev.name}(${JSON.stringify(ev.args).slice(0, 200)})`);
         } else if (ev.type === 'brain.pass') {
           outcome = 'pass';
+          if (ev.usage) usage = ev.usage;
         } else if (ev.type === 'brain.done') {
           usage = ev.usage;
           // A literal [PASS] reply is a pass, not a chat message: it must
@@ -625,11 +628,13 @@ export class Hub implements ToolHost {
     }
     // Token accounting: measured provider counts replace the chars/4
     // estimate for the same run; estimates stay labeled in their own
-    // columns. Muse-session agents are accounted per account by the
-    // Muse manager (muse_usage_daily), never double-recorded here.
+    // columns. Every attributable execution — Muse included — is
+    // recorded per agent here (B11); the Muse manager additionally
+    // keeps account-level attempts in muse_usage_daily, which is never
+    // copied into agent stats.
     const split = splitUsage(usage, estIn, estimateTokens(text));
     const recordUsage = () => {
-      if (agent.brainType !== 'muse-session') recordAgentUsage(this.db, agent.id, split);
+      recordAgentUsage(this.db, agent.id, split);
     };
 
     if (outcome === 'pass') {

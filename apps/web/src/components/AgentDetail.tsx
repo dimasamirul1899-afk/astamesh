@@ -58,6 +58,9 @@ function CharCount({ value }: { value: string }) {
  * dilakukan pemanggil lewat onSave.
  */
 export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSave: (values: AgentConfigValues) => void; saving: boolean }) {
+  // ASTA Free: nama, handle, izin, dan kapabilitas terkunci server-side;
+  // persona (Soul/Instruksi/Guardrail/deskripsi) tetap dapat diubah.
+  const locked = agent.source === 'astac-free';
   const [displayName, setDisplayName] = useState(agent.displayName);
   const [handle, setHandle] = useState(agent.handle.replace(/^@/, ''));
   const [hue, setHue] = useState(agent.hue);
@@ -137,11 +140,11 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
             <p className="font-mono text-mono-sm" style={{ color: agentColor(previewAgent) }}>@{cleanHandle || 'handle'}</p>
           </div>
         </div>
-        <Field label="Nama agent">
-          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Contoh: Sinta" />
+        <Field label="Nama agent" hint={locked ? 'Nama ASTA Free terkunci.' : undefined}>
+          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Contoh: Sinta" disabled={locked} />
         </Field>
-        <Field label="Handle" hint={agent.kind === 'human' ? 'Handle agent manusia mengikuti akun pengguna.' : 'Dipakai untuk @mention di room. Ruang pribadi mengikuti handle baru.'}>
-          <input value={handle} onChange={(e) => setHandle(e.target.value)} className={inputCls} placeholder="@sinta" disabled={agent.kind === 'human'} />
+        <Field label="Handle" hint={locked ? 'Handle ASTA Free terkunci.' : agent.kind === 'human' ? 'Handle agent manusia mengikuti akun pengguna.' : 'Dipakai untuk @mention di room. Ruang pribadi mengikuti handle baru.'}>
+          <input value={handle} onChange={(e) => setHandle(e.target.value)} className={inputCls} placeholder="@sinta" disabled={agent.kind === 'human' || locked} />
         </Field>
         <Field label="Warna avatar" hint="Geser untuk memilih warna identitas agent.">
           <input type="range" min={0} max={360} value={hue} onChange={(e) => setHue(Number(e.target.value))} className="w-full accent-[var(--primary)]" aria-label="Warna avatar" />
@@ -209,8 +212,8 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
           <textarea value={guardrails} onChange={(e) => setGuardrails(e.target.value)} className={textareaCls} rows={4} maxLength={MAX_TEXT} placeholder="Jangan pernah mengirim email atau mengubah data produksi tanpa persetujuan pemilik. Jangan membocorkan isi workspace lain." />
         </Field>
         <p className="text-right font-body text-body-sm text-on-surface-variant"><CharCount value={guardrails} /></p>
-        <Field label="Level izin" hint="Ditegakkan Tool Gateway saat runtime.">
-          <select value={permissionLevel} onChange={(e) => setPermissionLevel(Number(e.target.value))} className={inputCls}>
+        <Field label="Level izin" hint={locked ? 'ASTA Free terkunci pada chat polos tanpa tools.' : 'Ditegakkan Tool Gateway saat runtime.'}>
+          <select value={permissionLevel} onChange={(e) => setPermissionLevel(Number(e.target.value))} className={inputCls} disabled={locked}>
             {PERMISSION_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>{o.label}</option>
             ))}
@@ -224,6 +227,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
                 checked={capabilities[o.key]}
                 onChange={(e) => setCapabilities((c) => ({ ...c, [o.key]: e.target.checked }))}
                 className="mt-1 accent-[var(--primary)]"
+                disabled={locked}
               />
               <span>
                 <span className="block font-label text-label-lg text-on-surface">{o.label}</span>
@@ -347,14 +351,14 @@ export function AgentDetail() {
         <div className="mt-5 space-y-4">
           <AgentConfigForm key={agent.id} agent={agent} onSave={(v) => void save(v)} saving={saving} />
 
-          <Section icon={Brain} title="Otak" hint="Jenis otak tidak bisa diganti di sini — hapus agent dan buat baru untuk mengganti otak.">
+          <Section icon={Brain} title="Otak" hint={agent.source === 'astac-free' ? 'ASTA Free memakai DeepSeek Flash dengan kunci operator — otak terkunci, pemakaian didebit dari saldo ASTAC.' : 'Jenis otak tidak bisa diganti di sini — hapus agent dan buat baru untuk mengganti otak.'}>
             <dl className="space-y-1.5 font-body text-body-md text-on-surface">
               <div className="flex gap-2"><dt className="w-28 shrink-0 text-on-surface-variant">Jenis otak</dt><dd>{BRAIN_LABELS[agent.brainType ?? ''] ?? agent.brainType ?? agent.kind}</dd></div>
               <div className="flex gap-2"><dt className="w-28 shrink-0 text-on-surface-variant">Model</dt><dd className="break-all">{agent.model ?? '—'}</dd></div>
               {agent.brainConfig?.baseUrl && (
                 <div className="flex gap-2"><dt className="w-28 shrink-0 text-on-surface-variant">Endpoint</dt><dd className="break-all">{agent.brainConfig.baseUrl}</dd></div>
               )}
-              <div className="flex gap-2"><dt className="w-28 shrink-0 text-on-surface-variant">Token hari ini</dt><dd className="tnum">{agent.tokensToday.toLocaleString('id-ID')}{agent.tokensEstimated ? ' (estimasi)' : ''}</dd></div>
+              <div className="flex gap-2"><dt className="w-28 shrink-0 text-on-surface-variant">Token hari ini</dt><dd className="tnum">{agent.tokensToday.toLocaleString('id-ID')}{agent.tokensEstimated ? ' (estimasi)' : ''}{agent.tokensAttributionPartial ? ' (atribusi parsial)' : ''}</dd></div>
             </dl>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <Button size="sm" variant="primary" disabled={openingRoom} onClick={() => void openPrivateRoom()}>
@@ -363,9 +367,11 @@ export function AgentDetail() {
               <Button size="sm" variant="ghost" disabled={testing} onClick={() => void test()}>
                 <PlugZap size={13} aria-hidden /> {testing ? 'Menguji…' : 'Uji koneksi'}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setEditingBrain(true)}>
-                <Pencil size={13} aria-hidden /> Edit otak & zona bahaya
-              </Button>
+              {agent.source !== 'astac-free' && (
+                <Button size="sm" variant="ghost" onClick={() => setEditingBrain(true)}>
+                  <Pencil size={13} aria-hidden /> Edit otak & zona bahaya
+                </Button>
+              )}
               {testResult && <span className="font-body text-body-sm text-on-surface-variant" role="status">{testResult}</span>}
             </div>
           </Section>

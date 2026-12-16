@@ -21,6 +21,8 @@ export interface OpenAiCompatConfig {
   apiKey?: string;
   temperature?: number;
   maxTokens?: number;
+  /** DeepSeek thinking mode off (body `thinking: {type:'disabled'}`). */
+  disableThinking?: boolean;
 }
 
 /**
@@ -110,6 +112,7 @@ export class OpenAiCompatBrain implements Brain {
             ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
             ...(this.cfg.temperature !== undefined ? { temperature: this.cfg.temperature } : {}),
             ...(this.cfg.maxTokens !== undefined ? { max_tokens: this.cfg.maxTokens } : {}),
+            ...(this.cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
           }),
           signal: ctx.signal,
         });

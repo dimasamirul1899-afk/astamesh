@@ -70,6 +70,8 @@ export interface Agent {
   brainType: BrainType;
   /** Non-secret brain configuration. Secrets live in the encrypted vault. */
   brainConfig: Record<string, unknown>;
+  /** Origin marker for system-provisioned agents (e.g. 'astac-free'); null for user-created agents. */
+  source?: string | null;
   card: AgentCard;
   status: AgentStatus;
   /** 1 talk-only … 5 full (enforced at runtime by the Tool Gateway). */

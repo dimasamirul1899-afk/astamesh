@@ -40,6 +40,9 @@ interface Store {
   openHandoffDialog: (input: { roomId: string; sourceMessageId?: string; targetAgentId?: string }) => void;
   closeHandoffDialog: () => void;
   memory: ContextItem[];
+  /** Galat pencarian memori terakhir (B10) — beda dari hasil kosong. */
+  memoryError: string | null;
+  memoryHint: 'no-terms' | null;
   knowledge: KnowledgeItem[];
   approvals: Approval[];
   usage: UsageSummary | null;
@@ -107,6 +110,19 @@ function applyTheme(pref: ThemePref) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
+/**
+ * B10: apakah catatan memori baru cocok dengan pencarian aktif.
+ * Kategori dibandingkan ke kategori scope catatan; istilah kueri
+ * memakai semantik OR yang sama dengan FTS server (istilah >1 huruf).
+ */
+export function memoryItemMatchesSearch(item: ContextItem, q: string, category: string): boolean {
+  if (category && category !== 'all' && item.scope !== category) return false;
+  const terms = q.toLowerCase().split(/\W+/).filter((t) => t.length > 1);
+  if (terms.length === 0) return q.trim() === '';
+  const haystack = `${item.text} ${item.keywords.join(' ')}`.toLowerCase();
+  return terms.some((t) => haystack.includes(t));
+}
+
 /** Lampirkan pesan tool_trace engine ke pesan induknya (replyTo). */
 function mergeTraceMessages(list: Message[]): Message[] {
   const byId = new Map(list.map((m) => [m.id, m]));
@@ -136,6 +152,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [handoffs, setHandoffs] = useState<Record<string, Handoff[]>>({});
   const [handoffDialog, setHandoffDialog] = useState<Store['handoffDialog']>(null);
   const [memory, setMemory] = useState<ContextItem[]>([]);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [memoryHint, setMemoryHint] = useState<'no-terms' | null>(null);
+  // B10: hanya hasil permintaan pencarian terakhir yang diterapkan.
+  const memorySeqRef = useRef(0);
+  const memorySearchRef = useRef<{ q: string; category: string }>({ q: '', category: 'all' });
   const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -215,7 +236,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const byId = new Map(us.perAgent.map((p) => [p.agentId, p]));
         setAgents((as) => as.map((a) => {
           const t = byId.get(a.id);
-          return t ? { ...a, tokensToday: t.tokens, tokensEstimated: t.estimated } : a;
+          // B11: agen tanpa baris hari ini = 0 token teratribusi hari ini
+          // (agregat akun Muse tidak lagi disalin ke agen).
+          return {
+            ...a,
+            tokensToday: t?.tokens ?? 0,
+            tokensEstimated: t?.estimated ?? false,
+            tokensAttributionPartial: us.museAttributionPartial && a.brainType === 'muse-session',
+          };
         }));
       })
       .catch(() => { /* usage opsional */ })
@@ -373,9 +401,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case 'approval.decided':
         setApprovals((as) => as.map((a) => (a.id === e.approval.id ? e.approval : a)));
         break;
-      case 'memory.written':
-        setMemory((ms) => [e.item, ...ms]);
+      case 'memory.written': {
+        // B10: event baru hanya masuk bila cocok dengan pencarian aktif,
+        // agar hasil pencarian tidak tercemar catatan yang tidak relevan.
+        const active = memorySearchRef.current;
+        if (memoryItemMatchesSearch(e.item, active.q, active.category)) {
+          setMemory((ms) => [e.item, ...ms.filter((m) => m.id !== e.item.id)]);
+        }
         break;
+      }
       case 'presence':
         setOnline(e.online);
         break;
@@ -426,7 +460,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         c.listAgents(), c.listRooms(), c.listTasks(), c.searchMemory(''), c.listKnowledge(), c.listApprovals(), c.usage(),
         c.listDevices().catch(() => [] as Device[]),
       ]);
-      setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem); setKnowledge(kn); setApprovals(ap); setUsage(us); setDevices(dev);
+      setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem.items); setMemoryHint(mem.hint); setMemoryError(null); setKnowledge(kn); setApprovals(ap); setUsage(us); setDevices(dev);
       c.subscribeRooms(rm.map((r) => r.id));
       // B05: pertahankan ruang aktif yang masih valid; muat 60 pesan
       // terbaru ruang aktif saja — ruang lain dimuat saat dibuka.
@@ -713,8 +747,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online, client, toast, rooms, connected, mergeIncoming, identityKey]);
 
   const refreshMemory = useCallback(async (q: string, scope: string) => {
-    try { setMemory(await client.searchMemory(q, scope)); }
-    catch (err) { const e = err as { message?: string; errorId?: string }; toast(e.message ?? 'Pencarian memori gagal.', 'error', e.errorId); }
+    const seq = ++memorySeqRef.current;
+    memorySearchRef.current = { q, category: scope };
+    try {
+      const r = await client.searchMemory(q, scope);
+      if (seq !== memorySeqRef.current) return; // hasil basi: abaikan
+      setMemory(r.items);
+      setMemoryHint(r.hint);
+      setMemoryError(null);
+    } catch (err) {
+      if (seq !== memorySeqRef.current) return;
+      const e = err as { message?: string; errorId?: string };
+      setMemoryError(e.message ?? 'Pencarian memori gagal.');
+      toast(e.message ?? 'Pencarian memori gagal.', 'error', e.errorId);
+    }
   }, [client, toast]);
 
   const upsertTask = useCallback((task: Task) => {
@@ -794,14 +840,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     client, connection, setConnection, connected, online, loading, loadError,
     retryLoad: () => void loadAll(client),
-    agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, knowledge, approvals, usage,
+    agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage,
     devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

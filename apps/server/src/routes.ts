@@ -73,8 +73,11 @@ import {
   listKnowledge,
   proposeKnowledge,
   reviewKnowledge,
-  searchMemory,
+  isMemoryCategory,
+  MemorySearchError,
+  searchMemoryStrict,
   writeContextItem,
+  type MemoryCategory,
 } from './memory.js';
 import { decideApproval, getApproval, listApprovals } from './approvals.js';
 import { verifyPassword } from './passwords.js';
@@ -111,7 +114,7 @@ import {
   updateRoomHopLimit,
   updateSeenSeq,
 } from './store.js';
-import { agentUsageToday } from './agent-usage.js';
+import { agentUsageToday, jakartaToday, museAttribution, usageHistory } from './agent-usage.js';
 import {
   addWorkspaceMember,
   createGoogleUser,
@@ -140,6 +143,8 @@ import {
 import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError, isInternalSecretName } from './brain-policy.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
+import { ASTAC_FREE_SOURCE, type AstacService } from './astac-link.js';
+import { isLoopbackIp, secretMatches } from './astac-bot.js';
 import { RemoteLoginBusyError, type RemoteLoginManager } from './muse-remote-login.js';
 import { rowToDevice, type DeviceHub } from './devices.js';
 import type { GeminiCliService } from './gemini-cli.js';
@@ -161,6 +166,7 @@ export interface RouteDeps {
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
   downloadsDir: string;
+  astac: AstacService;
 }
 
 declare module 'fastify' {
@@ -178,7 +184,7 @@ function zodFail(reply: FastifyReply, issues: { path: (string | number)[]; messa
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, astac } = deps;
 
   app.setErrorHandler((err: Error, _req, reply) => {
     if (err instanceof DomainError) return fail(reply, err.statusCode, err.message);
@@ -219,6 +225,20 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!req.auth?.isEngineOwner) return fail(reply, 403, 'hanya owner engine');
   };
 
+  /**
+   * Internal bot↔mesh (kontrak ASTAC): hanya loopback + header
+   * x-asta-secret yang cocok dengan berkas rahasia bersama. Tanpa
+   * berkas rahasia endpoint gagal tertutup (503).
+   */
+  const internalOnly = async (req: FastifyRequest, reply: FastifyReply) => {
+    const secret = astac.bot.secret();
+    if (!secret) return fail(reply, 503, 'link_unavailable');
+    const presented = req.headers['x-asta-secret'];
+    if (!isLoopbackIp(req.ip) || !secretMatches(secret, typeof presented === 'string' ? presented : undefined)) {
+      return fail(reply, 401, 'unauthorized');
+    }
+  };
+
   registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId }));
   registerDownloadRoutes(app, deps.downloadsDir);
 
@@ -253,7 +273,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.15.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -550,10 +570,82 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.15.0',
+    version: '0.16.0',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
+
+  // ---- tautan Telegram + agent gratis ASTAC ----
+  app.post('/api/link/telegram/issue', { preHandler: sessionOnly }, async (req) => {
+    const issued = astac.issueCode(req.auth!.userId);
+    if (issued.linked) {
+      return { linked: true, status: issued.status, telegram_username: issued.telegramUsername };
+    }
+    return { linked: false, code: issued.code, deep_link: issued.deepLink, expires_at: issued.expiresAt };
+  });
+
+  app.get('/api/link/telegram/status', { preHandler: sessionOnly }, async (req) => {
+    const info = await astac.statusForUser(req.auth!.userId);
+    return {
+      status: info.status,
+      telegram_username: info.telegramUsername,
+      agent_id: info.agentId,
+      agent_name: info.agentName,
+      meter: info.meter
+        ? {
+            balance: info.meter.balance,
+            today_tokens: info.meter.todayTokens,
+            cap: info.meter.cap,
+            last_debit_astac: info.meter.lastDebitAstac,
+            last_debit_at: info.meter.lastDebitAt,
+            checked_at: info.meter.checkedAt,
+          }
+        : null,
+      tariff: {
+        tokens_per_astac: info.tariff.tokensPerAstac,
+        min_charge_astac: info.tariff.minChargeAstac,
+        cap_tokens: info.tariff.capTokens,
+        bonus_astac: info.tariff.bonusAstac,
+      },
+    };
+  });
+
+  app.post('/api/link/telegram/unlink', { preHandler: sessionOnly }, async (req) => {
+    const { botNotified } = await astac.unlink(req.auth!.userId);
+    return { ok: true, bot_notified: botNotified };
+  });
+
+  app.post('/api/internal/link/verify', { preHandler: internalOnly }, async (req, reply) => {
+    const body = (req.body ?? {}) as { code?: unknown; telegram_id?: unknown; telegram_username?: unknown };
+    const code = typeof body.code === 'string' ? body.code : '';
+    const telegramId = body.telegram_id === undefined || body.telegram_id === null ? '' : String(body.telegram_id);
+    if (!code || !telegramId) return fail(reply, 400, 'invalid_code');
+    const result = astac.verifyCode({
+      code,
+      telegramId,
+      telegramUsername: typeof body.telegram_username === 'string' ? body.telegram_username : null,
+    });
+    if (!result.ok) return fail(reply, 400, result.error);
+    return { mesh_user_id: result.meshUserId, mesh_name: result.meshName };
+  });
+
+  app.post('/api/internal/free-agent/provision', { preHandler: internalOnly }, async (req, reply) => {
+    const body = (req.body ?? {}) as { mesh_user_id?: unknown; telegram_id?: unknown };
+    const meshUserId = typeof body.mesh_user_id === 'string' ? body.mesh_user_id : '';
+    const telegramId = body.telegram_id === undefined || body.telegram_id === null ? '' : String(body.telegram_id);
+    if (!meshUserId || !telegramId) return fail(reply, 400, 'invalid_request');
+    const result = astac.provision({ meshUserId, telegramId });
+    if (!result.ok) return fail(reply, result.status, result.error);
+    return { agent_id: result.agentId, agent_name: result.agentName };
+  });
+
+  app.post('/api/internal/free-agent/disable', { preHandler: internalOnly }, async (req, reply) => {
+    const body = (req.body ?? {}) as { mesh_user_id?: unknown };
+    const meshUserId = typeof body.mesh_user_id === 'string' ? body.mesh_user_id : '';
+    if (!meshUserId) return fail(reply, 400, 'invalid_request');
+    astac.disable(meshUserId);
+    return { ok: true };
+  });
 
   // ---- agents ----
   /**
@@ -565,7 +657,24 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const secretName =
       typeof agent.brainConfig.apiKeySecret === 'string' ? agent.brainConfig.apiKeySecret : 'api_key';
     const { apiKey: _stripped, ...brainConfig } = agent.brainConfig as Record<string, unknown>;
-    return { ...agent, brainConfig, hasApiKey: vault.hasSecret(db, agent.id, secretName) };
+    const meter = astac.meterForAgent(agent);
+    return {
+      ...agent,
+      brainConfig,
+      hasApiKey: vault.hasSecret(db, agent.id, secretName),
+      ...(meter
+        ? {
+            astac: {
+              balance: meter.balance,
+              todayTokens: meter.todayTokens,
+              cap: meter.cap,
+              lastDebitAstac: meter.lastDebitAstac,
+              lastDebitAt: meter.lastDebitAt,
+              checkedAt: meter.checkedAt,
+            },
+          }
+        : {}),
+    };
   };
 
   /** Brain-config validation for agent edits; returns an error message or null. */
@@ -653,6 +762,23 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const current = agentInWs(req, id);
     if (!current) return fail(reply, 404, 'agent tidak ditemukan');
 
+    // ASTA Free terkunci: nama, handle, otak, dan izin tidak dapat diubah
+    // pengguna — hanya persona (card) dan rupa yang boleh disesuaikan.
+    if (current.source === ASTAC_FREE_SOURCE) {
+      if (parsed.data.displayName !== undefined && parsed.data.displayName !== current.displayName) {
+        return fail(reply, 400, 'nama ASTA Free terkunci');
+      }
+      if (parsed.data.handle !== undefined && parsed.data.handle !== current.handle) {
+        return fail(reply, 400, 'handle ASTA Free terkunci');
+      }
+      if (parsed.data.permissionLevel !== undefined && parsed.data.permissionLevel !== current.permissionLevel) {
+        return fail(reply, 400, 'izin ASTA Free terkunci (chat polos tanpa tools)');
+      }
+      if (typeof parsed.data.apiKey === 'string' && parsed.data.apiKey.length > 0) {
+        return fail(reply, 400, 'ASTA Free memakai kunci operator; API key pribadi tidak dapat dipasang');
+      }
+    }
+
     // The brain type is fixed at creation; switching brains means
     // deleting the agent and creating a new one.
     if (parsed.data.brainType !== undefined && parsed.data.brainType !== current.brainType) {
@@ -679,6 +805,19 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const { apiKey: _droppedKey, ...incomingConfig } = (parsed.data.brainConfig ?? {}) as Record<string, unknown>;
     const nextConfig: Record<string, unknown> = { ...current.brainConfig, ...incomingConfig };
     delete nextConfig.apiKey;
+    // ASTA Free: brainConfig hasil merge tidak boleh mengubah parameter
+    // terkunci (klien selalu mengirim baseUrl/model saat simpan persona).
+    if (current.source === ASTAC_FREE_SOURCE && parsed.data.brainConfig !== undefined) {
+      const lockedChanged =
+        nextConfig.baseUrl !== current.brainConfig.baseUrl ||
+        nextConfig.model !== current.brainConfig.model ||
+        nextConfig.maxTokens !== current.brainConfig.maxTokens ||
+        nextConfig.astacFree !== true ||
+        'apiKeySecret' in incomingConfig;
+      if (lockedChanged) {
+        return fail(reply, 400, 'otak ASTA Free terkunci (DeepSeek Flash operator)');
+      }
+    }
     if (parsed.data.brainConfig !== undefined) {
       const configError = validateBrainConfig(nextBrain, nextConfig);
       if (configError) return fail(reply, 400, configError);
@@ -1583,16 +1722,27 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return false;
   }
 
-  app.get('/api/memory/search', { preHandler: authGuard }, async (req) => {
-    const q = req.query as { q?: string; scope?: string; limit?: string };
+  app.get('/api/memory/search', { preHandler: authGuard }, async (req, reply) => {
+    const q = req.query as { q?: string; scope?: string; category?: string; limit?: string };
+    if (q.category !== undefined && q.category !== 'all' && !isMemoryCategory(q.category)) {
+      return fail(reply, 400, 'category harus global, room, agent, atau user');
+    }
     const scopes = q.scope ? [q.scope] : undefined;
-    const results = searchMemory(db, {
-      workspaceId: req.auth!.workspaceId,
-      q: q.q ?? '',
-      scopes,
-      limit: Number(q.limit ?? 10) || 10,
-    });
-    return { results: results.map((r) => ({ ...r.item, score: Number(r.score.toFixed(3)) })) };
+    try {
+      const { items, hint } = searchMemoryStrict(db, {
+        workspaceId: req.auth!.workspaceId,
+        q: q.q ?? '',
+        scopes,
+        category: q.category && q.category !== 'all' ? (q.category as MemoryCategory) : undefined,
+        limit: Number(q.limit ?? 10) || 10,
+      });
+      return { results: items.map((r) => ({ ...r.item, score: Number(r.score.toFixed(3)) })), hint };
+    } catch (err) {
+      if (err instanceof MemorySearchError) {
+        return fail(reply, 503, 'pencarian memori tidak tersedia, coba lagi sebentar lagi');
+      }
+      throw err;
+    }
   });
 
   app.get('/api/memory', { preHandler: authGuard }, async (req) => {
@@ -1678,10 +1828,25 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // ---- usage ----
   // Today's per-agent token usage (Asia/Jakarta): provider-measured counts
-  // with chars/4 estimates in separate fields, Muse agents merged from
-  // their account usage. The budget ledger (usage_ledger) is accounting
-  // only and no longer feeds this display.
-  app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => ({
-    usage: agentUsageToday(db, req.auth!.workspaceId),
-  }));
+  // with chars/4 estimates in separate fields. Since B11 Muse executions
+  // are recorded per agent too; Muse account aggregates are never merged
+  // into agent stats (they stay in the account view). The budget ledger
+  // (usage_ledger) is accounting only and no longer feeds this display.
+  app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => {
+    const attribution = museAttribution(db);
+    return {
+      usage: agentUsageToday(db, req.auth!.workspaceId),
+      museAttributedFrom: attribution.attributedFrom,
+      museAttributionPartial:
+        attribution.partialFirstDay && attribution.attributedFrom === jakartaToday(),
+    };
+  });
+
+  // F03: per-day per-agent usage history, 7 or 30 Jakarta days.
+  app.get('/api/usage/history', { preHandler: authGuard }, async (req, reply) => {
+    const q = req.query as { days?: string; agentId?: string };
+    const days = q.days === undefined ? 7 : Number(q.days);
+    if (days !== 7 && days !== 30) return fail(reply, 400, 'days harus 7 atau 30');
+    return usageHistory(db, req.auth!.workspaceId, days, q.agentId || undefined);
+  });
 }
