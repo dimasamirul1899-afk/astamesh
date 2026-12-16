@@ -105,6 +105,7 @@ import {
   listMessagesPage,
   listRooms,
   removeMember,
+  setMemberPaused,
   renameRoom,
   updateAgent,
   updateRoomHopLimit,
@@ -252,7 +253,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.4' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.5' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -549,7 +550,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.13.4',
+    version: '0.13.5',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -1539,15 +1540,28 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const body = req.body as { roomId?: string };
     if (!body.roomId) return fail(reply, 400, 'roomId wajib diisi');
     if (!roomInWs(req, body.roomId)) return fail(reply, 404, 'room tidak ditemukan');
-    if (!agentInWs(req, parsed.data.fromAgent) || !agentInWs(req, parsed.data.toAgent)) {
+    const fromAgent = parsed.data.fromAgent ?? req.auth!.agentId;
+    if (!agentInWs(req, fromAgent) || !agentInWs(req, parsed.data.toAgent)) {
       return fail(reply, 404, 'agent tidak ditemukan');
     }
     if (parsed.data.taskId && !taskInWs(req, parsed.data.taskId)) {
       return fail(reply, 404, 'tugas tidak ditemukan');
     }
-    const res = await hub.createHandoff({ roomId: body.roomId, ...parsed.data });
+    const res = await hub.createHandoff({ roomId: body.roomId, ...parsed.data, fromAgent });
     if (res.approval) return reply.code(202).send({ approval: res.approval });
     return reply.code(201).send({ handoff: res.handoff });
+  });
+
+  // B12: jeda/lanjutkan agen di satu ruang (router menghormatinya).
+  app.post('/api/rooms/:id/members/:agentId/pause', { preHandler: authGuard }, async (req, reply) => {
+    const { id, agentId } = req.params as { id: string; agentId: string };
+    if (!roomInWs(req, id)) return fail(reply, 404, 'room tidak ditemukan');
+    const paused = (req.body as { paused?: unknown } | null)?.paused;
+    if (typeof paused !== 'boolean') return fail(reply, 400, 'paused wajib boolean');
+    const member = setMemberPaused(db, id, agentId, paused);
+    if (!member) return fail(reply, 404, 'anggota tidak ditemukan');
+    hub.announceMemberPaused(id, agentId, paused);
+    return { member };
   });
 
   // ---- memory & knowledge ----

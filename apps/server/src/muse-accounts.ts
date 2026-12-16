@@ -1941,6 +1941,20 @@ export class MuseSessionManager {
     }
     // SPA settle: domcontentloaded fires long before the chat UI renders.
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+    // Aplikasi Muse kadang menampilkan batas error ("Something went
+    // wrong / Try again") pada muatan pertama di konteks baru. Pulihkan
+    // sekali: klik Try again, lalu muat ulang bila masih sama.
+    const bodyNow = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+    if (/something went wrong/i.test(bodyNow)) {
+      const retry = page.getByRole('button', { name: /try again/i }).first();
+      if (await retry.count().catch(() => 0)) await retry.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      const bodyAfter = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+      if (/something went wrong/i.test(bodyAfter)) {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+      }
+    }
     let composer = await this.findFirst(page, selectors.composer, 12_000);
     if (!composer) {
       // Root may land on a home view without a composer: open a new chat first.
@@ -1971,11 +1985,37 @@ export class MuseSessionManager {
     } catch {
       await page.keyboard.insertText(prompt);
     }
+    // Pastikan teks benar-benar masuk (composer React kadang menolak
+    // fill tanpa peristiwa keyboard): ketik ulang bila masih kosong.
+    const entered = await composer
+      .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
+      .catch(() => '');
+    if (!entered.includes(prompt.slice(0, 20))) {
+      await composer.click({ timeout: 5000 }).catch(() => {});
+      await page.keyboard.type(prompt, { delay: 10 }).catch(() => {});
+    }
     const sendBtn = await this.findFirst(page, selectors.sendButton, 2500);
+    let sent = false;
     if (sendBtn && (await sendBtn.isEnabled().catch(() => false))) {
-      await sendBtn.click({ timeout: 5000 });
-    } else {
-      await page.keyboard.press('Enter');
+      // Klik bisa gagal karena overlay/animasi: jangan biarkan kegagalan
+      // klik membatalkan pengiriman — jatuh ke Enter.
+      sent = await sendBtn
+        .click({ timeout: 4000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+    if (!sent) {
+      await page.keyboard.press('Enter').catch(() => {});
+    }
+    // Verifikasi pengiriman: composer kosong atau tombol berubah jadi
+    // tombol berhenti. Bila teks masih utuh, laporkan dengan tangkapan.
+    await page.waitForTimeout(1200);
+    const after = await composer
+      .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
+      .catch(() => '');
+    if (after.includes(prompt.slice(0, 20))) {
+      await this.captureDebug(page, accountId, 'send-failed');
+      throw new MuseBrainError('ui_changed', museErrorMessage('ui_changed'));
     }
   }
 
