@@ -331,7 +331,10 @@ export interface AstaClient {
   }): Promise<Task>;
   getTask(id: string): Promise<Task>;
   submitEvidence(taskId: string, kind: string, payload: string): Promise<Task>;
-  verifyTask(taskId: string): Promise<Task>;
+  startTask(taskId: string): Promise<Task>;
+  submitTaskForVerification(taskId: string): Promise<Task>;
+  cancelTask(taskId: string): Promise<Task>;
+  verifyTask(taskId: string, decision?: 'approve' | 'reject', note?: string): Promise<Task>;
   searchMemory(q: string, scope?: string): Promise<ContextItem[]>;
   listKnowledge(): Promise<KnowledgeItem[]>;
   proposeKnowledge(title: string, body: string): Promise<KnowledgeItem>;
@@ -497,7 +500,18 @@ function contractInputs(v: unknown): string[] {
   return [];
 }
 
-function mapTask(raw: Raw, evidence: Task['evidence'] = []): Task {
+function mapVerification(raw: Raw): Task['verifications'][number] {
+  return {
+    id: str(raw.id),
+    taskId: str(raw.taskId),
+    agentId: str(raw.agentId),
+    decision: str(raw.decision, 'approve') as 'approve' | 'reject',
+    note: typeof raw.note === 'string' ? raw.note : null,
+    createdAt: str(raw.createdAt),
+  };
+}
+
+function mapTask(raw: Raw, evidence: Task['evidence'] = [], verifications: Task['verifications'] = []): Task {
   const contract = (raw.contract ?? {}) as Raw;
   return {
     id: str(raw.id),
@@ -513,6 +527,8 @@ function mapTask(raw: Raw, evidence: Task['evidence'] = []): Task {
       requiredCommands: arr(contract.requiredCommands).map((x) => str(x)),
     },
     evidence,
+    verifications,
+    verifiedBy: [...verifications].reverse().find((v) => v.decision === 'approve')?.agentId,
     createdAt: str(raw.createdAt),
     updatedAt: str(raw.updatedAt),
   };
@@ -929,8 +945,8 @@ class EngineClient implements AstaClient {
   }
 
   async getTask(id: string): Promise<Task> {
-    const r = await this.req<{ task: Raw; evidence: Raw[] }>(`/api/tasks/${id}`);
-    return mapTask(r.task, r.evidence.map(mapEvidence));
+    const r = await this.req<{ task: Raw; evidence: Raw[]; verifications?: Raw[] }>(`/api/tasks/${id}`);
+    return mapTask(r.task, r.evidence.map(mapEvidence), (r.verifications ?? []).map(mapVerification));
   }
 
   async submitEvidence(taskId: string, kind: string, payload: string): Promise<Task> {
@@ -938,9 +954,27 @@ class EngineClient implements AstaClient {
     return this.getTask(taskId);
   }
 
-  async verifyTask(taskId: string): Promise<Task> {
-    await this.req(`/api/tasks/${taskId}/verify`, { method: 'POST', body: JSON.stringify({ decision: 'approve' }) });
-    return this.getTask(taskId);
+  async startTask(taskId: string): Promise<Task> {
+    const r = await this.req<{ task: Raw }>(`/api/tasks/${taskId}/start`, { method: 'POST', body: '{}' });
+    return mapTask(r.task);
+  }
+
+  async submitTaskForVerification(taskId: string): Promise<Task> {
+    const r = await this.req<{ task: Raw }>(`/api/tasks/${taskId}/submit`, { method: 'POST', body: '{}' });
+    return mapTask(r.task);
+  }
+
+  async cancelTask(taskId: string): Promise<Task> {
+    const r = await this.req<{ task: Raw }>(`/api/tasks/${taskId}/cancel`, { method: 'POST', body: '{}' });
+    return mapTask(r.task);
+  }
+
+  async verifyTask(taskId: string, decision: 'approve' | 'reject' = 'approve', note?: string): Promise<Task> {
+    const r = await this.req<{ task: Raw }>(`/api/tasks/${taskId}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, ...(note ? { note } : {}) }),
+    });
+    return mapTask(r.task);
   }
 
   async searchMemory(q: string, scope?: string): Promise<ContextItem[]> {

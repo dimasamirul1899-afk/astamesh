@@ -24,6 +24,7 @@ import {
   type RoomMember,
   type Task,
   type TaskEvidence,
+  type TaskVerification,
   type User,
   type Workspace,
   type WorkspaceMemberInfo,
@@ -257,6 +258,15 @@ CREATE TABLE IF NOT EXISTS task_evidence (
   agent_id TEXT NOT NULL,
   kind TEXT NOT NULL,
   payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_verifications (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  agent_id TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  note TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -818,6 +828,17 @@ export function rowToTask(r: Row): Task {
     executionId: sn(r.execution_id),
     createdAt: s(r.created_at),
     updatedAt: s(r.updated_at),
+  };
+}
+
+export function rowToVerification(r: Row): TaskVerification {
+  return {
+    id: s(r.id),
+    taskId: s(r.task_id),
+    agentId: s(r.agent_id),
+    decision: s(r.decision) as TaskVerification['decision'],
+    note: sn(r.note),
+    createdAt: s(r.created_at),
   };
 }
 

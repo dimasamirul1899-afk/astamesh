@@ -8,8 +8,9 @@ import {
   type Task,
   type TaskContract,
   type TaskEvidence,
+  type TaskVerification,
 } from '@astamesh/core';
-import { defaultWorkspaceId, rowToEvidence, rowToHandoff, rowToTask, tx, type Db } from './db.js';
+import { defaultWorkspaceId, rowToEvidence, rowToHandoff, rowToTask, rowToVerification, tx, type Db } from './db.js';
 
 export const MAX_HANDOFFS_PER_TASK = 3;
 
@@ -86,20 +87,44 @@ function setStatus(db: Db, id: string, status: Task['status']): Task {
   return getTask(db, id)!;
 }
 
+/**
+ * B09: transisi atomik — satu UPDATE bersyarat status asal. Bila baris
+ * tidak berubah, status sudah bergerak (409) dan tidak ada mutasi lain.
+ */
+function transitionStatus(
+  db: Db,
+  id: string,
+  from: Task['status'][],
+  to: Task['status'],
+  extraSet = '',
+  extraParams: (string | number | null)[] = [],
+): Task {
+  const placeholders = from.map(() => '?').join(', ');
+  const res = db
+    .prepare(`UPDATE tasks SET status = ?, updated_at = ?${extraSet} WHERE id = ? AND status IN (${placeholders})`)
+    .run(to, nowIso(), ...extraParams, id, ...from);
+  if (Number(res.changes) === 0) {
+    const current = getTask(db, id);
+    throw new DomainError(`tugas berstatus ${current?.status ?? '?'} tidak bisa beralih ke ${to}`, 409);
+  }
+  return getTask(db, id)!;
+}
+
 export function startTask(db: Db, id: string, byAgent: string): Task {
   const task = getTask(db, id);
   if (!task) throw new DomainError('tugas tidak ditemukan', 404);
   if (task.ownerAgent && task.ownerAgent !== byAgent) {
     throw new DomainError('hanya owner yang bisa memulai tugas', 403);
   }
-  if (!task.ownerAgent) {
-    db.prepare('UPDATE tasks SET owner_agent = ? WHERE id = ?').run(byAgent, id);
-  }
   if (task.status !== 'submitted' && task.status !== 'working') {
     throw new DomainError(`tugas berstatus ${task.status} tidak bisa dimulai`, 409);
   }
-  db.prepare('UPDATE tasks SET execution_id = ? WHERE id = ?').run(uuidv7(), id);
-  return setStatus(db, id, 'working');
+  // B09: klaim owner + execution_id + status dalam satu UPDATE bersyarat;
+  // kegagalan tidak meninggalkan owner berubah.
+  return transitionStatus(db, id, ['submitted', 'working'], 'working', ', owner_agent = ?, execution_id = ?', [
+    task.ownerAgent ?? byAgent,
+    uuidv7(),
+  ]);
 }
 
 export function addEvidence(
@@ -111,6 +136,9 @@ export function addEvidence(
 ): TaskEvidence {
   const task = getTask(db, taskId);
   if (!task) throw new DomainError('tugas tidak ditemukan', 404);
+  if (task.status === 'completed' || task.status === 'canceled' || task.status === 'failed') {
+    throw new DomainError(`tugas berstatus ${task.status} tidak menerima bukti baru`, 409);
+  }
   const id = uuidv7();
   db.prepare(
     'INSERT INTO task_evidence (id, task_id, agent_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -138,7 +166,7 @@ export function submitTask(db: Db, id: string, byAgent: string): Task {
   if (evidence.length === 0) {
     throw new DomainError('submit ditolak: tugas wajib punya minimal 1 bukti (evidence)', 422);
   }
-  return setStatus(db, id, 'input_required');
+  return transitionStatus(db, id, ['working'], 'input_required');
 }
 
 /** Independent verification: verifier ≠ owner, always. */
@@ -147,6 +175,7 @@ export function verifyTask(
   id: string,
   byAgent: string,
   decision: 'approve' | 'reject',
+  note?: string,
 ): Task {
   const task = getTask(db, id);
   if (!task) throw new DomainError('tugas tidak ditemukan', 404);
@@ -159,13 +188,33 @@ export function verifyTask(
   if (task.verifierAgent && byAgent !== task.verifierAgent) {
     throw new DomainError('hanya verifier yang ditunjuk yang bisa memverifikasi', 403);
   }
-  return setStatus(db, id, decision === 'approve' ? 'completed' : 'working');
+  // F01: keputusan tercatat (siapa/kapan/catatan) dalam transaksi yang sama
+  // dengan perubahan status.
+  return tx(db, () => {
+    const updated = transitionStatus(db, id, ['input_required'], decision === 'approve' ? 'completed' : 'working');
+    db.prepare(
+      'INSERT INTO task_verifications (id, task_id, agent_id, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(uuidv7(), id, byAgent, decision, note ?? null, nowIso());
+    return updated;
+  });
+}
+
+export function listVerifications(db: Db, taskId: string): TaskVerification[] {
+  return (
+    db.prepare('SELECT * FROM task_verifications WHERE task_id = ? ORDER BY created_at').all(taskId) as Record<
+      string,
+      unknown
+    >[]
+  ).map(rowToVerification);
 }
 
 export function cancelTask(db: Db, id: string): Task {
   const task = getTask(db, id);
   if (!task) throw new DomainError('tugas tidak ditemukan', 404);
-  return setStatus(db, id, 'canceled');
+  if (task.status === 'completed' || task.status === 'canceled') {
+    throw new DomainError(`tugas berstatus ${task.status} tidak bisa dibatalkan`, 409);
+  }
+  return transitionStatus(db, id, ['submitted', 'working', 'input_required', 'failed', 'rejected'], 'canceled');
 }
 
 // ---------- handoffs ----------

@@ -9,13 +9,15 @@ import type {
   Handoff,
   Message,
   Room,
+  Task,
+  TaskEvidence,
   ToolCallResult,
   ToolSpec,
 } from '@astamesh/core';
 import type { Db } from './db.js';
 import { writeContextItem, searchMemory, isPrivateRoom, memoryScopesFor } from './memory.js';
 import { requestApproval } from './approvals.js';
-import { createTask, DomainError } from './tasks.js';
+import { addEvidence, createTask, DomainError, getTask } from './tasks.js';
 import { getAgentByHandle, getAgentInWorkspace, getMember, insertMessage } from './store.js';
 
 export const TOOL_SPECS: ToolSpec[] = [
@@ -57,6 +59,50 @@ export const TOOL_SPECS: ToolSpec[] = [
         acceptanceCriteria: { type: 'array', items: { type: 'string' } },
       },
       required: ['title'],
+    },
+  },
+  {
+    name: 'task.start',
+    description: 'Mulai tugas (klaim bila belum ada owner) dan ubah statusnya menjadi berjalan.',
+    parameters: {
+      type: 'object',
+      properties: { taskId: { type: 'string' } },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'task.evidence',
+    description: 'Lampirkan bukti pengerjaan pada tugas (wajib sebelum submit).',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        kind: { type: 'string', enum: ['note', 'run_output', 'checks', 'file_listing', 'excerpt'] },
+        payload: { type: 'string' },
+      },
+      required: ['taskId', 'payload'],
+    },
+  },
+  {
+    name: 'task.submit',
+    description: 'Ajukan tugas untuk verifikasi independen (butuh minimal 1 bukti).',
+    parameters: {
+      type: 'object',
+      properties: { taskId: { type: 'string' } },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'task.verify',
+    description: 'Putuskan verifikasi tugas yang menunggu: approve menandai selesai, reject mengembalikan ke owner. Hanya verifier (bukan owner).',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        decision: { type: 'string', enum: ['approve', 'reject'] },
+        note: { type: 'string' },
+      },
+      required: ['taskId', 'decision'],
     },
   },
   {
@@ -103,12 +149,24 @@ const MIN_LEVEL: Record<string, number> = {
   'memory.search': 2,
   'memory.write': 3,
   'task.create': 3,
+  'task.start': 3,
+  'task.evidence': 3,
+  'task.submit': 3,
+  'task.verify': 3,
   'handoff.ask': 3,
   'handoff.tell': 3,
 };
 
 export interface ToolHost {
   postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message>;
+  /** F01/B09: satu jalur transisi tugas untuk REST dan tool agen. */
+  transitionTask(
+    taskId: string,
+    action: 'start' | 'submit' | 'verify' | 'cancel',
+    actorId: string,
+    opts?: { decision?: 'approve' | 'reject'; note?: string },
+  ): Task;
+  announceTask(task: Task, text: string, actorId: string): void;
   createHandoff(input: {
     roomId: string;
     fromAgent: string;
@@ -165,6 +223,11 @@ export class ToolGateway {
           return this.memoryWrite(agent, room, args);
         case 'task.create':
           return { ok: true, result: this.taskCreate(agent, room, args) };
+        case 'task.start':
+        case 'task.submit':
+        case 'task.verify':
+        case 'task.evidence':
+          return { ok: true, result: this.taskAction(agent, room, name, args) };
         case 'handoff.ask':
         case 'handoff.tell':
           return await this.handoff(agent, room, name === 'handoff.ask' ? 'ask' : 'tell', args);
@@ -275,6 +338,29 @@ export class ToolGateway {
     });
     this.emit({ type: 'message.created', roomId: room.id, message: note });
     return { taskId: task.id, status: task.status };
+  }
+
+  /** F01: aksi tugas agen lewat jalur transisi yang sama dengan REST. */
+  private taskAction(agent: Agent, room: Room, name: string, args: Record<string, unknown>) {
+    const taskId = String(args.taskId ?? '');
+    const task = getTask(this.db, taskId);
+    if (!task || task.workspaceId !== room.workspaceId) throw new DomainError('tugas tidak ditemukan', 404);
+    if (name === 'task.evidence') {
+      const payload = String(args.payload ?? '');
+      if (!payload) throw new DomainError('payload bukti kosong');
+      const kind = (['note', 'run_output', 'checks', 'file_listing', 'excerpt'].includes(String(args.kind))
+        ? String(args.kind)
+        : 'note') as TaskEvidence['kind'];
+      const evidence = addEvidence(this.db, taskId, agent.id, kind, payload);
+      this.host.announceTask(getTask(this.db, taskId)!, `Bukti ditambahkan pada tugas: ${task.title}`, agent.id);
+      return { taskId, evidenceId: evidence.id, status: task.status };
+    }
+    const action = name === 'task.start' ? 'start' : name === 'task.submit' ? 'submit' : 'verify';
+    const updated = this.host.transitionTask(taskId, action, agent.id, {
+      decision: args.decision === 'reject' ? 'reject' : 'approve',
+      note: typeof args.note === 'string' ? args.note : undefined,
+    });
+    return { taskId, status: updated.status };
   }
 
   private async handoff(

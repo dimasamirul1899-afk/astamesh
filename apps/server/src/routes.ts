@@ -80,16 +80,13 @@ import { decideApproval, getApproval, listApprovals } from './approvals.js';
 import { verifyPassword } from './passwords.js';
 import {
   addEvidence,
-  cancelTask,
   createTask,
   DomainError,
   getTask,
   listEvidence,
+  listVerifications,
   listHandoffs,
   listTasks,
-  startTask,
-  submitTask,
-  verifyTask,
 } from './tasks.js';
 import {
   addMember,
@@ -255,7 +252,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.2' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.13.3' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -552,7 +549,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.13.2',
+    version: '0.13.3',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -1461,8 +1458,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // ---- tasks ----
   app.get('/api/tasks', { preHandler: authGuard }, async (req) => {
-    const q = req.query as { roomId?: string };
-    return { tasks: listTasks(db, req.auth!.workspaceId, q.roomId) };
+    const q = req.query as { roomId?: string; ownerAgent?: string; verifierAgent?: string; status?: string };
+    let tasks = listTasks(db, req.auth!.workspaceId, q.roomId);
+    if (q.ownerAgent) tasks = tasks.filter((t) => t.ownerAgent === q.ownerAgent);
+    if (q.verifierAgent) tasks = tasks.filter((t) => t.verifierAgent === q.verifierAgent);
+    if (q.status) tasks = tasks.filter((t) => t.status === q.status);
+    return { tasks };
   });
 
   app.post('/api/tasks', { preHandler: authGuard }, async (req, reply) => {
@@ -1472,33 +1473,40 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     for (const agentId of [parsed.data.ownerAgent, parsed.data.verifierAgent]) {
       if (agentId && !agentInWs(req, agentId)) return fail(reply, 404, 'agent tidak ditemukan');
     }
+    if (parsed.data.ownerAgent && parsed.data.ownerAgent === parsed.data.verifierAgent) {
+      return fail(reply, 400, 'verifier harus berbeda dari owner');
+    }
     const task = createTask(db, { ...parsed.data, workspaceId: req.auth!.workspaceId });
+    // B09: pembuatan lewat REST mengumumkan event yang sama seperti tool.
+    hub.announceTask(task, `Tugas dibuat: ${task.title}`, req.auth!.agentId);
     return reply.code(201).send({ task });
   });
 
   app.get('/api/tasks/:id', { preHandler: authGuard }, async (req, reply) => {
     const task = taskInWs(req, (req.params as { id: string }).id);
     if (!task) return fail(reply, 404, 'tugas tidak ditemukan');
-    return { task, evidence: listEvidence(db, task.id) };
+    return { task, evidence: listEvidence(db, task.id), verifications: listVerifications(db, task.id) };
   });
 
   app.post('/api/tasks/:id/start', { preHandler: authGuard }, async (req, reply) => {
     if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
-    const task = startTask(db, (req.params as { id: string }).id, req.auth!.agentId);
+    const task = hub.transitionTask((req.params as { id: string }).id, 'start', req.auth!.agentId);
     return { task };
   });
 
   app.post('/api/tasks/:id/evidence', { preHandler: authGuard }, async (req, reply) => {
     const parsed = evidenceSchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload evidence tidak valid');
-    if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
+    const existing = taskInWs(req, (req.params as { id: string }).id);
+    if (!existing) return fail(reply, 404, 'tugas tidak ditemukan');
     const evidence = addEvidence(db, (req.params as { id: string }).id, req.auth!.agentId, parsed.data.kind, parsed.data.payload);
+    hub.announceTask(getTask(db, existing.id)!, `Bukti ditambahkan pada tugas: ${existing.title}`, req.auth!.agentId);
     return reply.code(201).send({ evidence });
   });
 
   app.post('/api/tasks/:id/submit', { preHandler: authGuard }, async (req, reply) => {
     if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
-    const task = submitTask(db, (req.params as { id: string }).id, req.auth!.agentId);
+    const task = hub.transitionTask((req.params as { id: string }).id, 'submit', req.auth!.agentId);
     return { task };
   });
 
@@ -1506,13 +1514,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const parsed = verifySchema.safeParse(req.body);
     if (!parsed.success) return fail(reply, 400, 'payload verify tidak valid');
     if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
-    const task = verifyTask(db, (req.params as { id: string }).id, req.auth!.agentId, parsed.data.decision);
+    const task = hub.transitionTask((req.params as { id: string }).id, 'verify', req.auth!.agentId, {
+      decision: parsed.data.decision,
+      note: parsed.data.note,
+    });
     return { task };
   });
 
   app.post('/api/tasks/:id/cancel', { preHandler: authGuard }, async (req, reply) => {
     if (!taskInWs(req, (req.params as { id: string }).id)) return fail(reply, 404, 'tugas tidak ditemukan');
-    const task = cancelTask(db, (req.params as { id: string }).id);
+    const task = hub.transitionTask((req.params as { id: string }).id, 'cancel', req.auth!.agentId);
     return { task };
   });
 

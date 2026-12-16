@@ -153,10 +153,20 @@ export interface Task {
   verifierId?: string;
   contract: TaskContract;
   evidence: Evidence[];
+  verifications: TaskVerification[];
   createdAt: string;
   updatedAt: string;
   progress?: { done: number; total: number };
   verifiedBy?: string;
+}
+
+export interface TaskVerification {
+  id: string;
+  taskId: string;
+  agentId: string;
+  decision: 'approve' | 'reject';
+  note: string | null;
+  createdAt: string;
 }
 
 export type MemoryScope = 'room' | 'agent' | 'user' | 'global';

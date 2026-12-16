@@ -200,6 +200,16 @@ export interface TaskEvidence {
   createdAt: string;
 }
 
+/** F01: catatan keputusan verifikasi independen. */
+export interface TaskVerification {
+  id: string;
+  taskId: string;
+  agentId: string;
+  decision: 'approve' | 'reject';
+  note: string | null;
+  createdAt: string;
+}
+
 export const HANDOFF_INTENTS = ['ask', 'tell', 'queue'] as const;
 export type HandoffIntent = (typeof HANDOFF_INTENTS)[number];
 

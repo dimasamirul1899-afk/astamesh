@@ -6,12 +6,12 @@ import { TASK_STATUS_LABEL } from './RightPanel';
 import { fmtRelative } from '../lib/format';
 import type { Task, TaskStatus } from '../lib/types';
 
-const COLUMNS: { status: TaskStatus; label: string }[] = [
-  { status: 'submitted', label: 'Diajukan' },
-  { status: 'working', label: 'Berjalan' },
-  { status: 'input_required', label: 'Butuh masukan' },
-  { status: 'completed', label: 'Selesai' },
-  { status: 'failed', label: 'Gagal' },
+const COLUMNS: { key: string; label: string; statuses: TaskStatus[] }[] = [
+  { key: 'submitted', label: 'Belum mulai', statuses: ['submitted'] },
+  { key: 'working', label: 'Berjalan', statuses: ['working'] },
+  { key: 'input_required', label: 'Menunggu verifikasi', statuses: ['input_required'] },
+  { key: 'completed', label: 'Selesai', statuses: ['completed'] },
+  { key: 'canceled', label: 'Dibatalkan', statuses: ['canceled', 'failed', 'rejected'] },
 ];
 
 const DOT: Record<TaskStatus, string> = {
@@ -22,9 +22,10 @@ const DOT: Record<TaskStatus, string> = {
 function statusChip(status: TaskStatus) {
   if (status === 'completed') return <Chip tone="success"><CheckCircle2 size={12} aria-hidden /> Selesai</Chip>;
   if (status === 'failed' || status === 'rejected') return <Chip tone="error">Gagal</Chip>;
-  if (status === 'input_required') return <Chip tone="warning">Butuh masukan</Chip>;
+  if (status === 'canceled') return <Chip tone="neutral">Dibatalkan</Chip>;
+  if (status === 'input_required') return <Chip tone="warning">Menunggu verifikasi</Chip>;
   if (status === 'working') return <Chip tone="primary">Dikerjakan</Chip>;
-  return <Chip tone="neutral">Diajukan</Chip>;
+  return <Chip tone="neutral">Belum mulai</Chip>;
 }
 
 function TaskCard({ task }: { task: Task }) {
@@ -54,6 +55,11 @@ function TaskCard({ task }: { task: Task }) {
           </span>
         </>
       )}
+      {task.evidence.length > 0 && (
+        <span className="mt-1.5 flex items-center gap-1 font-body text-body-sm text-on-surface-variant">
+          <FileText size={12} aria-hidden /> {task.evidence.length} bukti
+        </span>
+      )}
       <span className="mt-2 block font-mono text-mono-sm text-on-surface-variant tnum">Diperbarui {fmtRelative(task.updatedAt)}</span>
     </button>
   );
@@ -63,6 +69,7 @@ function TaskDetail({ task }: { task: Task }) {
   const s = useStore();
   const [kind, setKind] = useState('note');
   const [payload, setPayload] = useState('');
+  const [verifyNote, setVerifyNote] = useState('');
   const [busy, setBusy] = useState(false);
   const owner = s.agentById(task.ownerId);
   const verifier = task.verifierId ? s.agentById(task.verifierId) : undefined;
@@ -70,31 +77,38 @@ function TaskDetail({ task }: { task: Task }) {
   const verifierLabel = task.verifierId ? (verifier?.displayName ?? 'Agent terhapus') : null;
   useEffect(() => { void s.refreshTask(task.id); }, [task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const iAmOwner = task.ownerId === s.meId;
-  const canVerify = task.status !== 'completed' && task.status !== 'failed' && !iAmOwner && task.evidence.length > 0;
+  const terminal = task.status === 'completed' || task.status === 'canceled';
+  const canStart = task.status === 'submitted' && (!task.ownerId || iAmOwner);
+  const canEvidence = !terminal && iAmOwner;
+  const canSubmit = task.status === 'working' && iAmOwner && task.evidence.length > 0;
+  const canVerify =
+    task.status === 'input_required' && !iAmOwner && (!task.verifierId || task.verifierId === s.meId);
+  const canCancel = !terminal && (iAmOwner || s.myRole === 'owner');
+
+  const act = async (fn: () => Promise<Task>, okText: string) => {
+    setBusy(true);
+    try {
+      const updated = await fn();
+      s.upsertTask(updated);
+      void s.refreshTask(task.id);
+      s.toast(okText, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Aksi tugas gagal.', 'error', e.errorId);
+    } finally { setBusy(false); }
+  };
 
   const submit = async () => {
     if (!payload.trim()) return;
     setBusy(true);
     try {
-      await s.client.submitEvidence(task.id, kind, payload.trim());
+      const updated = await s.client.submitEvidence(task.id, kind, payload.trim());
+      s.upsertTask(updated);
       setPayload('');
       s.toast('Bukti tersimpan pada tugas.', 'success');
-      s.retryLoad();
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
       s.toast(e.message ?? 'Gagal menyimpan bukti.', 'error', e.errorId);
-    } finally { setBusy(false); }
-  };
-
-  const verify = async () => {
-    setBusy(true);
-    try {
-      await s.client.verifyTask(task.id);
-      s.toast('Tugas terverifikasi selesai.', 'success');
-      s.retryLoad();
-    } catch (err) {
-      const e = err as { message?: string; errorId?: string };
-      s.toast(e.message ?? 'Verifikasi gagal.', 'error', e.errorId);
     } finally { setBusy(false); }
   };
 
@@ -142,10 +156,28 @@ function TaskDetail({ task }: { task: Task }) {
             </dl>
           </section>
 
+          <section aria-label="Aksi tugas" className="flex flex-wrap gap-2">
+            {canStart && (
+              <Button variant="primary" disabled={busy} onClick={() => void act(() => s.client.startTask(task.id), 'Tugas dimulai.')}>
+                <Play size={14} aria-hidden /> {task.ownerId ? 'Mulai tugas' : 'Ambil & mulai'}
+              </Button>
+            )}
+            {task.status === 'working' && iAmOwner && (
+              <Button variant="primary" disabled={busy || !canSubmit} onClick={() => void act(() => s.client.submitTaskForVerification(task.id), 'Tugas diajukan untuk verifikasi.')}>
+                <ShieldCheck size={15} aria-hidden /> Ajukan verifikasi
+              </Button>
+            )}
+            {canCancel && (
+              <Button variant="ghost" disabled={busy} onClick={() => void act(() => s.client.cancelTask(task.id), 'Tugas dibatalkan.')}>
+                Batalkan tugas
+              </Button>
+            )}
+          </section>
+
           <section aria-label="Bukti pengerjaan">
             <h3 className="font-label text-label-lg text-on-surface">Bukti ({task.evidence.length})</h3>
             {task.evidence.length === 0 ? (
-              <p className="mt-2 font-body text-body-sm text-on-surface-variant">Belum ada bukti. Tugas tidak bisa diverifikasi sebelum owner mengirim bukti.</p>
+              <p className="mt-2 font-body text-body-sm text-on-surface-variant">Belum ada bukti. Tugas tidak bisa diajukan sebelum owner mengirim bukti.</p>
             ) : (
               <ul className="mt-2 space-y-2">
                 {task.evidence.map((ev) => (
@@ -160,45 +192,67 @@ function TaskDetail({ task }: { task: Task }) {
             )}
           </section>
 
-          <section aria-label="Kirim bukti baru" className="space-y-3">
-            <h3 className="font-label text-label-lg text-on-surface">Kirim bukti</h3>
-            <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
-              <Field label="Jenis bukti">
-                <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
-                  <option value="note">Catatan</option>
-                  <option value="run_output">Output perintah</option>
-                  <option value="checks">Hasil cek</option>
-                  <option value="file_listing">Daftar file</option>
-                  <option value="excerpt">Kutipan</option>
-                </select>
-              </Field>
-              <Field label="Isi bukti">
-                <input value={payload} onChange={(e) => setPayload(e.target.value)} className={inputCls} placeholder="Contoh: 84 passed, 0 failed" />
-              </Field>
-            </div>
-            <Button variant="secondary" disabled={busy || !payload.trim()} onClick={() => void submit()}>
-              <Play size={14} aria-hidden /> Simpan bukti
-            </Button>
-          </section>
+          {canEvidence && (
+            <section aria-label="Kirim bukti baru" className="space-y-3">
+              <h3 className="font-label text-label-lg text-on-surface">Kirim bukti</h3>
+              <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
+                <Field label="Jenis bukti">
+                  <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
+                    <option value="note">Catatan</option>
+                    <option value="run_output">Output perintah</option>
+                    <option value="checks">Hasil cek</option>
+                    <option value="file_listing">Daftar file</option>
+                    <option value="excerpt">Kutipan</option>
+                  </select>
+                </Field>
+                <Field label="Isi bukti">
+                  <input value={payload} onChange={(e) => setPayload(e.target.value)} className={inputCls} placeholder="Contoh: 84 passed, 0 failed" />
+                </Field>
+              </div>
+              <Button variant="secondary" disabled={busy || !payload.trim()} onClick={() => void submit()}>
+                <Play size={14} aria-hidden /> Simpan bukti
+              </Button>
+            </section>
+          )}
 
           <section aria-label="Verifikasi" className="glass-soft rounded-lg p-3.5">
             {task.status === 'completed' ? (
               <p className="flex items-center gap-2 font-label text-label-lg text-success">
                 <CheckCircle2 size={16} aria-hidden /> Terverifikasi oleh {s.agentById(task.verifiedBy ?? '')?.displayName ?? 'Agent terhapus'}
               </p>
-            ) : (
+            ) : canVerify ? (
               <>
-                <Button variant="primary" disabled={busy || !canVerify} onClick={() => void verify()}>
-                  <ShieldCheck size={15} aria-hidden /> Verifikasi selesai
-                </Button>
-                <p className="mt-2 font-body text-body-sm text-on-surface-variant">
-                  {iAmOwner
-                    ? 'Anda adalah owner tugas ini. Verifikasi harus dilakukan agent atau manusia lain.'
-                    : task.evidence.length === 0
-                      ? 'Tombol aktif setelah owner mengirim minimal satu bukti.'
-                      : 'Verifikasi menandai tugas selesai berdasarkan bukti di atas.'}
-                </p>
+                <Field label="Catatan verifikasi (opsional)">
+                  <input value={verifyNote} onChange={(e) => setVerifyNote(e.target.value)} className={inputCls} placeholder="Alasan keputusan" />
+                </Field>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button variant="primary" disabled={busy} onClick={() => void act(() => s.client.verifyTask(task.id, 'approve', verifyNote.trim() || undefined), 'Tugas terverifikasi selesai.')}>
+                    <ShieldCheck size={15} aria-hidden /> Setujui — selesai
+                  </Button>
+                  <Button variant="secondary" disabled={busy} onClick={() => void act(() => s.client.verifyTask(task.id, 'reject', verifyNote.trim() || undefined), 'Verifikasi ditolak; tugas kembali ke owner.')}>
+                    Tolak — kerjakan lagi
+                  </Button>
+                </div>
+                <p className="mt-2 font-body text-body-sm text-on-surface-variant">Periksa bukti terhadap kriteria penerimaan sebelum memutuskan.</p>
               </>
+            ) : (
+              <p className="font-body text-body-sm text-on-surface-variant">
+                {iAmOwner
+                  ? 'Anda adalah owner tugas ini. Verifikasi harus dilakukan pihak lain.'
+                  : task.status === 'input_required'
+                    ? `Menunggu keputusan verifier${verifierLabel ? ` (${verifierLabel})` : ''}.`
+                    : 'Verifikasi tersedia setelah owner mengajukan tugas dengan bukti.'}
+              </p>
+            )}
+            {task.verifications.length > 0 && (
+              <ul className="mt-3 space-y-1.5">
+                {task.verifications.map((v) => (
+                  <li key={v.id} className="font-body text-body-sm text-on-surface-variant">
+                    {v.decision === 'approve' ? 'Disetujui' : 'Ditolak'} oleh {s.agentById(v.agentId)?.displayName ?? 'Agent terhapus'} · {fmtRelative(v.createdAt)}
+                    {v.note ? ` — ${v.note}` : ''}
+                  </li>
+                ))}
+              </ul>
             )}
           </section>
         </div>
@@ -240,7 +294,7 @@ function CreateTaskDialog({ open, onClose }: { open: boolean; onClose: () => voi
       s.toast(`Tugas "${task.title}" dibuat.`, 'success');
       setTitle(''); setCriteria(''); setOwnerId(''); setVerifierId('');
       onClose();
-      s.retryLoad();
+      s.upsertTask(task);
       s.setSelectedTaskId(task.id);
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -295,8 +349,19 @@ function CreateTaskDialog({ open, onClose }: { open: boolean; onClose: () => voi
 export function TaskBoard({ openCreate, onCreateHandled }: { openCreate?: boolean; onCreateHandled?: () => void } = {}) {
   const s = useStore();
   const [createOpen, setCreateOpen] = useState(false);
+  const [filterOwner, setFilterOwner] = useState('');
+  const [filterVerifier, setFilterVerifier] = useState('');
+  const [filterRoom, setFilterRoom] = useState('');
+  const [hiddenCols, setHiddenCols] = useState<Set<string>>(new Set());
   const selected = useMemo(() => s.tasks.find((t) => t.id === s.selectedTaskId), [s.tasks, s.selectedTaskId]);
   const doneToday = s.tasks.filter((t) => t.status === 'completed').length;
+  const filtered = s.tasks.filter(
+    (t) =>
+      (!filterOwner || t.ownerId === filterOwner) &&
+      (!filterVerifier || t.verifierId === filterVerifier) &&
+      (!filterRoom || t.roomId === filterRoom),
+  );
+  const nonHuman = s.agents.filter((a) => a.kind !== 'human');
 
   useEffect(() => {
     if (!openCreate) return;
@@ -316,18 +381,56 @@ export function TaskBoard({ openCreate, onCreateHandled }: { openCreate?: boolea
             <p className="mt-1 font-label text-label-sm text-on-surface-variant">tugas selesai</p>
           </div>
           <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'working').length} berjalan</p>
-          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'input_required').length} butuh masukan</p>
-          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} diajukan</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'input_required').length} menunggu verifikasi</p>
+          <p className="font-body text-body-sm text-on-surface-variant tnum">{s.tasks.filter((t) => t.status === 'submitted').length} belum mulai</p>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-end gap-3" aria-label="Filter tugas">
+          <Field label="Owner">
+            <select value={filterOwner} onChange={(e) => setFilterOwner(e.target.value)} className={inputCls}>
+              <option value="">Semua owner</option>
+              {nonHuman.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+            </select>
+          </Field>
+          <Field label="Verifier">
+            <select value={filterVerifier} onChange={(e) => setFilterVerifier(e.target.value)} className={inputCls}>
+              <option value="">Semua verifier</option>
+              {nonHuman.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+            </select>
+          </Field>
+          <Field label="Ruang">
+            <select value={filterRoom} onChange={(e) => setFilterRoom(e.target.value)} className={inputCls}>
+              <option value="">Semua ruang</option>
+              {s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </Field>
+          <div className="flex flex-wrap gap-1.5 pb-1" aria-label="Kolom status">
+            {COLUMNS.map((col) => (
+              <button
+                key={col.key}
+                type="button"
+                aria-pressed={!hiddenCols.has(col.key)}
+                onClick={() => setHiddenCols((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(col.key)) next.delete(col.key); else next.add(col.key);
+                  return next;
+                })}
+                className={`cursor-pointer rounded-full border px-2.5 py-1 font-label text-label-sm ${hiddenCols.has(col.key) ? 'border-outline-variant text-on-surface-variant opacity-50' : 'border-primary text-primary'}`}
+              >
+                {col.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <p className="mt-4 font-label text-label-sm text-on-surface-variant md:hidden">Geser untuk melihat kolom status lain →</p>
         <div className="task-grid mt-3 md:mt-5">
-          {COLUMNS.map((col) => {
-            const items = s.tasks.filter((t) => t.status === col.status);
+          {COLUMNS.filter((col) => !hiddenCols.has(col.key)).map((col) => {
+            const items = filtered.filter((t) => col.statuses.includes(t.status));
             return (
-              <section key={col.status} aria-label={`Kolom ${col.label}`} className="glass-soft rounded-lg p-2.5">
+              <section key={col.key} aria-label={`Kolom ${col.label}`} className="glass-soft rounded-lg p-2.5">
                 <h2 className="flex items-center gap-2 px-1 pb-2 font-label text-label-lg text-on-surface">
-                  <span className="inline-block h-2 w-2 rounded-full" style={{ background: DOT[col.status] }} aria-hidden />
+                  <span className="inline-block h-2 w-2 rounded-full" style={{ background: DOT[col.statuses[0]] }} aria-hidden />
                   {col.label}
                   <span className="ml-auto font-mono text-mono-sm font-normal text-on-surface-variant tnum">{items.length}</span>
                 </h2>

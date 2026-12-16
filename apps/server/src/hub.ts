@@ -13,6 +13,7 @@ import {
   type MessageKind,
   type Part,
   type Room,
+  type Task,
   type TokenUsage,
 } from '@astamesh/core';
 import { tx, type Db } from './db.js';
@@ -30,6 +31,7 @@ import {
   requestApproval,
 } from './approvals.js';
 import {
+  cancelTask,
   completeHandoff,
   countHandoffsForTask,
   getTask,
@@ -37,8 +39,12 @@ import {
   DomainError,
   failHandoff,
   getHandoffByMessage,
+  listEvidence,
   MAX_HANDOFFS_PER_TASK,
   setHandoffStatus,
+  startTask,
+  submitTask,
+  verifyTask,
 } from './tasks.js';
 import {
   activeHandoffTargets,
@@ -805,6 +811,93 @@ export class Hub implements ToolHost {
   /** B04: satu event keputusan untuk approve maupun reject, setelah tersimpan. */
   announceApprovalDecided(approval: Approval): void {
     this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
+  }
+
+  /**
+   * F01/B09: satu-satunya jalur transisi tugas — dipakai REST dan tool
+   * agen agar event task.updated dan pesan task_update selalu sama.
+   */
+  transitionTask(
+    taskId: string,
+    action: 'start' | 'submit' | 'verify' | 'cancel',
+    actorId: string,
+    opts: { decision?: 'approve' | 'reject'; note?: string } = {},
+  ): Task {
+    let task: Task;
+    let text: string;
+    if (action === 'start') {
+      task = startTask(this.db, taskId, actorId);
+      text = `Tugas dimulai: ${task.title}`;
+    } else if (action === 'submit') {
+      task = submitTask(this.db, taskId, actorId);
+      text = `Tugas diajukan untuk verifikasi: ${task.title}`;
+    } else if (action === 'verify') {
+      task = verifyTask(this.db, taskId, actorId, opts.decision ?? 'approve', opts.note);
+      text =
+        opts.decision === 'reject'
+          ? `Verifikasi ditolak, tugas kembali dikerjakan: ${task.title}${opts.note ? ` — ${opts.note}` : ''}`
+          : `Tugas terverifikasi selesai: ${task.title}`;
+    } else {
+      task = cancelTask(this.db, taskId);
+      text = `Tugas dibatalkan: ${task.title}`;
+    }
+    this.announceTask(task, text, actorId);
+    if (action === 'submit') this.requestVerification(task);
+    return task;
+  }
+
+  /** Event + pesan task_update untuk satu perubahan tugas. */
+  announceTask(task: Task, text: string, actorId: string): void {
+    this.emit({ type: 'task.updated', roomId: task.roomId, task });
+    const note = insertMessage(this.db, {
+      roomId: task.roomId,
+      senderId: actorId,
+      kind: 'task_update',
+      parts: [
+        { type: 'text', text },
+        { type: 'data', data: { taskId: task.id, status: task.status } },
+      ],
+      taskId: task.id,
+      audience: [],
+    });
+    this.emit({ type: 'message.created', roomId: task.roomId, message: note });
+  }
+
+  /**
+   * F01: minta verifier agen memeriksa bukti. Pesan ditujukan hanya ke
+   * verifier agar routing memanggilnya; verifier menjawab lewat tool
+   * task.verify (atau manusia lewat UI).
+   */
+  private requestVerification(task: Task): void {
+    if (!task.verifierAgent) return;
+    const verifier = getAgent(this.db, task.verifierAgent);
+    if (!verifier || verifier.kind === 'human') return;
+    const evidence = listEvidence(this.db, task.id);
+    const criteria = task.contract.acceptanceCriteria.length
+      ? task.contract.acceptanceCriteria.map((c) => `- ${c}`).join('\n')
+      : '- (tidak ada kriteria tertulis; nilai bukti terhadap judul tugas)';
+    const evidenceText = evidence.length
+      ? evidence.map((e) => `- [${e.kind}] ${e.payload.slice(0, 300)}`).join('\n')
+      : '- (belum ada bukti)';
+    const msg = insertMessage(this.db, {
+      roomId: task.roomId,
+      senderId: 'system',
+      kind: 'task_update',
+      parts: [
+        {
+          type: 'text',
+          text:
+            `Permintaan verifikasi tugas "${task.title}" (ID ${task.id}).\n` +
+            `Kriteria penerimaan:\n${criteria}\nBukti pengerjaan:\n${evidenceText}\n` +
+            `Periksa bukti terhadap kriteria, lalu putuskan dengan tool task.verify (decision "approve" bila terpenuhi, "reject" bila belum, sertakan note singkat). Jangan hanya membalas chat.`,
+        },
+        { type: 'data', data: { taskId: task.id, status: task.status, verificationRequest: true } },
+      ],
+      taskId: task.id,
+      audience: [task.verifierAgent],
+    });
+    this.emit({ type: 'message.created', roomId: task.roomId, message: msg });
+    this.maybeProcess(msg);
   }
 
   /** Execute an approved action exactly once. Called after decide=approve. */

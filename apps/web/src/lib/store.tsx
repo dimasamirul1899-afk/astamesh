@@ -65,6 +65,8 @@ interface Store {
   updateRoomHopLimit: (roomId: string, hopLimit: number) => Promise<void>;
   refreshMemory: (q: string, scope: string) => Promise<void>;
   refreshTask: (id: string) => Promise<void>;
+  /** Ganti satu tugas di state lokal dari respons API tanpa reload penuh. */
+  upsertTask: (task: Task) => void;
   meId: string;
   me: MeInfo | null;
   myRole: WorkspaceRole;
@@ -315,7 +317,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       case 'task.updated':
         setTasks((ts) => {
           const old = ts.find((t) => t.id === e.task.id);
-          const merged = old && e.task.evidence.length === 0 ? { ...e.task, evidence: old.evidence } : e.task;
+          const merged = old
+            ? {
+                ...e.task,
+                evidence: e.task.evidence.length === 0 ? old.evidence : e.task.evidence,
+                verifications: e.task.verifications.length === 0 ? old.verifications : e.task.verifications,
+              }
+            : e.task;
           return old ? ts.map((t) => (t.id === e.task.id ? merged : t)) : [merged, ...ts];
         });
         break;
@@ -623,6 +631,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     catch (err) { const e = err as { message?: string; errorId?: string }; toast(e.message ?? 'Pencarian memori gagal.', 'error', e.errorId); }
   }, [client, toast]);
 
+  const upsertTask = useCallback((task: Task) => {
+    setTasks((ts) => {
+      const old = ts.find((t) => t.id === task.id);
+      const merged = old
+        ? {
+            ...task,
+            evidence: task.evidence.length === 0 ? old.evidence : task.evidence,
+            verifications: task.verifications.length === 0 ? old.verifications : task.verifications,
+          }
+        : task;
+      return old ? ts.map((t) => (t.id === task.id ? merged : t)) : [merged, ...ts];
+    });
+  }, []);
+
   const refreshTask = useCallback(async (id: string) => {
     try {
       const t = await client.getTask(id);
@@ -691,9 +713,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName,
+    sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, memory, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
