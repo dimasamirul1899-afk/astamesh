@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
 import type { Agent, Approval, ContextItem, Device, DeviceExec, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
-export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings';
+export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery';
 export type ThemePref = 'light' | 'dark' | 'system';
 
 interface Toast { id: string; text: string; tone: 'info' | 'error' | 'success'; errorId?: string }
@@ -70,6 +70,7 @@ interface Store {
   dismissToast: (id: string) => void;
   queuedCount: number;
   sendMessage: (text: string) => Promise<void>;
+  sendMessageWithFiles: (text: string, files: File[]) => Promise<void>;
   /** B05: muat halaman pesan lebih lama untuk ruang; false bila habis. */
   loadOlderMessages: (roomId: string) => Promise<boolean>;
   /** B05: apakah ruang masih punya riwayat lebih lama di server. */
@@ -695,6 +696,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [client, toast, getDraft, setDraft, clearDraftIfVersion, mergeIncoming, identityKey]);
 
+  const sendMessageWithFiles = useCallback(async (text: string, files: File[]) => {
+    const roomId = activeRoomRef.current;
+    if (!roomId || files.length === 0) return;
+    try {
+      const uploaded: { id: string; name: string; mimeType: string; size: number }[] = [];
+      for (const file of files) {
+        const att = await client.uploadAttachment(roomId, file);
+        uploaded.push({ id: att.id, name: att.name, mimeType: att.mimeType, size: att.size });
+      }
+      const sent = await client.sendMessageWithAttachments(roomId, text.trim(), uploaded, crypto.randomUUID());
+      mergeIncoming([sent]);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      toast(e.message ?? 'Lampiran gagal terkirim.', 'error', e.errorId);
+      throw err;
+    }
+  }, [client, toast, mergeIncoming]);
+
   // Kirim ulang antrean saat kembali online + ambil pesan yang terlewat
   const wasOffline = useRef(false);
   useEffect(() => {
@@ -853,7 +872,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
+    sendMessage, sendMessageWithFiles, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
   }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 

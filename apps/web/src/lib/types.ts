@@ -143,6 +143,13 @@ export interface ToolTrace {
   detail?: string;
 }
 
+export interface MessageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface Message {
   id: string;
   roomId: string;
@@ -150,6 +157,7 @@ export interface Message {
   senderId: string;
   kind: MessageKind;
   text: string;
+  attachments?: MessageAttachment[];
   createdAt: string;
   replyTo?: string;
   taskId?: string;

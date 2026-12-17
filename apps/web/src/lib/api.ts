@@ -285,7 +285,7 @@ export interface UpdateAgentInput {
   soul?: string;
   instructions?: string;
   guardrails?: string;
-  capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean };
+  capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media?: boolean };
 }
 
 export interface MessagePageResult {
@@ -320,6 +320,40 @@ export interface AstaClient {
   updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room>;
   listMessages(roomId: string, opts?: ListMessagesOpts): Promise<MessagePageResult>;
   sendMessage(roomId: string, text: string, replyTo?: string, clientMessageId?: string): Promise<Message>;
+  uploadAttachment(roomId: string, file: File): Promise<GalleryAttachment>;
+  sendMessageWithAttachments(roomId: string, text: string, attachments: { id: string; name: string; mimeType: string; size: number }[], clientMessageId?: string): Promise<Message>;
+  attachmentBlob(id: string, opts?: { thumb?: boolean }): Promise<Blob>;
+  listAttachments(kind?: string): Promise<GalleryAttachment[]>;
+  getMediaConfig(): Promise<MediaConfig>;
+  updateMediaConfig(input: { provider: 'fal' | 'openai'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string }): Promise<MediaConfig>;
+  setMediaKey(apiKey: string): Promise<void>;
+  deleteMediaKey(): Promise<void>;
+  generateMedia(roomId: string, kind: 'image' | 'voice' | 'video', prompt: string): Promise<{ status: 'done' | 'processing'; jobId: string | null }>;
+}
+
+export interface GalleryAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'audio' | 'video' | 'text' | 'html' | 'other';
+  source: 'upload' | 'generated';
+  roomId: string | null;
+  uploaderId: string;
+  hasThumb: boolean;
+  createdAt: string;
+}
+
+export interface MediaConfig {
+  provider: 'fal' | 'openai';
+  baseUrl: string | null;
+  imageModel: string;
+  ttsModel: string;
+  videoModel: string;
+  hasKey: boolean;
+}
+
+export interface AstaClient {
   listTasks(): Promise<Task[]>;
   createTask(input: {
     roomId: string;
@@ -496,6 +530,16 @@ function partsText(parts: unknown): string {
 function mapMessage(raw: Raw): Message {
   const kind = str(raw.kind, 'chat') as Message['kind'];
   const text = partsText(raw.parts);
+  const attachments = arr(raw.parts)
+    .filter((p) => (p as Raw).type === 'file')
+    .map((p) => {
+      const part = p as Raw;
+      const m = String(part.uri ?? '').match(/^\/api\/attachments\/([A-Za-z0-9-]+)$/);
+      return m
+        ? { id: m[1], name: str(part.name, 'berkas'), mimeType: str(part.mimeType, 'application/octet-stream'), size: num(part.size) }
+        : null;
+    })
+    .filter((a): a is NonNullable<typeof a> => a !== null);
   const dataPart = arr(raw.parts).find((p) => (p as Raw).type === 'data') as Raw | undefined;
   const data = (dataPart?.data ?? {}) as Raw;
   const m: Message = {
@@ -505,6 +549,7 @@ function mapMessage(raw: Raw): Message {
     senderId: str(raw.senderId),
     kind,
     text,
+    ...(attachments.length ? { attachments } : {}),
     createdAt: str(raw.createdAt, new Date().toISOString()),
     replyTo: typeof raw.replyTo === 'string' ? raw.replyTo : undefined,
     taskId: typeof raw.taskId === 'string' ? raw.taskId : undefined,
@@ -982,6 +1027,74 @@ class EngineClient implements AstaClient {
       body: JSON.stringify({ text, replyTo: replyTo ?? null, ...(clientMessageId ? { clientMessageId } : {}) }),
     });
     return mapMessage(r.message);
+  }
+
+  async uploadAttachment(roomId: string, file: File): Promise<GalleryAttachment> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/api/rooms/${roomId}/attachments`, {
+      method: 'POST',
+      headers: { ...(this.cfg.token ? { Authorization: `Bearer ${this.cfg.token}` } : {}) },
+      body: form,
+    });
+    const body = (await res.json().catch(() => ({}))) as Raw;
+    if (!res.ok) throw new ApiError(str(body.error) || `Unggah gagal (${res.status}).`, undefined, res.status);
+    return body.attachment as unknown as GalleryAttachment;
+  }
+
+  async sendMessageWithAttachments(
+    roomId: string,
+    text: string,
+    attachments: { id: string; name: string; mimeType: string; size: number }[],
+    clientMessageId?: string,
+  ): Promise<Message> {
+    const parts: Record<string, unknown>[] = [];
+    if (text.trim()) parts.push({ type: 'text', text });
+    for (const a of attachments) {
+      parts.push({ type: 'file', name: a.name, uri: `/api/attachments/${a.id}`, mimeType: a.mimeType, size: a.size });
+    }
+    const r = await this.req<{ message: Raw }>(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ parts, ...(clientMessageId ? { clientMessageId } : {}) }),
+    });
+    return mapMessage(r.message);
+  }
+
+  async attachmentBlob(id: string, opts?: { thumb?: boolean }): Promise<Blob> {
+    const qs = opts?.thumb ? '?thumb=1' : '';
+    const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/api/attachments/${id}${qs}`, {
+      headers: { ...(this.cfg.token ? { Authorization: `Bearer ${this.cfg.token}` } : {}) },
+    });
+    if (!res.ok) throw new ApiError(`Lampiran tidak dapat dimuat (${res.status}).`, undefined, res.status);
+    return res.blob();
+  }
+
+  async listAttachments(kind?: string): Promise<GalleryAttachment[]> {
+    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+    const r = await this.req<{ attachments: GalleryAttachment[] }>(`/api/attachments${qs}`);
+    return r.attachments;
+  }
+
+  async getMediaConfig(): Promise<MediaConfig> {
+    const r = await this.req<{ config: MediaConfig }>('/api/media/config');
+    return r.config;
+  }
+
+  async updateMediaConfig(input: { provider: 'fal' | 'openai'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string }): Promise<MediaConfig> {
+    const r = await this.req<{ config: MediaConfig }>('/api/media/config', { method: 'PUT', body: JSON.stringify(input) });
+    return r.config;
+  }
+
+  async setMediaKey(apiKey: string): Promise<void> {
+    await this.req('/api/media/config/key', { method: 'POST', body: JSON.stringify({ apiKey }) });
+  }
+
+  async deleteMediaKey(): Promise<void> {
+    await this.req('/api/media/config/key', { method: 'DELETE' });
+  }
+
+  async generateMedia(roomId: string, kind: 'image' | 'voice' | 'video', prompt: string): Promise<{ status: 'done' | 'processing'; jobId: string | null }> {
+    return this.req(`/api/rooms/${roomId}/media/generate`, { method: 'POST', body: JSON.stringify({ kind, prompt }) });
   }
 
   async listTasks(): Promise<Task[]> {

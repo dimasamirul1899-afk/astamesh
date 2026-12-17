@@ -13,6 +13,7 @@ const AgentsView = lazy(() => import('./components/AgentsView').then((m) => ({ d
 const AgentDetail = lazy(() => import('./components/AgentDetail').then((m) => ({ default: m.AgentDetail })));
 const DevicesView = lazy(() => import('./components/DevicesView').then((m) => ({ default: m.DevicesView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const GalleryView = lazy(() => import('./components/GalleryView').then((m) => ({ default: m.GalleryView })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
 import { CreateRoomDialog } from './components/CreateRoomDialog';
@@ -154,6 +155,8 @@ function Shell() {
                 <AgentsView openCreate={pendingAgentCreate} onCreateHandled={() => setPendingAgentCreate(false)} />
               ) : s.view === 'devices' ? (
                 <DevicesView />
+              ) : s.view === 'gallery' ? (
+                <GalleryView />
               ) : (
                 <SettingsView />
               )}

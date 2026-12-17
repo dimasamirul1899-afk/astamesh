@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search,
+  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, FolderOpen, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search,
   Settings, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
@@ -253,6 +253,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
             {navItem('memori', 'memory', 'Memori', Brain)}
             {navItem('agent', 'agents', 'Agent', Bot)}
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
+            {navItem('galeri', 'gallery', 'Project/Galeri', FolderOpen)}
             {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
           </ul>
         </div>

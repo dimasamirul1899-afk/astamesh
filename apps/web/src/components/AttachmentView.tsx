@@ -1,0 +1,132 @@
+import { useEffect, useState } from 'react';
+import { Download, FileText, Loader2 } from 'lucide-react';
+import { useStore } from '../lib/store';
+import type { MessageAttachment } from '../lib/types';
+import { cx } from './ui';
+
+// Cache URL objek per lampiran agar daftar pesan tidak mengunduh ulang.
+const blobCache = new Map<string, Promise<string>>();
+
+export function useAttachmentUrl(id: string, thumb = false): string | null {
+  const s = useStore();
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const key = `${id}:${thumb ? 'thumb' : 'full'}`;
+    let cancelled = false;
+    let promise = blobCache.get(key);
+    if (!promise) {
+      promise = s.client.attachmentBlob(id, { thumb }).then((blob) => URL.createObjectURL(blob));
+      blobCache.set(key, promise);
+    }
+    promise.then((u) => { if (!cancelled) setUrl(u); }).catch(() => { blobCache.delete(key); });
+    return () => { cancelled = true; };
+  }, [id, thumb, s.client]);
+  return url;
+}
+
+export function fmtSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace('.', ',')} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}
+
+export function AttachmentView({ att, compact = false }: { att: MessageAttachment; compact?: boolean }) {
+  const s = useStore();
+  const isImage = att.mimeType.startsWith('image/');
+  const isAudio = att.mimeType.startsWith('audio/');
+  const isVideo = att.mimeType.startsWith('video/');
+  const thumbUrl = useAttachmentUrl(att.id, isImage);
+  const fullUrl = useAttachmentUrl(att.id, false);
+  const [expanded, setExpanded] = useState(false);
+
+  const download = async () => {
+    try {
+      const blob = await s.client.attachmentBlob(att.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = att.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err) {
+      s.toast((err as { message?: string }).message ?? 'Unduhan gagal.', 'error');
+    }
+  };
+
+  if (isImage) {
+    const src = expanded ? fullUrl : thumbUrl ?? fullUrl;
+    return (
+      <figure className={cx('mt-2', compact && 'mt-0')}>
+        {src ? (
+          <button type="button" onClick={() => setExpanded((v) => !v)} className="block cursor-pointer" aria-label={expanded ? 'Perkecil gambar' : 'Perbesar gambar'}>
+            <img src={src} alt={att.name} className={cx('rounded-md border border-outline-variant object-contain', expanded ? 'max-h-[70vh] w-auto max-w-full' : 'max-h-64 w-auto max-w-full')} loading="lazy" />
+          </button>
+        ) : (
+          <div className="flex h-32 w-48 items-center justify-center rounded-md border border-outline-variant text-on-surface-variant" role="status" aria-label="Memuat gambar">
+            <Loader2 size={18} className="animate-spin" aria-hidden />
+          </div>
+        )}
+        <figcaption className="mt-1 flex items-center gap-2 font-label text-label-sm text-on-surface-variant">
+          <span className="truncate">{att.name} · {fmtSize(att.size)}</span>
+          <button type="button" onClick={() => void download()} className="inline-flex cursor-pointer items-center gap-1 hover:text-on-surface" aria-label={`Unduh ${att.name}`}>
+            <Download size={13} aria-hidden /> Unduh
+          </button>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  if (isAudio) {
+    return (
+      <div className={cx('mt-2 flex max-w-md flex-col gap-1', compact && 'mt-0')}>
+        {fullUrl ? <audio controls src={fullUrl} className="w-full" aria-label={att.name} /> : <span className="font-label text-label-sm text-on-surface-variant">Memuat audio…</span>}
+        <span className="font-label text-label-sm text-on-surface-variant">{att.name} · {fmtSize(att.size)}</span>
+      </div>
+    );
+  }
+
+  if (isVideo) {
+    return (
+      <figure className={cx('mt-2', compact && 'mt-0')}>
+        {fullUrl ? (
+          <video controls src={fullUrl} className="max-h-80 w-auto max-w-full rounded-md border border-outline-variant" aria-label={att.name} />
+        ) : (
+          <div className="flex h-32 w-56 items-center justify-center rounded-md border border-outline-variant text-on-surface-variant" role="status" aria-label="Memuat video">
+            <Loader2 size={18} className="animate-spin" aria-hidden />
+          </div>
+        )}
+        <figcaption className="mt-1 flex items-center gap-2 font-label text-label-sm text-on-surface-variant">
+          <span className="truncate">{att.name} · {fmtSize(att.size)}</span>
+          <button type="button" onClick={() => void download()} className="inline-flex cursor-pointer items-center gap-1 hover:text-on-surface" aria-label={`Unduh ${att.name}`}>
+            <Download size={13} aria-hidden /> Unduh
+          </button>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void download()}
+      className="mt-2 inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-outline-variant bg-surface-container px-3 py-2 text-left hover:bg-surface-container-high"
+      aria-label={`Unduh ${att.name}`}
+    >
+      <FileText size={16} aria-hidden className="shrink-0 text-on-surface-variant" />
+      <span className="min-w-0">
+        <span className="block truncate font-body text-body-sm text-on-surface">{att.name}</span>
+        <span className="block font-label text-label-sm text-on-surface-variant">{fmtSize(att.size)} · ketuk untuk unduh</span>
+      </span>
+      <Download size={15} aria-hidden className="shrink-0 text-on-surface-variant" />
+    </button>
+  );
+}
+
+export function AttachmentList({ attachments }: { attachments?: MessageAttachment[] }) {
+  if (!attachments?.length) return null;
+  return (
+    <div>
+      {attachments.map((a) => <AttachmentView key={a.id} att={a} />)}
+    </div>
+  );
+}

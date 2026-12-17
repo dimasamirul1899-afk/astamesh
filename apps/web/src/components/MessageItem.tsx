@@ -7,6 +7,7 @@ import type { Message, ToolTrace } from '../lib/types';
 import { useStore } from '../lib/store';
 import { Avatar, Chip, agentColor, cx } from './ui';
 import { MarkdownText } from './Markdown';
+import { AttachmentList } from './AttachmentView';
 import { fmtDuration, fmtTime } from '../lib/format';
 import { actorDisplayLabel, actorHandleLabel, isSystemMessage } from '../lib/message-labels';
 
@@ -259,6 +260,7 @@ export const MessageItem = memo(function MessageItem({
           <div className="mt-0.5">
             <MarkdownText text={message.text} />
           </div>
+          <AttachmentList attachments={message.attachments} />
           {(message.sendState === 'queued' || message.sendState === 'failed') && (
             <p className={cx('mt-0.5 font-label text-label-sm', message.sendState === 'failed' ? 'text-error' : 'text-on-surface-variant')}>
               {message.sendState === 'queued' ? 'Antre terkirim' : 'Gagal terkirim'}
@@ -315,6 +317,7 @@ export const MessageItem = memo(function MessageItem({
               {message.streaming && <span className="stream-caret" aria-hidden />}
             </div>
           )}
+          <AttachmentList attachments={message.attachments} />
           {message.streaming && !message.text && (
             <p className="mt-1 flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">
               <span className="pulse-dot inline-block h-2 w-2 rounded-full" style={{ background: color }} aria-hidden />

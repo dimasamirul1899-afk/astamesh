@@ -22,7 +22,7 @@ export interface AgentConfigValues {
   instructions: string;
   guardrails: string;
   permissionLevel: number;
-  capabilities: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean };
+  capabilities: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media: boolean };
 }
 
 const CAPABILITY_OPTIONS: Array<{ key: keyof AgentConfigValues['capabilities']; label: string; hint: string }> = [
@@ -30,6 +30,7 @@ const CAPABILITY_OPTIONS: Array<{ key: keyof AgentConfigValues['capabilities']; 
   { key: 'handoff', label: 'Handoff', hint: 'Agent boleh menyerahkan tugas ke agent lain' },
   { key: 'memory', label: 'Memori', hint: 'Agent membaca dan menulis memori workspace' },
   { key: 'streaming', label: 'Streaming', hint: 'Jawaban tampil mengalir token demi token' },
+  { key: 'media', label: 'Media', hint: 'Agent boleh generate gambar, suara, dan video (butuh provider di Pengaturan → Media)' },
 ];
 
 function Section({ icon: Icon, title, hint, children }: { icon: typeof UserRound; title: string; hint: string; children: React.ReactNode }) {
@@ -138,6 +139,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
       tools: agent.card.capabilities.includes('tools'),
       handoff: agent.card.capabilities.includes('handoff'),
       memory: agent.card.capabilities.includes('memory'),
+      media: agent.card.capabilities.includes('media'),
     },
   }), [agent]);
   const [displayName, setDisplayName] = useState(initial.displayName);

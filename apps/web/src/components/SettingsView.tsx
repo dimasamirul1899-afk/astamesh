@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Brain, LogOut, MailCheck, MailWarning, Monitor, Moon, Palette, PlugZap, Save, Sun, UserPlus, UserRound, Users, Wallet } from 'lucide-react';
+import { Brain, ImagePlus, KeyRound, LogOut, MailCheck, MailWarning, Monitor, Moon, Palette, PlugZap, Save, Sun, Trash2, UserPlus, UserRound, Users, Wallet } from 'lucide-react';
 import { useStore, type ThemePref } from '../lib/store';
 import { Button, Chip, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -39,6 +39,136 @@ function InlineField({ label, hint, children }: { label: string; hint?: string; 
       <div className="flex items-center gap-2">{children}</div>
       {hint && <span className="mt-1 block font-body text-body-sm text-on-surface-variant">{hint}</span>}
     </div>
+  );
+}
+
+/** Provider media workspace (BYO key): fal.ai atau OpenAI-compatible. */
+function MediaSection() {
+  const s = useStore();
+  const [provider, setProvider] = useState<'fal' | 'openai'>('fal');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [imageModel, setImageModel] = useState('');
+  const [ttsModel, setTtsModel] = useState('');
+  const [videoModel, setVideoModel] = useState('');
+  const [hasKey, setHasKey] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const isOwner = s.myRole === 'owner';
+
+  useEffect(() => {
+    let cancelled = false;
+    s.client.getMediaConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setProvider(cfg.provider);
+        setBaseUrl(cfg.baseUrl ?? '');
+        setImageModel(cfg.imageModel);
+        setTtsModel(cfg.ttsModel);
+        setVideoModel(cfg.videoModel);
+        setHasKey(cfg.hasKey);
+        setLoaded(true);
+      })
+      .catch(() => { if (!cancelled) setLoaded(true); });
+    return () => { cancelled = true; };
+  }, [s.client]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const cfg = await s.client.updateMediaConfig({ provider, baseUrl, imageModel, ttsModel, videoModel });
+      setBaseUrl(cfg.baseUrl ?? '');
+      setImageModel(cfg.imageModel);
+      setTtsModel(cfg.ttsModel);
+      setVideoModel(cfg.videoModel);
+      if (apiKey.trim()) {
+        await s.client.setMediaKey(apiKey.trim());
+        setApiKey('');
+        setHasKey(true);
+      }
+      s.toast('Konfigurasi media disimpan.', 'success');
+    } catch (err) {
+      s.toast((err as { message?: string }).message ?? 'Gagal menyimpan konfigurasi media.', 'error');
+    } finally { setBusy(false); }
+  };
+
+  const removeKey = async () => {
+    setBusy(true);
+    try {
+      await s.client.deleteMediaKey();
+      setHasKey(false);
+      s.toast('API key media dihapus.', 'success');
+    } catch (err) {
+      s.toast((err as { message?: string }).message ?? 'Gagal menghapus key.', 'error');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section aria-label="Media" className={sectionCls}>
+      <SectionHead
+        icon={ImagePlus}
+        title="Media"
+        hint="Provider generate gambar, suara, dan video untuk workspace ini. Key milik workspace sendiri (BYO key), tersimpan terenkripsi di vault engine dan tidak pernah ditampilkan lagi."
+      />
+      {!loaded ? (
+        <p className="mt-3 font-body text-body-sm text-on-surface-variant">Memuat konfigurasi…</p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Provider media">
+            {(['fal', 'openai'] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="radio"
+                aria-checked={provider === p}
+                disabled={!isOwner}
+                onClick={() => setProvider(p)}
+                className={cx(
+                  'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md',
+                  provider === p ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
+                )}
+              >
+                {p === 'fal' ? 'fal.ai' : 'OpenAI-compatible'}
+              </button>
+            ))}
+            <span className={cx('inline-flex items-center gap-1 font-label text-label-sm', hasKey ? 'text-primary' : 'text-on-surface-variant')}>
+              <KeyRound size={13} aria-hidden /> {hasKey ? 'Key terpasang' : 'Belum ada key — generate nonaktif'}
+            </span>
+          </div>
+          <Field label="Base URL (opsional)" hint={provider === 'fal' ? 'Kosong = fal.run / queue.fal.run.' : 'Kosong = api.openai.com/v1. Isi untuk provider kompatibel lain.'}>
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder={provider === 'fal' ? 'https://fal.run' : 'https://api.openai.com/v1'} disabled={!isOwner} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Model gambar">
+              <input value={imageModel} onChange={(e) => setImageModel(e.target.value)} className={inputCls} disabled={!isOwner} />
+            </Field>
+            <Field label="Model suara (TTS)">
+              <input value={ttsModel} onChange={(e) => setTtsModel(e.target.value)} className={inputCls} disabled={!isOwner} />
+            </Field>
+            <Field label="Model video" hint={provider === 'openai' ? 'Kosong = video tidak tersedia.' : undefined}>
+              <input value={videoModel} onChange={(e) => setVideoModel(e.target.value)} className={inputCls} disabled={!isOwner} />
+            </Field>
+          </div>
+          <InlineField label="API key" hint={hasKey ? 'Key sudah terpasang. Isi hanya bila ingin mengganti.' : 'Key disimpan terenkripsi; tidak pernah ditampilkan kembali.'}>
+            <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={cx(inputCls, 'h-10')} placeholder="••••••••" autoComplete="off" disabled={!isOwner} />
+          </InlineField>
+          {isOwner ? (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" size="sm" onClick={() => void save()} disabled={busy}>
+                <Save size={14} aria-hidden /> Simpan media
+              </Button>
+              {hasKey && (
+                <Button variant="danger" size="sm" onClick={() => void removeKey()} disabled={busy}>
+                  <Trash2 size={14} aria-hidden /> Hapus key
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p className="font-body text-body-sm text-on-surface-variant">Hanya owner workspace yang dapat mengubah konfigurasi media.</p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -265,6 +395,8 @@ export function SettingsView() {
         <section aria-label="Hubungkan Telegram" className={sectionCls}>
           <TelegramLinkSection />
         </section>
+
+        <MediaSection />
 
         <section aria-label="Pemakaian agen" className={sectionCls}>
           <UsageHistorySection />

@@ -61,7 +61,7 @@ describe('struktur composer satu baris', () => {
   const out = renderToString(<Composer />);
 
   it('menampilkan tombol +, textarea, dan tombol Kirim dalam satu baris', () => {
-    const plus = out.indexOf('aria-label="Lampirkan berkas atau konteks"');
+    const plus = out.indexOf('aria-label="Lampirkan berkas atau generate media"');
     const area = out.indexOf('id="composer"');
     const send = out.indexOf('aria-label="Kirim pesan"');
     expect(plus).toBeGreaterThan(-1);
