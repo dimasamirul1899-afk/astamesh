@@ -56,12 +56,12 @@ export class GoogleAuthService {
   }
 
   /** Buat state anti-CSRF + pasangan PKCE, kembalikan URL otorisasi Google. */
-  startAuthorization(): string {
-    this.pruneStates();
+  async startAuthorization(): Promise<string> {
+    (await this.pruneStates());
     const state = randomBytes(24).toString('base64url');
     const codeVerifier = randomBytes(32).toString('base64url');
     this.states.set(state, { codeVerifier, expiresAt: Date.now() + STATE_TTL_MS });
-    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    const codeChallenge = (await createHash('sha256').update(codeVerifier)).digest('base64url');
     const params = new URLSearchParams({
       client_id: this.clientId,
       redirect_uri: this.redirectUri,
@@ -76,7 +76,7 @@ export class GoogleAuthService {
   }
 
   /** Validasi + konsumsi state (sekali pakai). Null bila tidak sah/kedaluwarsa. */
-  consumeState(state: string | undefined): PendingState | null {
+  async consumeState(state: string | undefined): Promise<PendingState | null> {
     if (!state) return null;
     const pending = this.states.get(state);
     this.states.delete(state);
@@ -120,7 +120,7 @@ export class GoogleAuthService {
     }
   }
 
-  private pruneStates(): void {
+  private async pruneStates(): Promise<void> {
     const now = Date.now();
     for (const [key, value] of this.states) {
       if (value.expiresAt <= now) this.states.delete(key);

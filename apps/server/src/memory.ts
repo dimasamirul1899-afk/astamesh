@@ -25,43 +25,22 @@ export interface WriteMemoryInput {
   supersedesId?: string | null;
 }
 
-export function writeContextItem(db: Db, input: WriteMemoryInput): ContextItem {
-  return tx(db, () => {
-    const id = uuidv7();
-    const keywords = input.keywords ?? [];
-    db.prepare(
-      `INSERT INTO context_items (id, workspace_id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`,
-    ).run(
-      id,
-      input.workspaceId ?? defaultWorkspaceId(db),
-      input.scope,
-      input.kind ?? 'observation',
-      input.subject ?? null,
-      input.predicate ?? null,
-      input.object ?? null,
-      input.text,
-      input.evidenceRank ?? 'agent',
-      Math.min(10, Math.max(1, input.importance ?? 5)),
-      JSON.stringify(keywords),
-      input.sourceMessageId ?? null,
-      input.supersedesId ?? null,
-      nowIso(),
-    );
-    db.prepare('INSERT INTO context_fts (id, text, keywords) VALUES (?, ?, ?)').run(
-      id,
-      input.text,
-      keywords.join(' '),
-    );
-    if (input.supersedesId) {
-      db.prepare('UPDATE context_items SET superseded_by_id = ? WHERE id = ?').run(id, input.supersedesId);
-    }
-    return getContextItem(db, id)!;
-  });
+export async function writeContextItem(db: Db, input: WriteMemoryInput): Promise<ContextItem> {
+  return (await tx(db, async () => {
+      const id = uuidv7();
+      const keywords = input.keywords ?? [];
+      (await (await db.run(`INSERT INTO context_items (id, workspace_id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`, [id, input.workspaceId ?? (await defaultWorkspaceId(db)), input.scope, input.kind ?? 'observation', input.subject ?? null, input.predicate ?? null, input.object ?? null, input.text, input.evidenceRank ?? 'agent', Math.min(10, Math.max(1, input.importance ?? 5)), JSON.stringify(keywords), input.sourceMessageId ?? null, input.supersedesId ?? null, nowIso()])));
+      (await (await db.run('INSERT INTO context_fts (id, text, keywords) VALUES (?, ?, ?)', [id, input.text, (await keywords.join(' '))])));
+      if (input.supersedesId) {
+        (await (await db.run('UPDATE context_items SET superseded_by_id = ? WHERE id = ?', [id, input.supersedesId])));
+      }
+      return (await getContextItem(db, id))!;
+    }));
 }
 
-export function getContextItem(db: Db, id: string): ContextItem | null {
-  const row = db.prepare('SELECT * FROM context_items WHERE id = ?').get(id) as
+export async function getContextItem(db: Db, id: string): Promise<ContextItem | null> {
+  const row = (await db.get('SELECT * FROM context_items WHERE id = ?', [id])) as
     | Record<string, unknown>
     | undefined;
   return row ? rowToContextItem(row) : null;
@@ -114,20 +93,20 @@ interface MemoryQueryOpts {
   touch?: boolean;
 }
 
-function memoryClauses(opts: MemoryQueryOpts): { clause: string; params: string[] } {
+async function memoryClauses(opts: MemoryQueryOpts): Promise<{ clause: string; params: string[] }> {
   const workspaceId = opts.workspaceId ?? '';
   const scopes = opts.scopes ?? [];
   let clause = 'AND c.workspace_id = ?';
   const params: string[] = [workspaceId];
   if (scopes.length > 0) {
-    clause += ` AND c.scope IN (${scopes.map(() => '?').join(',')})`;
+    clause += ` AND c.scope IN (${(await scopes.map(() => '?').join(','))})`;
     params.push(...scopes);
   }
   if (opts.category) clause += ` AND ${CATEGORY_CLAUSE[opts.category]}`;
   return { clause, params };
 }
 
-function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, limit: number, touch: boolean): ScoredItem[] {
+async function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, limit: number, touch: boolean): Promise<ScoredItem[]> {
   const now = Date.now();
   const scored = rows.map((r) => {
     const item = rowToContextItem(r);
@@ -144,20 +123,15 @@ function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, limit: nu
   scored.sort((a, b) => b.score - a.score);
   const top = scored.slice(0, limit);
   if (touch) {
-    const stmt = db.prepare('UPDATE context_items SET last_accessed_at = ? WHERE id = ?');
-    for (const t of top) stmt.run(nowIso(), t.item.id);
+    for (const t of top) (await db.run('UPDATE context_items SET last_accessed_at = ? WHERE id = ?', [nowIso(), t.item.id]));
   }
   return top;
 }
 
-function recentRows(db: Db, clause: string, params: string[]): Record<string, unknown>[] {
-  return db
-    .prepare(
-      `SELECT c.*, 0 AS rank FROM context_items c
+async function recentRows(db: Db, clause: string, params: string[]): Promise<Record<string, unknown>[]> {
+  return (await db.all(`SELECT c.*, 0 AS rank FROM context_items c
        WHERE c.superseded_by_id IS NULL ${clause}
-       ORDER BY c.created_at DESC LIMIT 100`,
-    )
-    .all(...params) as Record<string, unknown>[];
+       ORDER BY c.created_at DESC LIMIT 100`, [...params])) as Record<string, unknown>[];
 }
 
 /**
@@ -165,32 +139,28 @@ function recentRows(db: Db, clause: string, params: string[]): Record<string, un
  * fallback so an agent run always has context. Interactive UI search
  * must use searchMemoryStrict instead (B10).
  */
-export function searchMemory(db: Db, opts: MemoryQueryOpts): ScoredItem[] {
+export async function searchMemory(db: Db, opts: MemoryQueryOpts): Promise<ScoredItem[]> {
   const limit = opts.limit ?? 10;
-  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
-  const { clause, params } = memoryClauses({ ...opts, workspaceId });
+  const workspaceId = opts.workspaceId ?? (await defaultWorkspaceId(db));
+  const { clause, params } = (await memoryClauses({ ...opts, workspaceId }));
   const q = (opts.q ?? '').trim();
   let rows: Record<string, unknown>[] = [];
 
   if (q) {
-    const match = ftsQuery(q);
+    const match = (await ftsQuery(q));
     if (match) {
       try {
-        rows = db
-          .prepare(
-            `SELECT c.*, bm25(context_fts) AS rank
+        rows = (await db.all(`SELECT c.*, bm25(context_fts) AS rank
              FROM context_fts f JOIN context_items c ON c.id = f.id
              WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
-             ORDER BY rank LIMIT 100`,
-          )
-          .all(match, ...params) as Record<string, unknown>[];
+             ORDER BY rank LIMIT 100`, [match, ...params])) as Record<string, unknown>[];
       } catch {
         rows = [];
       }
     }
   }
-  if (rows.length === 0) rows = recentRows(db, clause, params);
-  return scoreRows(db, rows, q, limit, opts.touch !== false);
+  if (rows.length === 0) rows = (await recentRows(db, clause, params));
+  return (await scoreRows(db, rows, q, limit, opts.touch !== false));
 }
 
 export interface StrictSearchResult {
@@ -205,30 +175,26 @@ export interface StrictSearchResult {
  * recommendations. FTS failures throw MemorySearchError so the UI
  * can show an error state distinct from empty results.
  */
-export function searchMemoryStrict(db: Db, opts: MemoryQueryOpts): StrictSearchResult {
+export async function searchMemoryStrict(db: Db, opts: MemoryQueryOpts): Promise<StrictSearchResult> {
   const limit = opts.limit ?? 10;
-  const workspaceId = opts.workspaceId ?? defaultWorkspaceId(db);
-  const { clause, params } = memoryClauses({ ...opts, workspaceId });
+  const workspaceId = opts.workspaceId ?? (await defaultWorkspaceId(db));
+  const { clause, params } = (await memoryClauses({ ...opts, workspaceId }));
   const q = (opts.q ?? '').trim();
   if (!q) {
-    return { items: scoreRows(db, recentRows(db, clause, params), '', limit, opts.touch !== false), hint: null };
+    return { items: (await scoreRows(db, (await recentRows(db, clause, params)), '', limit, opts.touch !== false)), hint: null };
   }
-  const match = ftsQuery(q);
+  const match = (await ftsQuery(q));
   if (!match) return { items: [], hint: 'no-terms' };
   let rows: Record<string, unknown>[];
   try {
-    rows = db
-      .prepare(
-        `SELECT c.*, bm25(context_fts) AS rank
+    rows = (await db.all(`SELECT c.*, bm25(context_fts) AS rank
          FROM context_fts f JOIN context_items c ON c.id = f.id
          WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
-         ORDER BY rank LIMIT 100`,
-      )
-      .all(match, ...params) as Record<string, unknown>[];
+         ORDER BY rank LIMIT 100`, [match, ...params])) as Record<string, unknown>[];
   } catch (err) {
     throw new MemorySearchError(err);
   }
-  return { items: scoreRows(db, rows, q, limit, opts.touch !== false), hint: null };
+  return { items: (await scoreRows(db, rows, q, limit, opts.touch !== false)), hint: null };
 }
 
 // ---------- private-room isolation ----------
@@ -241,14 +207,10 @@ export function searchMemoryStrict(db: Db, opts: MemoryQueryOpts): StrictSearchR
 // exception: it appears in both.
 
 /** True when the room's only non-human member is a single agent. */
-export function isPrivateRoom(db: Db, roomId: string): boolean {
-  const row = db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM room_members m
+export async function isPrivateRoom(db: Db, roomId: string): Promise<boolean> {
+  const row = (await db.get(`SELECT COUNT(*) AS n FROM room_members m
        JOIN agents a ON a.id = m.agent_id
-       WHERE m.room_id = ? AND a.kind <> 'human'`,
-    )
-    .get(roomId) as { n: number } | undefined;
+       WHERE m.room_id = ? AND a.kind <> 'human'`, [roomId])) as { n: number } | undefined;
   return Number(row?.n ?? 0) === 1;
 }
 
@@ -257,14 +219,14 @@ export function isPrivateRoom(db: Db, roomId: string): boolean {
  * rooms are sealed to their own room scope; shared rooms also see the
  * agent's own notes and workspace-global notes.
  */
-export function memoryScopesFor(db: Db, agentId: string, roomId: string): string[] {
-  if (isPrivateRoom(db, roomId)) return [`/room/${roomId}`];
+export async function memoryScopesFor(db: Db, agentId: string, roomId: string): Promise<string[]> {
+  if ((await isPrivateRoom(db, roomId))) return [`/room/${roomId}`];
   return [`/room/${roomId}`, `/agent/${agentId}`, '/global'];
 }
 
 /** Approved Knowledge rendered as context items (workspace-wide). */
-export function knowledgeContextItems(db: Db, workspaceId: string, limit = 5): ContextItem[] {
-  return listKnowledge(db, workspaceId, 'approved')
+export async function knowledgeContextItems(db: Db, workspaceId: string, limit = 5): Promise<ContextItem[]> {
+  return (await listKnowledge(db, workspaceId, 'approved'))
     .slice(0, limit)
     .map((k) => ({
       id: k.id,
@@ -292,78 +254,60 @@ export function knowledgeContextItems(db: Db, workspaceId: string, limit = 5): C
  * plus approved Knowledge (which is shared with every room, private
  * ones included).
  */
-export function buildBrainMemory(
+export async function buildBrainMemory(
   db: Db,
   opts: { workspaceId: string; agentId: string; roomId: string; q?: string; limit?: number },
-): ContextItem[] {
-  const items = searchMemory(db, {
-    workspaceId: opts.workspaceId,
-    q: opts.q ?? '',
-    scopes: memoryScopesFor(db, opts.agentId, opts.roomId),
-    limit: opts.limit ?? 5,
-  }).map((s) => s.item);
-  return [...items, ...knowledgeContextItems(db, opts.workspaceId)];
+): Promise<ContextItem[]> {
+  const items = (await searchMemory(db, {
+      workspaceId: opts.workspaceId,
+      q: opts.q ?? '',
+      scopes: (await memoryScopesFor(db, opts.agentId, opts.roomId)),
+      limit: opts.limit ?? 5,
+    })).map((s) => s.item);
+  return [...items, ...(await knowledgeContextItems(db, opts.workspaceId))];
 }
 
-export function listContextItems(db: Db, workspaceId: string, scope?: string, limit = 50): ContextItem[] {
+export async function listContextItems(db: Db, workspaceId: string, scope?: string, limit = 50): Promise<ContextItem[]> {
   const rows = scope
-    ? (db
-        .prepare('SELECT * FROM context_items WHERE workspace_id = ? AND scope = ? ORDER BY created_at DESC LIMIT ?')
-        .all(workspaceId, scope, limit) as Record<string, unknown>[])
-    : (db
-        .prepare('SELECT * FROM context_items WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?')
-        .all(workspaceId, limit) as Record<string, unknown>[]);
+    ? ((await db.all('SELECT * FROM context_items WHERE workspace_id = ? AND scope = ? ORDER BY created_at DESC LIMIT ?', [workspaceId, scope, limit])) as Record<string, unknown>[])
+    : ((await db.all('SELECT * FROM context_items WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?', [workspaceId, limit])) as Record<string, unknown>[]);
   return rows.map(rowToContextItem);
 }
 
 // ---------- knowledge (propose → owner review) ----------
 
-export function proposeKnowledge(
+export async function proposeKnowledge(
   db: Db,
   input: { workspaceId?: string; title: string; body: string; proposedBy: string; revisionOf?: string | null },
-): KnowledgeEntry {
+): Promise<KnowledgeEntry> {
   const id = uuidv7();
-  db.prepare(
-    `INSERT INTO knowledge (id, workspace_id, title, body, status, proposed_by, reviewed_by, revision_of, created_at)
-     VALUES (?, ?, ?, ?, 'proposed', ?, NULL, ?, ?)`,
-  ).run(
-    id,
-    input.workspaceId ?? defaultWorkspaceId(db),
-    input.title,
-    input.body,
-    input.proposedBy,
-    input.revisionOf ?? null,
-    nowIso(),
-  );
-  return getKnowledge(db, id)!;
+  (await db.run(`INSERT INTO knowledge (id, workspace_id, title, body, status, proposed_by, reviewed_by, revision_of, created_at)
+     VALUES (?, ?, ?, ?, 'proposed', ?, NULL, ?, ?)`, [id, input.workspaceId ?? (await defaultWorkspaceId(db)), input.title, input.body, input.proposedBy, input.revisionOf ?? null, nowIso()]));
+  return (await getKnowledge(db, id))!;
 }
 
-export function getKnowledge(db: Db, id: string): KnowledgeEntry | null {
-  const row = db.prepare('SELECT * FROM knowledge WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+export async function getKnowledge(db: Db, id: string): Promise<KnowledgeEntry | null> {
+  const row = (await db.get('SELECT * FROM knowledge WHERE id = ?', [id])) as Record<string, unknown> | undefined;
   return row ? rowToKnowledge(row) : null;
 }
 
-export function listKnowledge(db: Db, workspaceId: string, status?: string): KnowledgeEntry[] {
+export async function listKnowledge(db: Db, workspaceId: string, status?: string): Promise<KnowledgeEntry[]> {
   const rows = status
-    ? (db
-        .prepare('SELECT * FROM knowledge WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC')
-        .all(workspaceId, status) as Record<string, unknown>[])
-    : (db.prepare('SELECT * FROM knowledge WHERE workspace_id = ? ORDER BY created_at DESC').all(workspaceId) as Record<
+    ? ((await db.all('SELECT * FROM knowledge WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC', [workspaceId, status])) as Record<string, unknown>[])
+    : ((await db.all('SELECT * FROM knowledge WHERE workspace_id = ? ORDER BY created_at DESC', [workspaceId])) as Record<
         string,
         unknown
       >[]);
   return rows.map(rowToKnowledge);
 }
 
-export function reviewKnowledge(
+export async function reviewKnowledge(
   db: Db,
   id: string,
   decision: 'approve' | 'reject',
   reviewedBy: string,
-): KnowledgeEntry | null {
-  const res = db
-    .prepare("UPDATE knowledge SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'proposed'")
-    .run(decision === 'approve' ? 'approved' : 'rejected', reviewedBy, id);
+): Promise<KnowledgeEntry | null> {
+  const res = (await db.run("UPDATE knowledge SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'proposed'", [decision === 'approve' ? 'approved' : 'rejected', reviewedBy, id]));
   if (Number(res.changes) === 0) return null;
-  return getKnowledge(db, id);
+  return (await getKnowledge(db, id));
 }

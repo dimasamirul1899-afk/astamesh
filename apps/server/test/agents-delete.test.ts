@@ -67,13 +67,13 @@ const MUSE_ACCOUNT_ID = 'muse-account-delete-test';
 const GEMINI_ACCOUNT_ID = 'gemini-account-delete-test';
 const SECRET_VALUE = 'sk-delete-secret-789';
 
-function count(sql: string, ...params: unknown[]): number {
-  const row = built.db.prepare(sql).get(...params) as { n: number };
+async function count(sql: string, ...params: unknown[]): Promise<number> {
+  const row = (await built.db.get(sql, [...params])) as { n: number };
   return Number(row.n);
 }
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass-delete' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass-delete' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -95,14 +95,8 @@ beforeAll(async () => {
   foreign = regForeign.json;
 
   const now = new Date().toISOString();
-  built.db
-    .prepare(
-      "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at, network_mode) VALUES (?, ?, 'Akun Muse Uji', 'disconnected', '/tmp/astamesh-delete-test-profile', NULL, NULL, ?, 'direct')",
-    )
-    .run(MUSE_ACCOUNT_ID, owner.user.id, now);
-  built.db
-    .prepare('INSERT INTO gemini_cli_accounts (id, user_id, label, home_dir, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(GEMINI_ACCOUNT_ID, owner.user.id, 'Akun Gemini Uji', '/tmp/astamesh-delete-test-gemini-home', now);
+  (await built.db.run("INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, last_checked_at, last_error, created_at, network_mode) VALUES (?, ?, 'Akun Muse Uji', 'disconnected', '/tmp/astamesh-delete-test-profile', NULL, NULL, ?, 'direct')", [MUSE_ACCOUNT_ID, owner.user.id, now]));
+  (await built.db.run('INSERT INTO gemini_cli_accounts (id, user_id, label, home_dir, created_at) VALUES (?, ?, ?, ?, ?)', [GEMINI_ACCOUNT_ID, owner.user.id, 'Akun Gemini Uji', '/tmp/astamesh-delete-test-gemini-home', now]));
 
   const opo = await api<{ agent: { id: string } }>('POST', '/api/agents', owner.token, {
     handle: 'opo',
@@ -141,151 +135,151 @@ beforeAll(async () => {
   const token = await api('POST', `/api/agents/${opoId}/token`, owner.token);
   expect(token.status).toBe(201);
 
-  const privateRoom = createRoom(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    name: 'Ruang @opo',
-    createdBy: owner.agentId,
-    privateAgentId: opoId,
-  });
+  const privateRoom = (await createRoom(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      name: 'Ruang @opo',
+      createdBy: owner.agentId,
+      privateAgentId: opoId,
+    }));
   privateRoomId = privateRoom.id;
-  addMember(built.db, privateRoom.id, owner.agentId, 'lead', false);
-  addMember(built.db, privateRoom.id, opoId, 'member', true);
+  (await addMember(built.db, privateRoom.id, owner.agentId, 'lead', false));
+  (await addMember(built.db, privateRoom.id, opoId, 'member', true));
 
-  const sharedRoom = createRoom(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    name: 'Ruang Bersama',
-    createdBy: owner.agentId,
-  });
+  const sharedRoom = (await createRoom(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      name: 'Ruang Bersama',
+      createdBy: owner.agentId,
+    }));
   sharedRoomId = sharedRoom.id;
-  addMember(built.db, sharedRoom.id, owner.agentId, 'lead', false);
-  addMember(built.db, sharedRoom.id, opoId, 'member', true);
-  addMember(built.db, sharedRoom.id, betaId, 'member', true);
+  (await addMember(built.db, sharedRoom.id, owner.agentId, 'lead', false));
+  (await addMember(built.db, sharedRoom.id, opoId, 'member', true));
+  (await addMember(built.db, sharedRoom.id, betaId, 'member', true));
 
-  insertMessage(built.db, {
-    roomId: privateRoomId,
-    senderId: opoId,
-    kind: 'chat',
-    parts: [{ type: 'text', text: 'pesan pribadi opo' }],
-  });
-  const sharedMessage = insertMessage(built.db, {
-    roomId: sharedRoomId,
-    senderId: opoId,
-    kind: 'chat',
-    parts: [{ type: 'text', text: 'pesan bersama opo tetap ada' }],
-  });
+  (await insertMessage(built.db, {
+        roomId: privateRoomId,
+        senderId: opoId,
+        kind: 'chat',
+        parts: [{ type: 'text', text: 'pesan pribadi opo' }],
+      }));
+  const sharedMessage = (await insertMessage(built.db, {
+      roomId: sharedRoomId,
+      senderId: opoId,
+      kind: 'chat',
+      parts: [{ type: 'text', text: 'pesan bersama opo tetap ada' }],
+    }));
   sharedOpoMessageId = sharedMessage.id;
-  insertMessage(built.db, {
-    roomId: sharedRoomId,
-    senderId: betaId,
-    kind: 'chat',
-    parts: [{ type: 'text', text: 'pesan beta tetap ada' }],
-  });
+  (await insertMessage(built.db, {
+        roomId: sharedRoomId,
+        senderId: betaId,
+        kind: 'chat',
+        parts: [{ type: 'text', text: 'pesan beta tetap ada' }],
+      }));
 
-  agentMemoryId = writeContextItem(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    scope: `/agent/${opoId}`,
-    text: 'memori khusus opo soal kucing',
-    keywords: ['kucing'],
-    evidenceRank: 'agent',
-  }).id;
-  privateMemoryId = writeContextItem(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    scope: `/room/${privateRoomId}`,
-    text: 'memori ruang pribadi opo soal kucing',
-    keywords: ['kucing'],
-    evidenceRank: 'agent',
-  }).id;
-  sharedMemoryId = writeContextItem(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    scope: `/room/${sharedRoomId}`,
-    text: 'memori ruang bersama soal anjing',
-    keywords: ['anjing'],
-    evidenceRank: 'human',
-  }).id;
-  globalMemoryId = writeContextItem(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    scope: '/global',
-    text: 'memori global soal burung',
-    keywords: ['burung'],
-    evidenceRank: 'human',
-  }).id;
-  betaMemoryId = writeContextItem(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    scope: `/agent/${betaId}`,
-    text: 'memori khusus beta soal ikan',
-    keywords: ['ikan'],
-    evidenceRank: 'agent',
-  }).id;
+  agentMemoryId = (await writeContextItem(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      scope: `/agent/${opoId}`,
+      text: 'memori khusus opo soal kucing',
+      keywords: ['kucing'],
+      evidenceRank: 'agent',
+    })).id;
+  privateMemoryId = (await writeContextItem(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      scope: `/room/${privateRoomId}`,
+      text: 'memori ruang pribadi opo soal kucing',
+      keywords: ['kucing'],
+      evidenceRank: 'agent',
+    })).id;
+  sharedMemoryId = (await writeContextItem(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      scope: `/room/${sharedRoomId}`,
+      text: 'memori ruang bersama soal anjing',
+      keywords: ['anjing'],
+      evidenceRank: 'human',
+    })).id;
+  globalMemoryId = (await writeContextItem(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      scope: '/global',
+      text: 'memori global soal burung',
+      keywords: ['burung'],
+      evidenceRank: 'human',
+    })).id;
+  betaMemoryId = (await writeContextItem(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      scope: `/agent/${betaId}`,
+      text: 'memori khusus beta soal ikan',
+      keywords: ['ikan'],
+      evidenceRank: 'agent',
+    })).id;
 
-  activeTaskId = createTask(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: sharedRoomId,
-    title: 'Tugas aktif opo',
-    ownerAgent: opoId,
-    verifierAgent: betaId,
-  }).id;
-  verifierTaskId = createTask(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: sharedRoomId,
-    title: 'Tugas beta diverifikasi opo',
-    ownerAgent: betaId,
-    verifierAgent: opoId,
-  }).id;
-  privateTaskId = createTask(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: privateRoomId,
-    title: 'Tugas pribadi opo',
-    ownerAgent: opoId,
-  }).id;
-  completedTaskId = createTask(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: sharedRoomId,
-    title: 'Tugas selesai opo',
-    ownerAgent: opoId,
-  }).id;
-  built.db.prepare("UPDATE tasks SET status = 'completed' WHERE id = ?").run(completedTaskId);
+  activeTaskId = (await createTask(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: sharedRoomId,
+      title: 'Tugas aktif opo',
+      ownerAgent: opoId,
+      verifierAgent: betaId,
+    })).id;
+  verifierTaskId = (await createTask(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: sharedRoomId,
+      title: 'Tugas beta diverifikasi opo',
+      ownerAgent: betaId,
+      verifierAgent: opoId,
+    })).id;
+  privateTaskId = (await createTask(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: privateRoomId,
+      title: 'Tugas pribadi opo',
+      ownerAgent: opoId,
+    })).id;
+  completedTaskId = (await createTask(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: sharedRoomId,
+      title: 'Tugas selesai opo',
+      ownerAgent: opoId,
+    })).id;
+  (await built.db.run("UPDATE tasks SET status = 'completed' WHERE id = ?", [completedTaskId]));
 
-  opoApprovalId = requestApproval(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: sharedRoomId,
-    requestedBy: opoId,
-    action: { type: 'memory.write', summary: 'approval opo', params: { text: 'approval-opo' } },
-  }).id;
-  privateApprovalId = requestApproval(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: privateRoomId,
-    requestedBy: betaId,
-    action: { type: 'memory.write', summary: 'approval ruang pribadi', params: { text: 'approval-private' } },
-  }).id;
-  sharedApprovalId = requestApproval(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    roomId: sharedRoomId,
-    requestedBy: betaId,
-    action: { type: 'memory.write', summary: 'approval bersama beta', params: { text: 'approval-shared' } },
-  }).id;
+  opoApprovalId = (await requestApproval(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: sharedRoomId,
+      requestedBy: opoId,
+      action: { type: 'memory.write', summary: 'approval opo', params: { text: 'approval-opo' } },
+    })).id;
+  privateApprovalId = (await requestApproval(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: privateRoomId,
+      requestedBy: betaId,
+      action: { type: 'memory.write', summary: 'approval ruang pribadi', params: { text: 'approval-private' } },
+    })).id;
+  sharedApprovalId = (await requestApproval(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      roomId: sharedRoomId,
+      requestedBy: betaId,
+      action: { type: 'memory.write', summary: 'approval bersama beta', params: { text: 'approval-shared' } },
+    })).id;
 
-  handoffId = createHandoffRow(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    fromAgent: opoId,
-    toAgent: betaId,
-    intent: 'tell',
-    messageId: sharedOpoMessageId,
-  }).id;
+  handoffId = (await createHandoffRow(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      fromAgent: opoId,
+      toAgent: betaId,
+      intent: 'tell',
+      messageId: sharedOpoMessageId,
+    })).id;
 });
 
 afterAll(async () => {
   await built.close();
 });
 
-describe('hapus agent terdaftar', () => {
+describe('hapus agent terdaftar', async () => {
   it('asing mendapat 404 dan agent manusia tidak bisa dihapus', async () => {
     const foreignDelete = await api('DELETE', `/api/agents/${opoId}`, foreign.token);
     expect(foreignDelete.status).toBe(404);
-    expect(getAgent(built.db, opoId)).not.toBeNull();
+    expect((await getAgent(built.db, opoId))).not.toBeNull();
 
     const humanDelete = await api('DELETE', `/api/agents/${owner.agentId}`, owner.token);
     expect(humanDelete.status).toBe(400);
-    expect(getAgent(built.db, owner.agentId)).not.toBeNull();
+    expect((await getAgent(built.db, owner.agentId))).not.toBeNull();
   });
 
   it('menghapus agent, ruang pribadi, memori khusus, secret, dan membatalkan pekerjaan aktif', async () => {
@@ -306,12 +300,12 @@ describe('hapus agent terdaftar', () => {
 
     const detail = await api('GET', `/api/agents/${opoId}`, owner.token);
     expect(detail.status).toBe(404);
-    expect(getAgent(built.db, opoId)).toBeNull();
-    expect(listMembers(built.db, sharedRoomId).map((m) => m.agentId)).not.toContain(opoId);
-    expect(listMembers(built.db, sharedRoomId).map((m) => m.agentId)).toContain(betaId);
+    expect((await getAgent(built.db, opoId))).toBeNull();
+    expect((await listMembers(built.db, sharedRoomId)).map((m) => m.agentId)).not.toContain(opoId);
+    expect((await listMembers(built.db, sharedRoomId)).map((m) => m.agentId)).toContain(betaId);
 
-    expect(getRoom(built.db, privateRoomId)).toBeNull();
-    expect(count('SELECT COUNT(*) AS n FROM messages WHERE room_id = ?', privateRoomId)).toBe(0);
+    expect((await getRoom(built.db, privateRoomId))).toBeNull();
+    expect((await count('SELECT COUNT(*) AS n FROM messages WHERE room_id = ?', privateRoomId))).toBe(0);
     const privateMessages = await api('GET', `/api/rooms/${privateRoomId}/messages`, owner.token);
     expect(privateMessages.status).toBe(404);
 
@@ -321,50 +315,50 @@ describe('hapus agent terdaftar', () => {
       owner.token,
     );
     expect(sharedMessages.status).toBe(200);
-    const sharedText = sharedMessages.json.messages
-      .flatMap((m) => m.parts.map((p) => p.text ?? ''))
-      .join('\n');
+    const sharedText = (await sharedMessages.json.messages
+          .flatMap((m) => m.parts.map((p) => p.text ?? ''))
+          .join('\n'));
     expect(sharedText).toContain('pesan bersama opo tetap ada');
     expect(sharedText).toContain('pesan beta tetap ada');
     expect(sharedText).toContain('Tugas "Tugas aktif opo" dibatalkan karena agent @opo dihapus.');
     expect(sharedText).toContain('Tugas "Tugas beta diverifikasi opo" dibatalkan karena agent @opo dihapus.');
 
-    expect(getContextItem(built.db, agentMemoryId)).toBeNull();
-    expect(getContextItem(built.db, privateMemoryId)).toBeNull();
-    expect(count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', agentMemoryId)).toBe(0);
-    expect(count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', privateMemoryId)).toBe(0);
-    expect(getContextItem(built.db, sharedMemoryId)?.text).toContain('ruang bersama');
-    expect(getContextItem(built.db, globalMemoryId)?.text).toContain('global');
-    expect(getContextItem(built.db, betaMemoryId)?.text).toContain('beta');
-    expect(count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', sharedMemoryId)).toBe(1);
+    expect((await getContextItem(built.db, agentMemoryId))).toBeNull();
+    expect((await getContextItem(built.db, privateMemoryId))).toBeNull();
+    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', agentMemoryId))).toBe(0);
+    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', privateMemoryId))).toBe(0);
+    expect((await getContextItem(built.db, sharedMemoryId))?.text).toContain('ruang bersama');
+    expect((await getContextItem(built.db, globalMemoryId))?.text).toContain('global');
+    expect((await getContextItem(built.db, betaMemoryId))?.text).toContain('beta');
+    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', sharedMemoryId))).toBe(1);
 
-    expect(getTask(built.db, activeTaskId)?.status).toBe('canceled');
-    expect(getTask(built.db, verifierTaskId)?.status).toBe('canceled');
+    expect((await getTask(built.db, activeTaskId))?.status).toBe('canceled');
+    expect((await getTask(built.db, verifierTaskId))?.status).toBe('canceled');
     // The private room's own tasks are removed with the room (counted as
     // canceled in the response above); shared-room history stays.
-    expect(getTask(built.db, privateTaskId)).toBeNull();
-    expect(getTask(built.db, completedTaskId)?.status).toBe('completed');
+    expect((await getTask(built.db, privateTaskId))).toBeNull();
+    expect((await getTask(built.db, completedTaskId))?.status).toBe('completed');
 
-    expect(getApproval(built.db, opoApprovalId)).toMatchObject({ status: 'rejected', decidedBy: 'system' });
-    expect(getApproval(built.db, privateApprovalId)).toMatchObject({ status: 'rejected', decidedBy: 'system' });
-    expect(getApproval(built.db, sharedApprovalId)?.status).toBe('pending');
+    expect((await getApproval(built.db, opoApprovalId))).toMatchObject({ status: 'rejected', decidedBy: 'system' });
+    expect((await getApproval(built.db, privateApprovalId))).toMatchObject({ status: 'rejected', decidedBy: 'system' });
+    expect((await getApproval(built.db, sharedApprovalId))?.status).toBe('pending');
 
-    expect(getHandoff(built.db, handoffId)?.status).toBe('failed');
-    expect(built.vault.hasSecret(built.db, opoId, 'api_key')).toBe(false);
-    expect(count('SELECT COUNT(*) AS n FROM secrets WHERE agent_id = ?', opoId)).toBe(0);
-    expect(count('SELECT COUNT(*) AS n FROM api_tokens WHERE agent_id = ?', opoId)).toBe(0);
+    expect((await getHandoff(built.db, handoffId))?.status).toBe('failed');
+    expect((await built.vault.hasSecret(built.db, opoId, 'api_key'))).toBe(false);
+    expect((await count('SELECT COUNT(*) AS n FROM secrets WHERE agent_id = ?', opoId))).toBe(0);
+    expect((await count('SELECT COUNT(*) AS n FROM api_tokens WHERE agent_id = ?', opoId))).toBe(0);
 
-    expect(built.muse.getAccount(MUSE_ACCOUNT_ID, owner.user.id)?.id).toBe(MUSE_ACCOUNT_ID);
-    expect(count('SELECT COUNT(*) AS n FROM muse_accounts WHERE id = ?', MUSE_ACCOUNT_ID)).toBe(1);
-    expect(count('SELECT COUNT(*) AS n FROM gemini_cli_accounts WHERE id = ?', GEMINI_ACCOUNT_ID)).toBe(1);
+    expect((await built.muse.getAccount(MUSE_ACCOUNT_ID, owner.user.id))?.id).toBe(MUSE_ACCOUNT_ID);
+    expect((await count('SELECT COUNT(*) AS n FROM muse_accounts WHERE id = ?', MUSE_ACCOUNT_ID))).toBe(1);
+    expect((await count('SELECT COUNT(*) AS n FROM gemini_cli_accounts WHERE id = ?', GEMINI_ACCOUNT_ID))).toBe(1);
   });
 
   it('menghapus agent Gemini CLI tidak menghapus akun Gemini CLI-nya', async () => {
     const res = await api('DELETE', `/api/agents/${geminiAgentId}`, owner.token);
     expect(res.status).toBe(200);
-    expect(getAgent(built.db, geminiAgentId)).toBeNull();
-    expect(count('SELECT COUNT(*) AS n FROM gemini_cli_accounts WHERE id = ?', GEMINI_ACCOUNT_ID)).toBe(1);
-    expect(built.geminiAccounts.homeDirForAccount(GEMINI_ACCOUNT_ID)).toBe('/tmp/astamesh-delete-test-gemini-home');
-    expect(count('SELECT COUNT(*) AS n FROM muse_accounts WHERE id = ?', MUSE_ACCOUNT_ID)).toBe(1);
+    expect((await getAgent(built.db, geminiAgentId))).toBeNull();
+    expect((await count('SELECT COUNT(*) AS n FROM gemini_cli_accounts WHERE id = ?', GEMINI_ACCOUNT_ID))).toBe(1);
+    expect((await built.geminiAccounts.homeDirForAccount(GEMINI_ACCOUNT_ID))).toBe('/tmp/astamesh-delete-test-gemini-home');
+    expect((await count('SELECT COUNT(*) AS n FROM muse_accounts WHERE id = ?', MUSE_ACCOUNT_ID))).toBe(1);
   });
 });

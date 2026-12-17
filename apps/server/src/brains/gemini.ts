@@ -27,7 +27,7 @@ export class GeminiBrain implements Brain {
   }
 
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
-    const chat = historyToChat(ctx);
+    const chat = (await historyToChat(ctx));
     const system = chat.find((m) => m.role === 'system')?.content ?? '';
     const contents: Record<string, unknown>[] = chat
       .filter((m) => m.role !== 'system')

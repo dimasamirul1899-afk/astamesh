@@ -17,10 +17,10 @@ import { buildGeminiCliPrompt } from '../src/brains/gemini-cli.js';
 import type { BrainContext, Message } from '@astamesh/core';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FIXTURE_SRC = join(here, 'fixtures', 'gemini-fixture.mjs');
+const FIXTURE_SRC = (await join(here, 'fixtures', 'gemini-fixture.mjs'));
 
-function makeFixtureBin(dir: string): string {
-  const bin = join(dir, 'gemini-fixture');
+async function makeFixtureBin(dir: string): Promise<string> {
+  const bin = (await join(dir, 'gemini-fixture'));
   copyFileSync(FIXTURE_SRC, bin);
   chmodSync(bin, 0o755);
   return bin;
@@ -36,56 +36,56 @@ function makeService(bin: string, homeDir: string, extraEnv: Record<string, stri
 
 // ---------- unit: parser ----------
 
-describe('GeminiStreamParser', () => {
-  it('memparse stream-json: delta assistant + usage dari result', () => {
+describe('GeminiStreamParser', async () => {
+  it('memparse stream-json: delta assistant + usage dari result', async () => {
     const deltas: string[] = [];
     const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
     parser.feed('{"type":"init","session_id":"s1","model":"gemini-x"}\n{"type":"message","role":"user","content":"halo"}\n');
     parser.feed('{"type":"message","role":"assistant","content":"Ha","delta":true}\n{"type":"message","role":"assistant","content":"lo","delta":true}\n');
     parser.feed('{"type":"result","status":"success","stats":{"total_tokens":57,"input_tokens":50,"output_tokens":7}}\n');
-    const state = parser.finish();
-    expect(deltas.join('')).toBe('Halo');
+    const state = (await parser.finish());
+    expect((await deltas.join(''))).toBe('Halo');
     expect(state.full).toBe('Halo');
     expect(state.usage).toEqual({ tokensIn: 50, tokensOut: 7 });
     expect(state.sessionId).toBe('s1');
     expect(state.model).toBe('gemini-x');
   });
 
-  it('pesan snapshot tanpa delta: hanya sufiks yang diemit', () => {
+  it('pesan snapshot tanpa delta: hanya sufiks yang diemit', async () => {
     const deltas: string[] = [];
     const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
     parser.feed('{"type":"message","role":"assistant","content":"Halo"}\n');
     parser.feed('{"type":"message","role":"assistant","content":"Halo dunia"}\n');
-    const state = parser.finish();
+    const state = (await parser.finish());
     expect(deltas).toEqual(['Halo', ' dunia']);
     expect(state.full).toBe('Halo dunia');
   });
 
-  it('objek JSON tunggal: response + usage dari stats.models', () => {
+  it('objek JSON tunggal: response + usage dari stats.models', async () => {
     const deltas: string[] = [];
     const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
     parser.feed(JSON.stringify({ response: 'Jawaban.', stats: { models: { m: { tokens: { prompt: 40, candidates: 9 } } } } }) + '\n');
-    const state = parser.finish();
+    const state = (await parser.finish());
     expect(state.full).toBe('Jawaban.');
     expect(state.usage).toEqual({ tokensIn: 40, tokensOut: 9 });
   });
 
-  it('fallback teks polos mengalir apa adanya', () => {
+  it('fallback teks polos mengalir apa adanya', async () => {
     const deltas: string[] = [];
     const parser = new GeminiStreamParser((d) => deltas.push(d), () => {});
     parser.feed('Baris satu\nBaris dua\n');
-    const state = parser.finish();
+    const state = (await parser.finish());
     expect(state.sawJson).toBe(false);
     expect(state.full).toContain('Baris satu');
-    expect(deltas.join('')).toContain('Baris dua');
+    expect((await deltas.join(''))).toContain('Baris dua');
   });
 
-  it('event error tercatat dan tool_use menjadi trace', () => {
+  it('event error tercatat dan tool_use menjadi trace', async () => {
     const traces: string[] = [];
     const parser = new GeminiStreamParser(() => {}, (t) => traces.push(t));
     parser.feed('{"type":"tool_use","tool_name":"read_file","tool_id":"t1","parameters":{}}\n');
     parser.feed('{"type":"error","message":"peringatan kecil"}\n');
-    const state = parser.finish();
+    const state = (await parser.finish());
     expect(traces[0]).toContain('read_file');
     expect(state.errorText).toContain('peringatan kecil');
   });
@@ -108,8 +108,8 @@ describe('classifyGeminiCliError + redactCliText', () => {
   });
 });
 
-describe('buildGeminiCliPrompt', () => {
-  it('memuat instruksi sistem, riwayat, dan pemicu', () => {
+describe('buildGeminiCliPrompt', async () => {
+  it('memuat instruksi sistem, riwayat, dan pemicu', async () => {
     const msg = (id: string, senderId: string, text: string): Message =>
       ({
         id,
@@ -131,7 +131,7 @@ describe('buildGeminiCliPrompt', () => {
       callTool: async () => ({ ok: true }),
       signal: new AbortController().signal,
     } as unknown as BrainContext;
-    const prompt = buildGeminiCliPrompt(ctx);
+    const prompt = (await buildGeminiCliPrompt(ctx));
     expect(prompt).toContain('[Instruksi sistem AstaMesh]');
     expect(prompt).toContain('@gemi (kamu): halo');
     expect(prompt).toContain('[Pesan pemicu]');
@@ -141,15 +141,15 @@ describe('buildGeminiCliPrompt', () => {
 
 // ---------- unit: service against fixture binary ----------
 
-describe('GeminiCliService + fixture', () => {
+describe('GeminiCliService + fixture', async () => {
   let tmp: string;
   let bin: string;
   let home: string;
 
-  beforeAll(() => {
-    tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-'));
-    bin = makeFixtureBin(tmp);
-    home = join(tmp, 'home');
+  beforeAll(async () => {
+    tmp = mkdtempSync((await join(tmpdir(), 'astamesh-gemini-')));
+    bin = (await makeFixtureBin(tmp));
+    home = (await join(tmp, 'home'));
     mkdirSync(home, { recursive: true });
   });
 
@@ -165,8 +165,8 @@ describe('GeminiCliService + fixture', () => {
     expect(before.loggedIn).toBe(false);
     expect(before.loginCommand).toContain(home);
 
-    mkdirSync(join(home, '.gemini'), { recursive: true });
-    writeFileSync(join(home, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
+    mkdirSync((await join(home, '.gemini')), { recursive: true });
+    writeFileSync((await join(home, '.gemini', 'oauth_creds.json')), '{"fixture":true}');
     const after = await svc.status();
     expect(after.loggedIn).toBe(true);
   });
@@ -176,7 +176,7 @@ describe('GeminiCliService + fixture', () => {
     const deltas: string[] = [];
     const result = await svc.runOnce('halo', { onDelta: (d) => deltas.push(d) });
     expect(result.text).toBe('Halo dari fixture Gemini.');
-    expect(deltas.join('')).toBe('Halo dari fixture Gemini.');
+    expect((await deltas.join(''))).toBe('Halo dari fixture Gemini.');
     expect(result.usage).toEqual({ tokensIn: 50, tokensOut: 7 });
     expect(result.sessionId).toBe('fixture-session');
   });
@@ -190,9 +190,9 @@ describe('GeminiCliService + fixture', () => {
   });
 
   it.runIf(process.platform === 'win32')('launches a Windows cmd shim from a path with spaces', async () => {
-    const dir = join(tmp, 'npm bin with spaces');
+    const dir = (await join(tmp, 'npm bin with spaces'));
     mkdirSync(dir, { recursive: true });
-    const shim = join(dir, 'gemini.cmd');
+    const shim = (await join(dir, 'gemini.cmd'));
     writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${FIXTURE_SRC}" %*\r\n`);
     const svc = makeService(shim, home, { GEMINI_FIXTURE_MODE: 'input' });
     expect((await svc.status()).installed).toBe(true);
@@ -204,8 +204,8 @@ describe('GeminiCliService + fixture', () => {
   });
 
   it.runIf(process.platform === 'win32')('timeout stops the CLI descendant of a cmd shim', async () => {
-    const shim = join(tmp, 'slow-gemini.cmd');
-    const logPath = join(tmp, 'cmd-timeout.jsonl');
+    const shim = (await join(tmp, 'slow-gemini.cmd'));
+    const logPath = (await join(tmp, 'cmd-timeout.jsonl'));
     writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${FIXTURE_SRC}" %*\r\n`);
     const svc = makeService(shim, home, { GEMINI_FIXTURE_MODE: 'slow', GEMINI_FIXTURE_LOG: logPath });
     const started = Date.now();
@@ -243,7 +243,7 @@ describe('GeminiCliService + fixture', () => {
     const svcQuota = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'quota' });
     await expect(svcQuota.runOnce('halo')).rejects.toMatchObject({ code: 'quota_exhausted' });
 
-    const svcMissing = makeService(join(tmp, 'tidak-ada-binary'), home);
+    const svcMissing = makeService((await join(tmp, 'tidak-ada-binary')), home);
     await expect(svcMissing.runOnce('halo')).rejects.toMatchObject({ code: 'not_installed' });
     const st = await svcMissing.status();
     expect(st.installed).toBe(false);
@@ -253,7 +253,7 @@ describe('GeminiCliService + fixture', () => {
   });
 
   it('antrean serial per HOME: dua run tidak tumpang tindih', async () => {
-    const logPath = join(tmp, 'fixture-log.jsonl');
+    const logPath = (await join(tmp, 'fixture-log.jsonl'));
     const svc = makeService(bin, home, { GEMINI_FIXTURE_MODE: 'slow', GEMINI_FIXTURE_LOG: logPath });
     const [a, b] = await Promise.all([svc.runOnce('satu'), svc.runOnce('dua')]);
     expect(a.text).toContain('lambat');
@@ -279,35 +279,37 @@ describe('GeminiCliService + fixture', () => {
 
 // ---------- unit: accounts manager ----------
 
-describe('GeminiAccountsManager', () => {
+describe('GeminiAccountsManager', async () => {
   it('adopsi sesi lama menjadi akun pertama bootstrap owner (idempotent)', async () => {
     const { openDb } = await import('../src/db.js');
     const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
-    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct-'));
+    const tmp = mkdtempSync((await join(tmpdir(), 'astamesh-gemini-acct-')));
     try {
-      const bin = makeFixtureBin(tmp);
-      const base = join(tmp, 'gemini-cli-home');
-      mkdirSync(join(base, '.gemini'), { recursive: true });
-      writeFileSync(join(base, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
-      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const bin = (await makeFixtureBin(tmp));
+      const base = (await join(tmp, 'gemini-cli-home'));
+      mkdirSync((await join(base, '.gemini')), { recursive: true });
+      writeFileSync((await join(base, '.gemini', 'oauth_creds.json')), '{"fixture":true}');
+      const db = (await openDb((await join(tmp, 't.db')), { ownerPassphrase: 'uji' }));
       const { bootstrapOwnerId } = await import('../src/db.js');
-      const ownerId = bootstrapOwnerId(db)!;
+      const ownerId = (await bootstrapOwnerId(db))!;
       const svc = makeService(bin, base);
       const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: ownerId });
+      await mgr.ready;
 
       const accounts = await mgr.listAccounts(ownerId);
       expect(accounts).toHaveLength(1);
       expect(accounts[0].label).toBe('Akun utama');
       expect(accounts[0].status.loggedIn).toBe(true);
-      expect(accounts[0].status.homeDir).toBe(join(base, accounts[0].id));
-      expect(existsSync(join(base, '.gemini'))).toBe(false);
-      expect(mgr.homeDirForAccount(accounts[0].id)).toBe(accounts[0].status.homeDir);
-      expect(mgr.defaultHomeDir()).toBe(accounts[0].status.homeDir);
+      expect(accounts[0].status.homeDir).toBe((await join(base, accounts[0].id)));
+      expect(existsSync((await join(base, '.gemini')))).toBe(false);
+      expect((await mgr.homeDirForAccount(accounts[0].id))).toBe(accounts[0].status.homeDir);
+      expect((await mgr.defaultHomeDir())).toBe(accounts[0].status.homeDir);
 
       // Boot kedua tidak mengadopsi ulang.
       const mgr2 = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: ownerId });
+      await mgr2.ready;
       expect(await mgr2.listAccounts(ownerId)).toHaveLength(1);
-      db.close();
+      (await db.close());
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -316,27 +318,27 @@ describe('GeminiAccountsManager', () => {
   it('dua akun per user terpisah; scope user menolak akun asing', async () => {
     const { openDb } = await import('../src/db.js');
     const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
-    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct2-'));
+    const tmp = mkdtempSync((await join(tmpdir(), 'astamesh-gemini-acct2-')));
     try {
-      const bin = makeFixtureBin(tmp);
-      const base = join(tmp, 'gemini-cli-home');
-      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const bin = (await makeFixtureBin(tmp));
+      const base = (await join(tmp, 'gemini-cli-home'));
+      const db = (await openDb((await join(tmp, 't.db')), { ownerPassphrase: 'uji' }));
       const svc = makeService(bin, base);
       const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: null });
 
       const a1 = await mgr.createAccount('Satu', 'user-a');
       const a2 = await mgr.createAccount('Dua', 'user-a');
       expect(a1.id).not.toBe(a2.id);
-      expect(a1.status.homeDir).toBe(join(base, a1.id));
-      expect(a2.status.homeDir).toBe(join(base, a2.id));
+      expect(a1.status.homeDir).toBe((await join(base, a1.id)));
+      expect(a2.status.homeDir).toBe((await join(base, a2.id)));
       expect(await mgr.listAccounts('user-a')).toHaveLength(2);
       expect(await mgr.listAccounts('user-b')).toHaveLength(0);
       expect(await mgr.getAccount(a1.id, 'user-b')).toBeNull();
       expect(await mgr.statusOf(a1.id, 'user-b')).toBeNull();
-      expect(mgr.deleteAccount(a1.id, 'user-b')).toBe(false);
-      expect(mgr.deleteAccount(a1.id, 'user-a')).toBe(true);
+      expect((await mgr.deleteAccount(a1.id, 'user-b'))).toBe(false);
+      expect((await mgr.deleteAccount(a1.id, 'user-a'))).toBe(true);
       expect(existsSync(a1.status.homeDir)).toBe(false);
-      db.close();
+      (await db.close());
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -346,21 +348,21 @@ describe('GeminiAccountsManager', () => {
     const { openDb } = await import('../src/db.js');
     const { GeminiAccountsManager } = await import('../src/gemini-accounts.js');
     const { GeminiCliBrain } = await import('../src/brains/gemini-cli.js');
-    const tmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-acct3-'));
+    const tmp = mkdtempSync((await join(tmpdir(), 'astamesh-gemini-acct3-')));
     try {
-      const bin = makeFixtureBin(tmp);
-      const base = join(tmp, 'gemini-cli-home');
-      const db = openDb(join(tmp, 't.db'), { ownerPassphrase: 'uji' });
+      const bin = (await makeFixtureBin(tmp));
+      const base = (await join(tmp, 'gemini-cli-home'));
+      const db = (await openDb((await join(tmp, 't.db')), { ownerPassphrase: 'uji' }));
       const svc = makeService(bin, base);
       const mgr = new GeminiAccountsManager(db, svc, { baseDir: base, legacyOwnerId: null });
       const a1 = await mgr.createAccount('Satu', 'user-a');
       const a2 = await mgr.createAccount('Dua', 'user-a');
       const brain = new GeminiCliBrain({ accountId: a2.id }, svc, db, mgr);
-      expect(brain.resolveHomeDir()).toBe(a2.status.homeDir);
-      expect(brain.resolveHomeDir()).not.toBe(a1.status.homeDir);
+      expect((await brain.resolveHomeDir())).toBe(a2.status.homeDir);
+      expect((await brain.resolveHomeDir())).not.toBe(a1.status.homeDir);
       const legacy = new GeminiCliBrain({}, svc, db, mgr);
-      expect(legacy.resolveHomeDir()).toBe(base);
-      db.close();
+      expect((await legacy.resolveHomeDir())).toBe(base);
+      (await db.close());
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -408,23 +410,23 @@ function messageTextOf(m: { parts?: { type: string; text?: string }[] }): string
 }
 
 beforeAll(async () => {
-  e2eTmp = mkdtempSync(join(tmpdir(), 'astamesh-gemini-e2e-'));
-  const bin = makeFixtureBin(e2eTmp);
-  const home = join(e2eTmp, 'home');
-  mkdirSync(join(home, '.gemini'), { recursive: true });
-  writeFileSync(join(home, '.gemini', 'oauth_creds.json'), '{"fixture":true}');
-  modeFile = join(e2eTmp, 'mode.txt');
+  e2eTmp = mkdtempSync((await join(tmpdir(), 'astamesh-gemini-e2e-')));
+  const bin = (await makeFixtureBin(e2eTmp));
+  const home = (await join(e2eTmp, 'home'));
+  mkdirSync((await join(home, '.gemini')), { recursive: true });
+  writeFileSync((await join(home, '.gemini', 'oauth_creds.json')), '{"fixture":true}');
+  modeFile = (await join(e2eTmp, 'mode.txt'));
   writeFileSync(modeFile, 'ok');
 
-  built = buildApp({
-    dbPath: join(e2eTmp, 'test.db'),
-    passphrase: 'uji-pass',
-    geminiCli: {
-      command: bin,
-      homeDir: home,
-      env: { ...process.env, GEMINI_FIXTURE_MODE_FILE: modeFile },
-    },
-  });
+  built = (await buildApp({
+      dbPath: (await join(e2eTmp, 'test.db')),
+      passphrase: 'uji-pass',
+      geminiCli: {
+        command: bin,
+        homeDir: home,
+        env: { ...process.env, GEMINI_FIXTURE_MODE_FILE: modeFile },
+      },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -439,7 +441,7 @@ afterAll(async () => {
   if (e2eTmp) rmSync(e2eTmp, { recursive: true, force: true });
 });
 
-describe('E2E fixture gemini-cli', () => {
+describe('E2E fixture gemini-cli', async () => {
   it('endpoint akun menolak tanpa sesi dan token agent; user biasa mengelola akunnya sendiri', async () => {
     const noAuth = await api('GET', '/api/gemini-cli/accounts');
     expect(noAuth.status).toBe(401);
@@ -601,8 +603,8 @@ describe('E2E fixture gemini-cli', () => {
         );
         return found ?? null;
       });
-      expect(messageTextOf(reply)).toContain(`HOME:${a2.json.account.status.homeDir}`);
-      expect(messageTextOf(reply)).not.toContain(`HOME:${a1.json.account.status.homeDir}`);
+      expect((await messageTextOf(reply))).toContain(`HOME:${a2.json.account.status.homeDir}`);
+      expect((await messageTextOf(reply))).not.toContain(`HOME:${a1.json.account.status.homeDir}`);
     } finally {
       writeFileSync(modeFile, 'ok');
     }
@@ -628,7 +630,7 @@ describe('E2E fixture gemini-cli', () => {
         );
         return found ?? null;
       });
-      expect(messageTextOf(errMsg)).toContain('Edit agent');
+      expect((await messageTextOf(errMsg))).toContain('Edit agent');
     } finally {
       writeFileSync(modeFile, 'ok');
     }

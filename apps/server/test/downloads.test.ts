@@ -12,13 +12,13 @@ let built: BuiltApp;
 let base: string;
 let dir: string;
 
-function writeManifest(manifest: unknown): void {
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+async function writeManifest(manifest: unknown): Promise<void> {
+  writeFileSync((await join(dir, 'manifest.json')), JSON.stringify(manifest));
 }
 
 beforeAll(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'astamesh-downloads-'));
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass', downloadsDir: dir });
+  dir = mkdtempSync((await join(tmpdir(), 'astamesh-downloads-')));
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass', downloadsDir: dir }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -29,7 +29,7 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe('unduhan aplikasi', () => {
+describe('unduhan aplikasi', async () => {
   it('manifest tidak ada → versi null dan daftar kosong', async () => {
     const res = await fetch(`${base}/api/downloads`);
     expect(res.status).toBe(200);
@@ -37,25 +37,25 @@ describe('unduhan aplikasi', () => {
   });
 
   it('manifest rusak → kosong, bukan error', async () => {
-    writeFileSync(join(dir, 'manifest.json'), '{bukan json');
+    writeFileSync((await join(dir, 'manifest.json')), '{bukan json');
     const res = await fetch(`${base}/api/downloads`);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ version: null, files: [] });
   });
 
   it('manifest valid → url + ukuran nyata dari filesystem', async () => {
-    writeFileSync(join(dir, 'AstaMesh-0.7.0-tauri-setup.exe'), EXE_BODY);
-    writeFileSync(join(dir, 'AstaMesh-0.7.0-debug.apk'), APK_BODY);
-    writeManifest({
-      version: '0.7.0',
-      files: [
-        // size sengaja salah — harus diganti ukuran nyata di disk.
-        { platform: 'windows', label: 'Windows', file: 'AstaMesh-0.7.0-tauri-setup.exe', size: 1 },
-        { platform: 'android', label: 'Android', file: 'AstaMesh-0.7.0-debug.apk' },
-        // file tidak ada di disk → entri dilewati.
-        { platform: 'linux-deb', label: 'Linux .deb', file: 'AstaMesh-0.7.0-amd64.deb' },
-      ],
-    });
+    writeFileSync((await join(dir, 'AstaMesh-0.7.0-tauri-setup.exe')), EXE_BODY);
+    writeFileSync((await join(dir, 'AstaMesh-0.7.0-debug.apk')), APK_BODY);
+    (await writeManifest({
+            version: '0.7.0',
+            files: [
+              // size sengaja salah — harus diganti ukuran nyata di disk.
+              { platform: 'windows', label: 'Windows', file: 'AstaMesh-0.7.0-tauri-setup.exe', size: 1 },
+              { platform: 'android', label: 'Android', file: 'AstaMesh-0.7.0-debug.apk' },
+              // file tidak ada di disk → entri dilewati.
+              { platform: 'linux-deb', label: 'Linux .deb', file: 'AstaMesh-0.7.0-amd64.deb' },
+            ],
+          }));
     const res = await fetch(`${base}/api/downloads`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { version: string; files: { platform: string; size: number; url: string }[] };
@@ -72,9 +72,9 @@ describe('unduhan aplikasi', () => {
   it('unduh file terdaftar → attachment + content-type + isi utuh', async () => {
     const res = await fetch(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`);
     expect(res.status).toBe(200);
-    expect(res.headers.get('content-disposition')).toBe('attachment; filename="AstaMesh-0.7.0-tauri-setup.exe"');
-    expect(res.headers.get('content-type')).toBe('application/octet-stream');
-    expect(res.headers.get('content-length')).toBe(String(EXE_BODY.length));
+    expect((await res.headers.get('content-disposition'))).toBe('attachment; filename="AstaMesh-0.7.0-tauri-setup.exe"');
+    expect((await res.headers.get('content-type'))).toBe('application/octet-stream');
+    expect((await res.headers.get('content-length'))).toBe(String(EXE_BODY.length));
     expect(Buffer.from(await res.arrayBuffer())).toEqual(EXE_BODY);
   });
 
@@ -83,7 +83,7 @@ describe('unduhan aplikasi', () => {
       headers: { range: 'bytes=2-5' },
     });
     expect(res.status).toBe(206);
-    expect(res.headers.get('content-range')).toBe(`bytes 2-5/${EXE_BODY.length}`);
+    expect((await res.headers.get('content-range'))).toBe(`bytes 2-5/${EXE_BODY.length}`);
     expect(Buffer.from(await res.arrayBuffer())).toEqual(EXE_BODY.subarray(2, 6));
   });
 
@@ -95,7 +95,7 @@ describe('unduhan aplikasi', () => {
   });
 
   it('file tak terdaftar di manifest → 404 walau ada di disk', async () => {
-    writeFileSync(join(dir, 'rahasia.txt'), 'jangan bocor');
+    writeFileSync((await join(dir, 'rahasia.txt')), 'jangan bocor');
     const res = await fetch(`${base}/downloads/rahasia.txt`);
     expect(res.status).toBe(404);
   });
@@ -112,19 +112,19 @@ describe('unduhan aplikasi', () => {
     }
   });
 
-  it('entri manifest dengan nama file traversal ditolak skema', () => {
-    writeManifest({
-      version: '9.9.9',
-      files: [{ platform: 'windows', label: 'Jahat', file: '../public.db' }],
-    });
-    expect(readDownloads(dir)).toEqual({ version: null, files: [] });
+  it('entri manifest dengan nama file traversal ditolak skema', async () => {
+    (await writeManifest({
+            version: '9.9.9',
+            files: [{ platform: 'windows', label: 'Jahat', file: '../public.db' }],
+          }));
+    expect((await readDownloads(dir))).toEqual({ version: null, files: [] });
   });
 
-  it('platform tak dikenal di manifest → manifest dianggap rusak', () => {
-    writeManifest({
-      version: '9.9.9',
-      files: [{ platform: 'ios', label: 'iOS', file: 'AstaMesh.ipa' }],
-    });
-    expect(readDownloads(dir)).toEqual({ version: null, files: [] });
+  it('platform tak dikenal di manifest → manifest dianggap rusak', async () => {
+    (await writeManifest({
+            version: '9.9.9',
+            files: [{ platform: 'ios', label: 'iOS', file: 'AstaMesh.ipa' }],
+          }));
+    expect((await readDownloads(dir))).toEqual({ version: null, files: [] });
   });
 });

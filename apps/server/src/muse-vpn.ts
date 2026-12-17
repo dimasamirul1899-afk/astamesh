@@ -117,9 +117,9 @@ export class MuseVpn {
       // WireShade 1.1.2 exposes its TCP server but close() only stops new accepts.
       const listener = (bridge as typeof bridge & { server: Server }).server;
       const { port } = listener.address() as AddressInfo;
-      listener.on('connection', socket => {
+      listener.on('connection', async socket => {
         sockets.add(socket);
-        socket.once('close', () => sockets.delete(socket));
+        socket.once('close', async () => sockets.delete(socket));
       });
       let closed = false;
       return {
@@ -127,7 +127,7 @@ export class MuseVpn {
         async close() {
           if (closed) return;
           closed = true;
-          bridge.close();
+          (await bridge.close());
           for (const socket of sockets) socket.destroy();
           await release();
         },

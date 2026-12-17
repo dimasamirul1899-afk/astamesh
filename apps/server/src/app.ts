@@ -35,16 +35,16 @@ async function registerStatic(app: FastifyInstance): Promise<void> {
   ].filter((p): p is string => !!p);
   const dist = candidates.find((p) => existsSync(join(p, 'index.html')));
   if (!dist) return;
-  app.get('/*', async (req, reply) => {
-    const url = (req.url ?? '/').split('?')[0];
-    if (url.startsWith('/api/') || url === '/ws') return reply.code(404).send({ error: 'not_found' });
-    const rel = normalize(url).replace(/^([/\\])+/, '');
-    const file = join(dist, rel);
-    if (rel && file.startsWith(dist) && existsSync(file) && extname(file)) {
-      return reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').send(readFileSync(file));
-    }
-    return reply.header('content-type', MIME['.html']).send(readFileSync(join(dist, 'index.html')));
-  });
+  (await app.get('/*', async (req, reply) => {
+        const url = (req.url ?? '/').split('?')[0];
+        if (url.startsWith('/api/') || url === '/ws') return (await reply.code(404).send({ error: 'not_found' }));
+        const rel = normalize(url).replace(/^([/\\])+/, '');
+        const file = (await join(dist, rel));
+        if (rel && file.startsWith(dist) && existsSync(file) && extname(file)) {
+          return (await reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').send(readFileSync(file)));
+        }
+        return (await reply.header('content-type', MIME['.html']).send(readFileSync((await join(dist, 'index.html')))));
+      }));
 }
 
 export interface AppOptions {
@@ -99,10 +99,10 @@ export interface BuiltApp {
   close: () => Promise<void>;
 }
 
-export function buildApp(opts: AppOptions): BuiltApp {
-  const db = openDb(opts.dbPath, { ownerPassphrase: opts.passphrase });
-  const vault = Vault.open(db, opts.passphrase);
-  ensureUserAgent(db);
+export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
+  const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase }));
+  const vault = (await Vault.open(db, opts.passphrase));
+  (await ensureUserAgent(db));
 
   const app = Fastify({ logger: opts.logger ?? false });
   // CORS: token-authenticated local-first engine; allow browser/Electron/Capacitor
@@ -115,7 +115,7 @@ export function buildApp(opts: AppOptions): BuiltApp {
       reply.header('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       reply.header('vary', 'Origin');
     }
-    if (req.method === 'OPTIONS') return reply.code(204).send();
+    if (req.method === 'OPTIONS') return (await reply.code(204).send());
   });
   // Serve the built SPA same-origin when present (web deployment + Electron sidecar).
   void registerStatic(app);
@@ -135,13 +135,13 @@ export function buildApp(opts: AppOptions): BuiltApp {
     }
   });
   let ws: WsHub | null = null;
-  const emit = (ev: ClientEvent, workspaceId?: string) => ws?.broadcast(ev, workspaceId);
+  const emit = async (ev: ClientEvent, workspaceId?: string) => (await ws?.broadcast(ev, workspaceId));
   const profileRoot =
     opts.muse?.profileRoot ??
     process.env.ASTAMESH_MUSE_PROFILE_ROOT ??
     (opts.dbPath === ':memory:'
-      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-muse-profiles')
-      : join(dirname(opts.dbPath), 'muse-profiles'));
+      ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-muse-profiles'))
+      : (await join(dirname(opts.dbPath), 'muse-profiles')));
   const muse = new MuseSessionManager(db, vault, {
     profileRoot,
     baseUrl: opts.muse?.baseUrl,
@@ -159,8 +159,8 @@ export function buildApp(opts: AppOptions): BuiltApp {
     opts.geminiCli?.homeDir ??
     process.env.ASTAMESH_GEMINI_CLI_HOME ??
     (opts.dbPath === ':memory:'
-      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-gemini-cli-home')
-      : join(dirname(opts.dbPath), 'gemini-cli-home'));
+      ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-gemini-cli-home'))
+      : (await join(dirname(opts.dbPath), 'gemini-cli-home')));
   const geminiCli = new GeminiCliService({
     command: opts.geminiCli?.command ?? process.env.ASTAMESH_GEMINI_CLI_COMMAND,
     homeDir: geminiCliHome,
@@ -168,22 +168,24 @@ export function buildApp(opts: AppOptions): BuiltApp {
   });
   const geminiAccounts = new GeminiAccountsManager(db, geminiCli, {
     baseDir: geminiCliHome,
-    legacyOwnerId: bootstrapOwnerId(db),
+    legacyOwnerId: (await bootstrapOwnerId(db)),
   });
+  await muse.ready;
+  await geminiAccounts.ready;
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
-  astac.start();
+  (await astac.start());
   const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac);
-  const devices = new DeviceHub(db, (userId, ev) => ws?.sendToUser(userId, ev));
-  const mailer = opts.mailer ?? createMailer(db, { log: (msg) => app.log.info(msg) });
+  const devices = new DeviceHub(db, async (userId, ev) => (await ws?.sendToUser(userId, ev)));
+  const mailer = opts.mailer ?? (await createMailer(db, { log: (msg) => app.log.info(msg) }));
   const turnstile = opts.turnstile ?? createTurnstile();
   const googleAuth: GoogleAuthService = createGoogleAuth(opts.googleAuth);
   const downloadsDir =
     opts.downloadsDir ??
     process.env.ASTAMESH_DOWNLOADS_DIR ??
     (opts.dbPath === ':memory:'
-      ? join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads')
-      : join(dirname(opts.dbPath), 'downloads'));
-  registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac });
+      ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads'))
+      : (await join(dirname(opts.dbPath), 'downloads')));
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin);
 
   return {
@@ -199,14 +201,14 @@ export function buildApp(opts: AppOptions): BuiltApp {
     devices,
     astac,
     close: async () => {
-      astac.stop();
-      devices.close();
+      (await astac.stop());
+      (await devices.close());
       // Hub ditunggu: sesi login jarak jauh (browser + verifikasi)
       // harus selesai sebelum Muse dan DB ditutup.
       await ws?.close();
       await muse.closeAll();
       await app.close();
-      db.close();
+      (await db.close());
     },
   };
 }

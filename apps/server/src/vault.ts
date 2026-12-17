@@ -14,8 +14,8 @@ export class Vault {
   }
 
   /** Initialize or unlock the vault. Throws on wrong passphrase. */
-  static open(db: Db, passphrase: string): Vault {
-    const saltRow = db.prepare("SELECT value FROM meta WHERE key = 'vault_salt'").get() as
+  static async open(db: Db, passphrase: string): Promise<Vault> {
+    const saltRow = (await db.get("SELECT value FROM meta WHERE key = 'vault_salt'")) as
       | { value: string }
       | undefined;
     let salt: Buffer;
@@ -23,25 +23,23 @@ export class Vault {
       salt = Buffer.from(saltRow.value, 'base64');
     } else {
       salt = randomBytes(16);
-      db.prepare("INSERT INTO meta (key, value) VALUES ('vault_salt', ?)").run(salt.toString('base64'));
+      (await db.run("INSERT INTO meta (key, value) VALUES ('vault_salt', ?)", [salt.toString('base64')]));
     }
     const key = scryptSync(passphrase, salt, 32);
     const vault = new Vault(key);
-    const verifierRow = db.prepare("SELECT value FROM meta WHERE key = 'vault_verifier'").get() as
+    const verifierRow = (await db.get("SELECT value FROM meta WHERE key = 'vault_verifier'")) as
       | { value: string }
       | undefined;
     if (verifierRow) {
       let ok = false;
       try {
-        ok = vault.decrypt(verifierRow.value) === VERIFIER_PLAINTEXT;
+        ok = (await vault.decrypt(verifierRow.value)) === VERIFIER_PLAINTEXT;
       } catch {
         ok = false;
       }
       if (!ok) throw new Error('passphrase salah');
     } else {
-      db.prepare("INSERT INTO meta (key, value) VALUES ('vault_verifier', ?)").run(
-        vault.encrypt(VERIFIER_PLAINTEXT),
-      );
+      (await db.run("INSERT INTO meta (key, value) VALUES ('vault_verifier', ?)", [vault.encrypt(VERIFIER_PLAINTEXT)]));
     }
     return vault;
   }
@@ -61,35 +59,29 @@ export class Vault {
     return Buffer.concat([decipher.update(Buffer.from(encB, 'base64')), decipher.final()]).toString('utf8');
   }
 
-  setSecret(db: Db, agentId: string | null, name: string, value: string): void {
-    db.prepare(
-      `INSERT INTO secrets (id, agent_id, name, ciphertext, created_at)
+  async setSecret(db: Db, agentId: string | null, name: string, value: string): Promise<void> {
+    (await db.run(`INSERT INTO secrets (id, agent_id, name, ciphertext, created_at)
        VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext`,
-    ).run(`${agentId ?? 'global'}:${name}`, agentId, name, this.encrypt(value), new Date().toISOString());
+       ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext`, [`${agentId ?? 'global'}:${name}`, agentId, name, this.encrypt(value), new Date().toISOString()]));
   }
 
-  deleteSecret(db: Db, agentId: string | null, name: string): void {
-    db.prepare('DELETE FROM secrets WHERE agent_id IS ? AND name = ?').run(agentId, name);
+  async deleteSecret(db: Db, agentId: string | null, name: string): Promise<void> {
+    (await db.run('DELETE FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name]));
   }
 
-  getSecret(db: Db, agentId: string | null, name: string): string | null {
-    const row = db
-      .prepare('SELECT ciphertext FROM secrets WHERE agent_id IS ? AND name = ?')
-      .get(agentId, name) as { ciphertext: string } | undefined;
+  async getSecret(db: Db, agentId: string | null, name: string): Promise<string | null> {
+    const row = (await db.get('SELECT ciphertext FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name])) as { ciphertext: string } | undefined;
     if (!row) return null;
     try {
-      return this.decrypt(row.ciphertext);
+      return (await this.decrypt(row.ciphertext));
     } catch {
       return null;
     }
   }
 
   /** Existence check without decrypting — for write-only key UI state. */
-  hasSecret(db: Db, agentId: string | null, name: string): boolean {
-    const row = db
-      .prepare('SELECT 1 AS ok FROM secrets WHERE agent_id IS ? AND name = ?')
-      .get(agentId, name) as { ok: number } | undefined;
+  async hasSecret(db: Db, agentId: string | null, name: string): Promise<boolean> {
+    const row = (await db.get('SELECT 1 AS ok FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name])) as { ok: number } | undefined;
     return row !== undefined;
   }
 }

@@ -31,7 +31,7 @@ async function api<T = Record<string, unknown>>(
 }
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -106,7 +106,7 @@ describe('auth', () => {
   });
 });
 
-describe('multi-agent conversation over WS', () => {
+describe('multi-agent conversation over WS', async () => {
   it('two mock agents reply in sequence with streaming deltas', async () => {
     const events: ClientEvent[] = [];
     const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?token=${ownerToken}`);
@@ -115,7 +115,7 @@ describe('multi-agent conversation over WS', () => {
       ws.on('error', reject);
     });
     ws.on('message', (data) => events.push(JSON.parse(String(data)) as ClientEvent));
-    ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
+    (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
 
     const posted = await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, {
       text: '@alpha mulai',
@@ -123,7 +123,7 @@ describe('multi-agent conversation over WS', () => {
     expect(posted.status).toBe(201);
     await built.hub.whenIdle(roomId);
     await new Promise((r) => setTimeout(r, 100));
-    ws.close();
+    (await ws.close());
 
     const created = events.filter(
       (e): e is Extract<ClientEvent, { type: 'message.created' }> => e.type === 'message.created',
@@ -147,7 +147,7 @@ describe('multi-agent conversation over WS', () => {
   });
 });
 
-describe('handoff ask roll-up', () => {
+describe('handoff ask roll-up', async () => {
   it('completes exactly once and posts a directed roll-up', async () => {
     const res = await api<{ handoff: { id: string; status: string } }>(
       'POST',
@@ -231,7 +231,7 @@ describe('memory over API', () => {
   });
 });
 
-describe('approval flow for risky action', () => {
+describe('approval flow for risky action', async () => {
   it('global memory write waits for approval, then executes exactly once', async () => {
     await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@alpha global' });
     await built.hub.whenIdle(roomId);
@@ -270,7 +270,7 @@ describe('approval flow for risky action', () => {
   });
 });
 
-describe('quota guard', () => {
+describe('quota guard', async () => {
   it('agent with exhausted quota does not run', async () => {
     await api('POST', `/api/agents/${agentB}/quota`, ownerToken, { remaining: 0, source: 'manual' });
     const before = await api<{ messages: unknown[] }>(

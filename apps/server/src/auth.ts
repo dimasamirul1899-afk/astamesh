@@ -10,8 +10,8 @@ import { bootstrapOwnerId, type Db } from './db.js';
  * engine mendaftar akun kedua (mis. akun uji) dan tetap butuh akses
  * brain Sesi Muse / Gemini CLI yang khusus owner engine.
  */
-export function isEngineOwnerUser(db: Db, user: { id: string; email: string }): boolean {
-  if (user.id === bootstrapOwnerId(db)) return true;
+export async function isEngineOwnerUser(db: Db, user: { id: string; email: string }): Promise<boolean> {
+  if (user.id === (await bootstrapOwnerId(db))) return true;
   const allow = (process.env.ASTAMESH_ENGINE_OWNER_EMAILS ?? '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
@@ -25,12 +25,10 @@ export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function issueToken(db: Db, agentId: string, scopes: string[]): string {
+export async function issueToken(db: Db, agentId: string, scopes: string[]): Promise<string> {
   const token = `am_${randomBytes(24).toString('base64url')}`;
-  const agent = getAgent(db, agentId);
-  db.prepare(
-    'INSERT INTO api_tokens (id, workspace_id, agent_id, token_hash, scopes, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
-  ).run(uuidv7(), agent?.workspaceId ?? null, agentId, hashToken(token), JSON.stringify(scopes), nowIso());
+  const agent = (await getAgent(db, agentId));
+  (await db.run('INSERT INTO api_tokens (id, workspace_id, agent_id, token_hash, scopes, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)', [uuidv7(), agent?.workspaceId ?? null, agentId, hashToken(token), JSON.stringify(scopes), nowIso()]));
   return token;
 }
 
@@ -50,15 +48,15 @@ export interface AuthContext {
   viaApiToken: boolean;
 }
 
-export function authenticate(db: Db, token: string | undefined): AuthContext | null {
+export async function authenticate(db: Db, token: string | undefined): Promise<AuthContext | null> {
   if (!token) return null;
 
   // 1) User session token (email login).
-  const session = getSessionByToken(db, token);
+  const session = (await getSessionByToken(db, token));
   if (session) {
-    const user = getUserById(db, session.userId);
+    const user = (await getUserById(db, session.userId));
     if (!user) return null;
-    const info = sessionInfo(db, user, session.activeWorkspaceId);
+    const info = (await sessionInfo(db, user, session.activeWorkspaceId));
     if (!info) return null;
     return {
       userId: user.id,
@@ -70,17 +68,15 @@ export function authenticate(db: Db, token: string | undefined): AuthContext | n
       agentId: info.agentId,
       scopes: ['*'],
       isOwner: info.role === 'owner',
-      isEngineOwner: isEngineOwnerUser(db, user),
+      isEngineOwner: (await isEngineOwnerUser(db, user)),
       viaApiToken: false,
     };
   }
 
   // 2) Agent API token (external agents / legacy login tokens).
-  const row = db
-    .prepare('SELECT agent_id, scopes FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL')
-    .get(hashToken(token)) as { agent_id: string; scopes: string } | undefined;
+  const row = (await db.get('SELECT agent_id, scopes FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL', [hashToken(token)])) as { agent_id: string; scopes: string } | undefined;
   if (!row) return null;
-  const agent = getAgent(db, row.agent_id);
+  const agent = (await getAgent(db, row.agent_id));
   if (!agent) return null;
   let scopes: string[] = [];
   try {
@@ -88,8 +84,8 @@ export function authenticate(db: Db, token: string | undefined): AuthContext | n
   } catch {
     scopes = [];
   }
-  const user = agent.userId ? getUserById(db, agent.userId) : null;
-  const membership = user ? getMembership(db, agent.workspaceId, user.id) : null;
+  const user = agent.userId ? (await getUserById(db, agent.userId)) : null;
+  const membership = user ? (await getMembership(db, agent.workspaceId, user.id)) : null;
   const role: WorkspaceRole = membership?.role ?? 'member';
   return {
     userId: user?.id ?? '',
@@ -101,18 +97,18 @@ export function authenticate(db: Db, token: string | undefined): AuthContext | n
     agentId: agent.id,
     scopes,
     isOwner: agent.kind === 'human' && role === 'owner',
-    isEngineOwner: user !== null && isEngineOwnerUser(db, user),
+    isEngineOwner: user !== null && (await isEngineOwnerUser(db, user)),
     viaApiToken: true,
   };
 }
 
-export function revokeToken(db: Db, tokenId: string): boolean {
-  const res = db.prepare('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(nowIso(), tokenId);
+export async function revokeToken(db: Db, tokenId: string): Promise<boolean> {
+  const res = (await db.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', [nowIso(), tokenId]));
   return Number(res.changes) > 0;
 }
 
-export function revokeAgentTokens(db: Db, agentId: string): void {
-  db.prepare('UPDATE api_tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL').run(nowIso(), agentId);
+export async function revokeAgentTokens(db: Db, agentId: string): Promise<void> {
+  (await db.run('UPDATE api_tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL', [nowIso(), agentId]));
 }
 
 // ---------- login/register rate limit (in-memory) ----------
@@ -121,7 +117,7 @@ const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX_FAILURES = 10;
 const failures = new Map<string, { count: number; resetAt: number }>();
 
-export function rateLimitExceeded(key: string): boolean {
+export async function rateLimitExceeded(key: string): Promise<boolean> {
   const entry = failures.get(key);
   if (!entry) return false;
   if (Date.now() > entry.resetAt) {
@@ -131,7 +127,7 @@ export function rateLimitExceeded(key: string): boolean {
   return entry.count >= RATE_MAX_FAILURES;
 }
 
-export function recordAuthFailure(key: string): void {
+export async function recordAuthFailure(key: string): Promise<void> {
   const now = Date.now();
   const entry = failures.get(key);
   if (!entry || now > entry.resetAt) {
@@ -141,7 +137,7 @@ export function recordAuthFailure(key: string): void {
   entry.count += 1;
 }
 
-export function clearAuthFailures(key: string): void {
+export async function clearAuthFailures(key: string): Promise<void> {
   failures.delete(key);
 }
 
@@ -153,7 +149,7 @@ const requestCounts = new Map<string, { count: number; resetAt: number }>();
  * Count one request against `key`; returns true when the caller is over the
  * limit (and should be rejected with 429).
  */
-export function requestLimited(key: string, max: number, windowMs: number): boolean {
+export async function requestLimited(key: string, max: number, windowMs: number): Promise<boolean> {
   const now = Date.now();
   const entry = requestCounts.get(key);
   if (!entry || now > entry.resetAt) {

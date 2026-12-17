@@ -34,7 +34,7 @@ function listen(server: NetServer | HttpServer): Promise<number> {
 async function scriptedServer(onSocket: (s: Socket) => void): Promise<{ port: number; close: () => void }> {
   const server = createNetServer((s) => { s.on('error', () => {}); onSocket(s); });
   const port = await listen(server);
-  return { port, close: () => server.close() };
+  return { port, close: async () => (await server.close()) };
 }
 
 const codeOf = async (p: Promise<unknown>): Promise<string> => {
@@ -68,28 +68,28 @@ describe('parse port default env proxy', () => {
   });
 });
 
-describe('siklus hidup CONNECT HTTP', () => {
+describe('siklus hidup CONNECT HTTP', async () => {
   it('EOF dini sebelum respons: gagal cepat proxy_unreachable', async () => {
     const fx = await scriptedServer((s) => s.end());
     const started = Date.now();
     await expect(codeOf(connectThroughProxy(httpProxy(fx.port), 'echo.test', 443))).resolves.toBe('proxy_unreachable');
     expect(Date.now() - started).toBeLessThan(3000);
-    fx.close();
+    (await fx.close());
   });
 
   it('soket dihancurkan sebelum respons: proxy_unreachable', async () => {
     const fx = await scriptedServer((s) => s.destroy());
     await expect(codeOf(connectThroughProxy(httpProxy(fx.port), 'echo.test', 443))).resolves.toBe('proxy_unreachable');
-    fx.close();
+    (await fx.close());
   });
 
   it('status non-200: proxy_unreachable; 407: proxy_auth_failed', async () => {
     const fx502 = await scriptedServer((s) => s.on('data', () => s.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')));
     await expect(codeOf(connectThroughProxy(httpProxy(fx502.port), 'echo.test', 443))).resolves.toBe('proxy_unreachable');
-    fx502.close();
+    (await fx502.close());
     const fx407 = await scriptedServer((s) => s.on('data', () => s.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n')));
     await expect(codeOf(connectThroughProxy(httpProxy(fx407.port), 'echo.test', 443))).resolves.toBe('proxy_auth_failed');
-    fx407.close();
+    (await fx407.close());
   });
 
   it('header parsial lalu diam: deadline absolut menolak', async () => {
@@ -97,13 +97,13 @@ describe('siklus hidup CONNECT HTTP', () => {
     const started = Date.now();
     await expect(codeOf(connectThroughProxy(httpProxy(fx.port), 'echo.test', 443, { timeoutMs: 300 }))).resolves.toBe('proxy_unreachable');
     expect(Date.now() - started).toBeLessThan(3000);
-    fx.close();
+    (await fx.close());
   });
 
   it('header melebihi batas: proxy_unreachable', async () => {
     const fx = await scriptedServer((s) => s.on('data', () => s.write(Buffer.alloc(20_000, 0x61))));
     await expect(codeOf(connectThroughProxy(httpProxy(fx.port), 'echo.test', 443))).resolves.toBe('proxy_unreachable');
-    fx.close();
+    (await fx.close());
   });
 
   it('byte setelah header selamat sebagai data tunnel', async () => {
@@ -118,7 +118,7 @@ describe('siklus hidup CONNECT HTTP', () => {
     });
     expect(received).toContain('HELLO-TUNNEL');
     socket.destroy();
-    fx.close();
+    (await fx.close());
   });
 
   it('error tidak membocorkan kredensial', async () => {
@@ -127,7 +127,7 @@ describe('siklus hidup CONNECT HTTP', () => {
     expect(err).toBeInstanceOf(ProxyError);
     expect((err as Error).message).not.toContain('p1');
     expect((err as Error).message).not.toContain('u1');
-    fx.close();
+    (await fx.close());
   });
 });
 
@@ -137,13 +137,13 @@ interface SocksFixture { port: number; auths: string[]; connects: string[]; acti
 
 async function startSocks5(expectedPass: string, greetingDelayMs = 0): Promise<SocksFixture> {
   const fixture: SocksFixture = { port: 0, auths: [], connects: [], active: 0, close: () => {} };
-  const server = createNetServer((client) => {
+  const server = createNetServer(async (client) => {
     fixture.active++;
     client.once('close', () => { fixture.active--; });
     client.on('error', () => {});
     let stage = 0;
     let buffer = Buffer.alloc(0);
-    const onData = (chunk: Buffer) => {
+    const onData = async (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (stage === 0) {
         if (buffer.length < 2) return;
@@ -176,7 +176,7 @@ async function startSocks5(expectedPass: string, greetingDelayMs = 0): Promise<S
         const atyp = buffer[3];
         let host = '';
         let offset = 4;
-        if (atyp === 0x01) { host = [...buffer.subarray(4, 8)].join('.'); offset = 8; }
+        if (atyp === 0x01) { host = (await [...buffer.subarray(4, 8)].join('.')); offset = 8; }
         else if (atyp === 0x03) { const len = buffer[4]; host = buffer.subarray(5, 5 + len).toString(); offset = 5 + len; }
         else { client.end(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])); return; }
         if (buffer.length < offset + 2) return;
@@ -197,7 +197,7 @@ async function startSocks5(expectedPass: string, greetingDelayMs = 0): Promise<S
     client.on('data', onData);
   });
   fixture.port = await listen(server);
-  fixture.close = () => server.close();
+  fixture.close = async () => (await server.close());
   return fixture;
 }
 
@@ -229,10 +229,10 @@ beforeAll(async () => {
   httpPort = await listen(httpTarget);
 });
 
-afterAll(() => {
-  socks.close();
-  echoServer.close();
-  httpTarget.close();
+afterAll(async () => {
+  (await socks.close());
+  (await echoServer.close());
+  (await httpTarget.close());
 });
 
 function relayPortOf(option: { server: string }): number {
@@ -253,7 +253,7 @@ async function rawRequest(port: number, payload: string): Promise<string> {
   return data;
 }
 
-describe('relay loopback SOCKS5 berpassword', () => {
+describe('relay loopback SOCKS5 berpassword', async () => {
   it('openBrowserProxy: HTTP dan SOCKS tanpa auth langsung; SOCKS berpassword lewat relay loopback', async () => {
     const httpAdapter = await openBrowserProxy(httpProxy(8080));
     expect(httpAdapter.proxyOption.server).toBe('http://127.0.0.1:8080');
@@ -358,12 +358,12 @@ describe('relay loopback SOCKS5 berpassword', () => {
       expect(slowSocks.active).toBe(0);
       await relay.close();
     } finally {
-      slowSocks.close();
+      (await slowSocks.close());
     }
   });
 });
 
-describe('soket tunnel setelah CONNECT berhasil', () => {
+describe('soket tunnel setelah CONNECT berhasil', async () => {
   it('RST dari proxy setelah tunnel terbentuk tidak melempar error tak tertangani', async () => {
     const fx = await scriptedServer((s) => {
       let responded = false;
@@ -384,6 +384,6 @@ describe('soket tunnel setelah CONNECT berhasil', () => {
     socket.write('ping-tanpa-dibaca');
     await new Promise((r) => setTimeout(r, 600));
     expect(socket.destroyed).toBe(true);
-    fx.close();
+    (await fx.close());
   });
 });

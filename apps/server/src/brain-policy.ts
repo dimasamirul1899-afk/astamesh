@@ -35,12 +35,12 @@ export function brainSecretName(cfg: Record<string, unknown>): string {
 }
 
 /** Pemilik engine berdasarkan id pengguna (bootstrap owner / allowlist env). */
-export function isEngineOwnerUserId(db: Db, userId: string | null): boolean {
+export async function isEngineOwnerUserId(db: Db, userId: string | null): Promise<boolean> {
   if (!userId) return false;
-  const row = db.prepare('SELECT id, email FROM users WHERE id = ?').get(userId) as
+  const row = (await db.get('SELECT id, email FROM users WHERE id = ?', [userId])) as
     | { id: string; email: string }
     | undefined;
-  return !!row && isEngineOwnerUser(db, row);
+  return !!row && (await isEngineOwnerUser(db, row));
 }
 
 /**
@@ -48,13 +48,13 @@ export function isEngineOwnerUserId(db: Db, userId: string | null): boolean {
  * Mengembalikan pesan error (Bahasa Indonesia, siap ditampilkan) atau
  * null bila konfigurasi diizinkan untuk pengguna tersebut.
  */
-export function brainConfigPolicyError(
+export async function brainConfigPolicyError(
   db: Db,
   userId: string | null,
   brainType: string,
   cfg: Record<string, unknown>,
-): string | null {
-  const owner = isEngineOwnerUserId(db, userId);
+): Promise<string | null> {
+  const owner = (await isEngineOwnerUserId(db, userId));
   if (brainType === 'cli') {
     if (!owner) {
       return 'brain cli hanya untuk pemilik engine karena menjalankan program di host engine';
@@ -88,14 +88,14 @@ export function brainConfigPolicyError(
  * global hanya untuk agent pemilik engine dengan nama `api_key`.
  * Secret internal tidak pernah dibaca sebagai API key.
  */
-export function resolveBrainApiKey(db: Db, vault: Vault, agent: Agent): string | undefined {
+export async function resolveBrainApiKey(db: Db, vault: Vault, agent: Agent): Promise<string | undefined> {
   const cfg = agent.brainConfig ?? {};
   const name = brainSecretName(cfg);
   if (isInternalSecretName(name)) return undefined;
-  const own = vault.getSecret(db, agent.id, name);
+  const own = (await vault.getSecret(db, agent.id, name));
   if (own) return own;
-  if (GLOBAL_API_KEY_ALLOWLIST.has(name) && isEngineOwnerUserId(db, agent.userId)) {
-    return vault.getSecret(db, null, name) ?? undefined;
+  if (GLOBAL_API_KEY_ALLOWLIST.has(name) && (await isEngineOwnerUserId(db, agent.userId))) {
+    return (await vault.getSecret(db, null, name)) ?? undefined;
   }
   return undefined;
 }
@@ -114,12 +114,12 @@ export interface GeminiCliRuntimeConfig {
  * pemilik engine (operator). Konfigurasi legacy tenant yang memuat
  * override tidak pernah dihormati di runtime.
  */
-export function geminiCliRuntimeConfig(
+export async function geminiCliRuntimeConfig(
   db: Db,
   userId: string | null,
   cfg: Record<string, unknown>,
-): GeminiCliRuntimeConfig {
-  const owner = isEngineOwnerUserId(db, userId);
+): Promise<GeminiCliRuntimeConfig> {
+  const owner = (await isEngineOwnerUserId(db, userId));
   return {
     command: owner && typeof cfg.command === 'string' ? cfg.command : undefined,
     model: typeof cfg.model === 'string' && cfg.model.trim() ? cfg.model : undefined,

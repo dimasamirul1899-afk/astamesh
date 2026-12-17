@@ -332,13 +332,13 @@ export class GeminiCliService {
     return this.opts.homeDir;
   }
 
-  private credentialPath(homeDir: string): string {
-    return join(homeDir, '.gemini', CREDENTIAL_FILE);
+  private async credentialPath(homeDir: string): Promise<string> {
+    return (await join(homeDir, '.gemini', CREDENTIAL_FILE));
   }
 
   /** Logged in = the CLI credential file exists. Contents never read. */
-  isLoggedIn(homeDir: string = this.opts.homeDir): boolean {
-    return existsSync(this.credentialPath(homeDir));
+  async isLoggedIn(homeDir: string = this.opts.homeDir): Promise<boolean> {
+    return existsSync((await this.credentialPath(homeDir)));
   }
 
   loginCommand(homeDir: string = this.opts.homeDir): string {
@@ -356,7 +356,7 @@ export class GeminiCliService {
 
   /** Status of the base HOME (service-level tests / legacy flat session). */
   async status(): Promise<GeminiCliStatusInfo> {
-    return this.statusForHome(this.opts.homeDir);
+    return (await this.statusForHome(this.opts.homeDir));
   }
 
   /** Status of one account's session HOME. */
@@ -370,7 +370,7 @@ export class GeminiCliService {
     return {
       installed: version !== null,
       version,
-      loggedIn: this.isLoggedIn(homeDir),
+      loggedIn: (await this.isLoggedIn(homeDir)),
       homeDir,
       loginCommand: this.loginCommand(homeDir),
     };
@@ -424,7 +424,7 @@ export class GeminiCliService {
 
   /** Short honest probe against the base HOME. */
   async test(): Promise<{ ok: boolean; detail: string; code?: GeminiCliErrorCode }> {
-    return this.testForHome(this.opts.homeDir);
+    return (await this.testForHome(this.opts.homeDir));
   }
 
   /** Short honest probe: one tiny prompt through the real run path. */
@@ -445,14 +445,14 @@ export class GeminiCliService {
    * Run one headless prompt. Serialized per session HOME: one login
    * session serves one run at a time.
    */
-  runOnce(prompt: string, opts: GeminiCliRunOptions & { homeDir?: string } = {}): Promise<GeminiCliRunResult> {
+  async runOnce(prompt: string, opts: GeminiCliRunOptions & { homeDir?: string } = {}): Promise<GeminiCliRunResult> {
     const homeDir = opts.homeDir?.trim() || this.opts.homeDir;
-    return this.queue.run(homeDir, () => this.doRun(prompt, homeDir, opts));
+    return (await this.queue.run(homeDir, async () => (await this.doRun(prompt, homeDir, opts))));
   }
 
-  private doRun(prompt: string, homeDir: string, opts: GeminiCliRunOptions): Promise<GeminiCliRunResult> {
+  private async doRun(prompt: string, homeDir: string, opts: GeminiCliRunOptions): Promise<GeminiCliRunResult> {
     const timeoutMs = opts.timeoutMs ?? 240_000;
-    const workDir = join(homeDir, 'workspace');
+    const workDir = (await join(homeDir, 'workspace'));
     mkdirSync(workDir, { recursive: true });
 
     const args = [
@@ -467,7 +467,7 @@ export class GeminiCliService {
       ...(opts.extraArgs ?? []),
     ];
 
-    return new Promise<GeminiCliRunResult>((resolve, reject) => {
+    return new Promise<GeminiCliRunResult>(async (resolve, reject) => {
       let child: ChildProcess;
       try {
         child = this.spawnFn(opts.command?.trim() || this.command, args, {
@@ -514,12 +514,12 @@ export class GeminiCliService {
         const code = classifyGeminiCliError({ spawnErrorCode: err.code });
         reject(new GeminiCliError(code, geminiCliErrorMessage(code)));
       });
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         opts.signal?.removeEventListener('abort', onAbort);
-        const state = parser.finish();
+        const state = (await parser.finish());
         if (opts.signal?.aborted) {
           reject(new GeminiCliError('aborted', geminiCliErrorMessage('aborted')));
           return;
@@ -546,7 +546,7 @@ export class GeminiCliService {
           return;
         }
         const errCode = classifyGeminiCliError({ exitCode: code, text: errorHay });
-        const detail = redactCliText(state.errorText || stderr.trim().split('\n').slice(-3).join(' '));
+        const detail = redactCliText(state.errorText || (await stderr.trim().split('\n').slice(-3).join(' ')));
         reject(
           new GeminiCliError(
             errCode,

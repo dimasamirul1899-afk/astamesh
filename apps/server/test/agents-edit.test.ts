@@ -55,7 +55,7 @@ const OLD_KEY = 'sk-old-secret-123';
 const NEW_KEY = 'sk-new-secret-456';
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass-edit' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass-edit' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -106,14 +106,14 @@ beforeAll(async () => {
   });
   expect(secret.status).toBe(201);
 
-  const room = createRoom(built.db, {
-    workspaceId: owner.activeWorkspaceId,
-    name: 'Ruang @opo',
-    createdBy: owner.agentId,
-  });
+  const room = (await createRoom(built.db, {
+      workspaceId: owner.activeWorkspaceId,
+      name: 'Ruang @opo',
+      createdBy: owner.agentId,
+    }));
   privateRoomId = room.id;
-  addMember(built.db, room.id, owner.agentId, 'lead', false);
-  addMember(built.db, room.id, opoId, 'member', true);
+  (await addMember(built.db, room.id, owner.agentId, 'lead', false));
+  (await addMember(built.db, room.id, opoId, 'member', true));
 });
 
 afterEach(() => {
@@ -147,8 +147,8 @@ async function runEditedBrain(): Promise<{
   events: BrainEvent[];
   requests: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[];
 }> {
-  const agent = getAgent(built.db, opoId) as Agent;
-  const room = getRoom(built.db, privateRoomId) as Room;
+  const agent = (await getAgent(built.db, opoId)) as Agent;
+  const room = (await getRoom(built.db, privateRoomId)) as Room;
   const requests: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   const fetchMock = vi.fn(async (url: string, init: { headers: Record<string, string>; body: string }) => {
     requests.push({ url, headers: init.headers, body: JSON.parse(init.body) as Record<string, unknown> });
@@ -160,13 +160,13 @@ async function runEditedBrain(): Promise<{
   });
   vi.stubGlobal('fetch', fetchMock);
   try {
-    const brain = createBrain(agent, {
-      db: built.db,
-      vault: built.vault,
-      muse: built.muse,
-      geminiCli: built.geminiCli,
-      geminiAccounts: built.geminiAccounts,
-    });
+    const brain = (await createBrain(agent, {
+          db: built.db,
+          vault: built.vault,
+          muse: built.muse,
+          geminiCli: built.geminiCli,
+          geminiAccounts: built.geminiAccounts,
+        }));
     const ctx: BrainContext = {
       agent,
       room,
@@ -182,14 +182,14 @@ async function runEditedBrain(): Promise<{
       signal: new AbortController().signal,
     };
     const events: BrainEvent[] = [];
-    for await (const event of brain.run(ctx)) events.push(event);
+    for await (const event of (await brain.run(ctx))) events.push(event);
     return { events, requests };
   } finally {
     vi.unstubAllGlobals();
   }
 }
 
-describe('edit agent terdaftar', () => {
+describe('edit agent terdaftar', async () => {
   it('API key tidak pernah muncul di respons list/detail dan hasApiKey akurat', async () => {
     const list = await api<{ agents: AgentPayload[] }>('GET', '/api/agents', owner.token);
     expect(list.status).toBe(200);
@@ -240,7 +240,7 @@ describe('edit agent terdaftar', () => {
     expect(res.status).toBe(200);
     expect(res.json.agent.handle).toBe('opo-baru');
     expect(res.json.agent.card.handle).toBe('opo-baru');
-    expect(getRoom(built.db, privateRoomId)?.name).toBe('Ruang @opo-baru');
+    expect((await getRoom(built.db, privateRoomId))?.name).toBe('Ruang @opo-baru');
   });
 
   it('edit Base URL + model dipakai run berikutnya; API key kosong mempertahankan key lama', async () => {

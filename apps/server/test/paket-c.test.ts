@@ -15,16 +15,16 @@ let roomId: string;
 const sockets: WebSocket[] = [];
 
 beforeEach(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'paket-c-test' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'paket-c-test' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
-  const user = createUser(built.db, { email: 'c@example.com', password: 'test-password', displayName: 'C' });
+  const user = (await createUser(built.db, { email: 'c@example.com', password: 'test-password', displayName: 'C' }));
   userId = user.id;
-  workspaceId = createWorkspace(built.db, { name: 'C', ownerUserId: userId }).id;
-  token = createSession(built.db, userId, workspaceId).token;
-  ownerAgentId = authenticate(built.db, token)!.agentId;
-  roomId = createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId }).id;
-  addMember(built.db, roomId, ownerAgentId, 'lead', false);
+  workspaceId = (await createWorkspace(built.db, { name: 'C', ownerUserId: userId })).id;
+  token = (await createSession(built.db, userId, workspaceId)).token;
+  ownerAgentId = (await authenticate(built.db, token))!.agentId;
+  roomId = (await createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId })).id;
+  (await addMember(built.db, roomId, ownerAgentId, 'lead', false));
 });
 
 afterEach(async () => {
@@ -33,9 +33,9 @@ afterEach(async () => {
   await built.close();
 });
 
-function seedMessages(n: number, start = 1) {
+async function seedMessages(n: number, start = 1) {
   for (let i = start; i < start + n; i++) {
-    insertMessage(built.db, { roomId, senderId: ownerAgentId, kind: 'chat', parts: [{ type: 'text', text: `m${i}` }] });
+    (await insertMessage(built.db, { roomId, senderId: ownerAgentId, kind: 'chat', parts: [{ type: 'text', text: `m${i}` }] }));
   }
 }
 
@@ -44,9 +44,9 @@ async function getMessages(qs: string) {
   return { status: res.statusCode, json: res.json() as { messages: { seq: number }[]; page: { oldestSeq: number | null; newestSeq: number | null; hasMore: boolean } } };
 }
 
-describe('B05 — halaman riwayat pesan', () => {
+describe('B05 — halaman riwayat pesan', async () => {
   it('205 pesan: latest 60 memberi 146–205, before melanjutkan sampai habis', async () => {
-    seedMessages(205);
+    (await seedMessages(205));
     const latest = await getMessages('latest=1&limit=60');
     expect(latest.status).toBe(200);
     expect(latest.json.messages).toHaveLength(60);
@@ -67,8 +67,8 @@ describe('B05 — halaman riwayat pesan', () => {
   });
 
   it('after mengejar 401 pesan yang masuk saat offline tanpa celah', async () => {
-    seedMessages(10);
-    seedMessages(401, 11);
+    (await seedMessages(10));
+    (await seedMessages(401, 11));
     const seen: number[] = [];
     let cursor = 10;
     for (let guard = 0; guard < 10; guard++) {
@@ -84,7 +84,7 @@ describe('B05 — halaman riwayat pesan', () => {
   });
 
   it('parameter tidak valid ditolak 400; tanpa parameter berperilaku lama', async () => {
-    seedMessages(3);
+    (await seedMessages(3));
     expect((await getMessages('after_seq=0&latest=1')).status).toBe(400);
     expect((await getMessages('limit=0')).status).toBe(400);
     expect((await getMessages('limit=501')).status).toBe(400);
@@ -96,23 +96,23 @@ describe('B05 — halaman riwayat pesan', () => {
   });
 
   it('seen_seq hanya maju dengan seen=1 pada halaman maju', async () => {
-    seedMessages(5);
-    const seenSeq = () =>
-      (built.db.prepare('SELECT seen_seq FROM room_members WHERE room_id = ? AND agent_id = ?').get(roomId, ownerAgentId) as { seen_seq: number }).seen_seq;
+    (await seedMessages(5));
+    const seenSeq = async () =>
+      ((await built.db.get('SELECT seen_seq FROM room_members WHERE room_id = ? AND agent_id = ?', [roomId, ownerAgentId])) as { seen_seq: number }).seen_seq;
     await getMessages('latest=1&limit=60');
-    expect(seenSeq()).toBe(0);
+    expect((await seenSeq())).toBe(0);
     await getMessages('latest=1&limit=60&seen=1');
-    expect(seenSeq()).toBe(5);
-    seedMessages(2, 6);
+    expect((await seenSeq())).toBe(5);
+    (await seedMessages(2, 6));
     await getMessages('before_seq=3&limit=2&seen=1');
-    expect(seenSeq()).toBe(5);
+    expect((await seenSeq())).toBe(5);
   });
 });
 
-describe('B08 — idempotensi pengiriman', () => {
+describe('B08 — idempotensi pengiriman', async () => {
   it('clientMessageId sama + isi sama: satu pesan, satu routing; isi beda: 409', async () => {
-    const agentId = createAgent(built.db, { workspaceId, userId, handle: 'mockc', displayName: 'MockC', kind: 'api', brainType: 'mock' }).id;
-    addMember(built.db, roomId, agentId, 'member', true);
+    const agentId = (await createAgent(built.db, { workspaceId, userId, handle: 'mockc', displayName: 'MockC', kind: 'api', brainType: 'mock' })).id;
+    (await addMember(built.db, roomId, agentId, 'member', true));
     const post = (text: string) =>
       built.app.inject({
         method: 'POST',
@@ -123,30 +123,30 @@ describe('B08 — idempotensi pengiriman', () => {
     const first = await post('halo idempoten');
     expect(first.statusCode).toBe(201);
     await built.hub.whenIdle(roomId);
-    const afterFirst = listMessages(built.db, roomId).length;
+    const afterFirst = (await listMessages(built.db, roomId)).length;
 
     const retry = await post('halo idempoten');
     expect(retry.statusCode).toBe(201);
     expect((retry.json() as { message: { id: string } }).message.id).toBe((first.json() as { message: { id: string } }).message.id);
     await built.hub.whenIdle(roomId);
-    expect(listMessages(built.db, roomId)).toHaveLength(afterFirst);
+    expect((await listMessages(built.db, roomId))).toHaveLength(afterFirst);
 
     const conflict = await post('isi lain');
     expect(conflict.statusCode).toBe(409);
   });
 });
 
-describe('B06 — event terminal message.done', () => {
+describe('B06 — event terminal message.done', async () => {
   it('run selesai mengirim message.done completed dengan finalMessageId', async () => {
-    const agentId = createAgent(built.db, { workspaceId, userId, handle: 'mockd', displayName: 'MockD', kind: 'api', brainType: 'mock', brainConfig: { defaultReply: 'MockD siap.' } }).id;
-    addMember(built.db, roomId, agentId, 'member', true);
+    const agentId = (await createAgent(built.db, { workspaceId, userId, handle: 'mockd', displayName: 'MockD', kind: 'api', brainType: 'mock', brainConfig: { defaultReply: 'MockD siap.' } })).id;
+    (await addMember(built.db, roomId, agentId, 'member', true));
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + token);
     sockets.push(ws);
     const events: Record<string, unknown>[] = [];
     ws.on('message', (raw) => events.push(JSON.parse(String(raw))));
     await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-    ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-    await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+    (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+    await (await expect.poll(() => events.some((e) => e.type === 'presence'))).toBe(true);
     await new Promise((r) => setTimeout(r, 150));
 
     await built.app.inject({
@@ -155,7 +155,7 @@ describe('B06 — event terminal message.done', () => {
       headers: { authorization: `Bearer ${token}` },
       payload: { text: '@mockd halo' },
     });
-    await expect.poll(() => events.some((e) => e.type === 'message.done'), { timeout: 15000 }).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'message.done'), { timeout: 15000 })).toBe(true);
     const done = events.find((e) => e.type === 'message.done')!;
     expect(done.outcome).toBe('completed');
     expect(typeof done.finalMessageId).toBe('string');
@@ -166,33 +166,33 @@ describe('B06 — event terminal message.done', () => {
   });
 
   it('Stop di tengah stream: message.done stopped, tanpa pesan gagal, kirim berikutnya jalan', async () => {
-    const agentId = createAgent(built.db, {
-      workspaceId, userId, handle: 'mockstop', displayName: 'MockStop', kind: 'api', brainType: 'mock',
-      brainConfig: { defaultReply: 'jawaban panjang '.repeat(30), delayMs: 40, chunkSize: 8 },
-    }).id;
-    addMember(built.db, roomId, agentId, 'member', true);
+    const agentId = (await createAgent(built.db, {
+          workspaceId, userId, handle: 'mockstop', displayName: 'MockStop', kind: 'api', brainType: 'mock',
+          brainConfig: { defaultReply: 'jawaban panjang '.repeat(30), delayMs: 40, chunkSize: 8 },
+        })).id;
+    (await addMember(built.db, roomId, agentId, 'member', true));
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + token);
     sockets.push(ws);
     const events: Record<string, unknown>[] = [];
     ws.on('message', (raw) => events.push(JSON.parse(String(raw))));
     await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-    ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-    await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+    (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+    await (await expect.poll(() => events.some((e) => e.type === 'presence'))).toBe(true);
     await new Promise((r) => setTimeout(r, 150));
 
     await built.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/messages`, headers: { authorization: `Bearer ${token}` }, payload: { text: '@mockstop mulai' } });
-    await expect.poll(() => events.some((e) => e.type === 'message.delta'), { timeout: 10000 }).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'message.delta'), { timeout: 10000 })).toBe(true);
     await built.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/stop`, headers: { authorization: `Bearer ${token}` }, payload: {} });
-    await expect.poll(() => events.some((e) => e.type === 'message.done'), { timeout: 10000 }).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'message.done'), { timeout: 10000 })).toBe(true);
     const done = events.find((e) => e.type === 'message.done')!;
     expect(done.outcome).toBe('stopped');
     await built.hub.whenIdle(roomId);
-    const msgs = listMessages(built.db, roomId);
+    const msgs = (await listMessages(built.db, roomId));
     expect(msgs.some((m) => m.kind === 'error')).toBe(false);
 
     // Pesan berikutnya tetap diproses (composer tidak terkunci).
     events.length = 0;
     await built.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/messages`, headers: { authorization: `Bearer ${token}` }, payload: { text: '@mockstop lagi' } });
-    await expect.poll(() => events.some((e) => e.type === 'message.done' && e.outcome === 'completed'), { timeout: 15000 }).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'message.done' && e.outcome === 'completed'), { timeout: 15000 })).toBe(true);
   });
 });

@@ -11,14 +11,14 @@ import { museManualBrowserArgs, vpnBrowserArgs } from '../src/muse-manual-browse
 const { generateKeyPair, WireShade, WireShadeWsServer } = wireShade;
 const a = generateKeyPair();
 const b = generateKeyPair();
-const config = [
+const config = (await [
   '[Interface]', 'Address = 10.8.0.1/32, fd00::1/128', 'DNS = 10.8.0.2',
   'PrivateKey = ' + a.privateKey, '[Peer]', 'PublicKey = ' + b.publicKey,
   'AllowedIPs = 0.0.0.0/0, ::/0', 'Endpoint = 127.0.0.1:51820',
-].join('\r\n');
+].join('\r\n'));
 
-describe('WireGuard per slot', () => {
-  it('menolak profil parsial, DNS tidak valid, peer ganda, dan kunci salah', () => {
+describe('WireGuard per slot', async () => {
+  it('menolak profil parsial, DNS tidak valid, peer ganda, dan kunci salah', async () => {
     for (const input of [
       config.replace('0.0.0.0/0', '10.0.0.0/8'),
       config.replace('DNS = 10.8.0.2', 'DNS = resolver.invalid'),
@@ -38,14 +38,14 @@ describe('WireGuard per slot', () => {
     reserve.listen(0, '127.0.0.1');
     await once(reserve, 'listening');
     const wsPort = (reserve.address() as { port: number }).port;
-    reserve.close();
+    (await reserve.close());
     await once(reserve, 'close');
     const peer = new WireShadeWsServer({
       listen: '127.0.0.1:' + wsPort, logging: false,
       wireguard: { privateKey: b.privateKey, peerPublicKey: a.publicKey, sourceIp: '10.8.0.2' },
     });
     await peer.start();
-    const profile = parseVpnProfile(config.replace('51820', String(wsPort)));
+    const profile = (await parseVpnProfile(config.replace('51820', String(wsPort))));
     const vpn = new MuseVpn(async p => {
       const client = new WireShade({
         logging: false, handshakeTimeout: 10_000,
@@ -59,7 +59,7 @@ describe('WireGuard per slot', () => {
     try {
       const [one, two] = await Promise.all(routes);
       expect(one.port).not.toBe(two.port);
-      const args = museManualBrowserArgs('slot', one.port).join(' ');
+      const args = (await (await museManualBrowserArgs('slot', one.port)).join(' '));
       expect(args).toContain('--proxy-server=socks5://127.0.0.1:' + one.port);
       expect(args).toContain('--disable-quic');
       expect(args).not.toContain(a.privateKey);
@@ -103,7 +103,7 @@ describe('WireGuard per slot', () => {
         await browser.close();
       }
     } finally {
-      await Promise.allSettled(routes.map(async r => (await r).close()));
+      await Promise.allSettled(routes.map(async r => (await (await r).close())));
       await peer.close();
     }
   });
@@ -119,6 +119,6 @@ describe('WireGuard per slot', () => {
       const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
       await expect(fetchEgressIp(undefined, url + '/ok')).resolves.toBe('203.0.113.33');
       await expect(fetchEgressIp(undefined, url)).rejects.toThrow('tidak valid');
-    } finally { server.close(); }
+    } finally { (await server.close()); }
   });
 });

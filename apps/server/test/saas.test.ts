@@ -50,7 +50,7 @@ let aniKnowledgeId: string;
 let aniApprovalId: string;
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -103,12 +103,12 @@ beforeAll(async () => {
   });
   aniKnowledgeId = kn.json.knowledge.id;
 
-  const approval = requestApproval(built.db, {
-    workspaceId: ani.activeWorkspaceId,
-    roomId: aniRoomId,
-    requestedBy: aniAgentId,
-    action: { type: 'memory.write', summary: 'uji isolasi approval', params: { text: 'x' } },
-  });
+  const approval = (await requestApproval(built.db, {
+      workspaceId: ani.activeWorkspaceId,
+      roomId: aniRoomId,
+      requestedBy: aniAgentId,
+      action: { type: 'memory.write', summary: 'uji isolasi approval', params: { text: 'x' } },
+    }));
   aniApprovalId = approval.id;
 });
 
@@ -214,7 +214,7 @@ describe('auth email', () => {
   });
 });
 
-describe('isolasi antar-workspace', () => {
+describe('isolasi antar-workspace', async () => {
   it('user B tidak melihat dan tidak bisa mengakses data user A (404)', async () => {
     const rooms = await api<{ rooms: { id: string }[] }>('GET', '/api/rooms', budi.token);
     expect(rooms.json.rooms.map((r) => r.id)).not.toContain(aniRoomId);
@@ -308,7 +308,7 @@ describe('isolasi antar-workspace', () => {
       ws.on('open', resolve);
       ws.on('error', reject);
     });
-    ws.send(JSON.stringify({ type: 'room.subscribe', roomId: aniRoomId }));
+    (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId: aniRoomId })));
     await new Promise((r) => setTimeout(r, 150));
 
     const presence = events.find((e) => e.type === 'presence') as
@@ -322,7 +322,7 @@ describe('isolasi antar-workspace', () => {
     await api('POST', `/api/rooms/${aniRoomId}/messages`, ani.token, { text: 'pesan rahasia ani' });
     await built.hub.whenIdle(aniRoomId);
     await new Promise((r) => setTimeout(r, 150));
-    ws.close();
+    (await ws.close());
     expect(events.some((e) => e.type === 'message.created')).toBe(false);
   });
 });
@@ -498,10 +498,10 @@ describe('invite & switch workspace', () => {
   });
 });
 
-describe('migrasi DB lama single-user', () => {
+describe('migrasi DB lama single-user', async () => {
   it('boot dengan DB lama menghasilkan workspace ASTA berisi data lama', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'astamesh-legacy-'));
-    const dbPath = join(dir, 'legacy.db');
+    const dir = mkdtempSync((await join(tmpdir(), 'astamesh-legacy-')));
+    const dbPath = (await join(dir, 'legacy.db'));
     try {
       const legacy = new DatabaseSync(dbPath);
       legacy.exec(`
@@ -543,45 +543,45 @@ describe('migrasi DB lama single-user', () => {
         skills: [], tags: [], capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
       });
-      legacy
-        .prepare(
-          `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+      (await legacy
+                .prepare(
+                  `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
            VALUES ('user', 'owner', 'Owner', 210, 'human', 'mock', '{}', ?, 'online', 5, ?)`,
-        )
-        .run(card, now);
-      legacy
-        .prepare(
-          `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+                )
+                .run(card, now));
+      (await legacy
+                .prepare(
+                  `INSERT INTO agents (id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
            VALUES ('planner-lama', 'planner', 'Planner Lama', 210, 'api', 'mock', '{}', ?, 'online', 3, ?)`,
-        )
-        .run(card, now);
-      legacy
-        .prepare(
-          `INSERT INTO rooms (id, name, topic, mode, group_mode, created_by, created_at)
+                )
+                .run(card, now));
+      (await legacy
+                .prepare(
+                  `INSERT INTO rooms (id, name, topic, mode, group_mode, created_by, created_at)
            VALUES ('room-lama', 'Ruang Lama', '', 'open', 'relay', 'user', ?)`,
-        )
-        .run(now);
-      legacy
-        .prepare(
-          `INSERT INTO room_members (room_id, agent_id, role, auto_reply, joined_at, seen_seq)
+                )
+                .run(now));
+      (await legacy
+                .prepare(
+                  `INSERT INTO room_members (room_id, agent_id, role, auto_reply, joined_at, seen_seq)
            VALUES ('room-lama', 'user', 'lead', 0, ?, 0), ('room-lama', 'planner-lama', 'member', 1, ?, 0)`,
-        )
-        .run(now, now);
-      legacy
-        .prepare(
-          `INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, meta, created_at)
+                )
+                .run(now, now));
+      (await legacy
+                .prepare(
+                  `INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, meta, created_at)
            VALUES ('msg-lama', 'room-lama', 1, 'user', 'chat', ?, '{}', ?)`,
-        )
-        .run(JSON.stringify([{ type: 'text', text: 'pesan lama' }]), now);
-      legacy
-        .prepare(
-          `INSERT INTO context_items (id, scope, kind, text, evidence_rank, importance, keywords, created_at)
+                )
+                .run(JSON.stringify([{ type: 'text', text: 'pesan lama' }]), now));
+      (await legacy
+                .prepare(
+                  `INSERT INTO context_items (id, scope, kind, text, evidence_rank, importance, keywords, created_at)
            VALUES ('mem-lama', '/global', 'observation', 'memori lama dari era single-user', 'human', 5, '["lama"]', ?)`,
-        )
-        .run(now);
-      legacy.close();
+                )
+                .run(now));
+      (await legacy.close());
 
-      const migrated = buildApp({ dbPath, passphrase: 'uji-pass' });
+      const migrated = (await buildApp({ dbPath, passphrase: 'uji-pass' }));
       await migrated.app.listen({ port: 0, host: '127.0.0.1' });
       const addr = migrated.app.server.address() as { port: number };
       const mbase = `http://127.0.0.1:${addr.port}`;

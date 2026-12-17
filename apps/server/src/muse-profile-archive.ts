@@ -112,7 +112,7 @@ const SKIP_NAMES = new Set(['SingletonLock', 'SingletonCookie', 'SingletonSocket
  * Buka tar.gz profil ke destDir (harus direktori kosong/staging).
  * Mengembalikan jumlah berkas yang ditulis.
  */
-export function extractProfileArchive(archive: Buffer, destDir: string): number {
+export async function extractProfileArchive(archive: Buffer, destDir: string): Promise<number> {
   if (archive.length === 0) throw new Error('arsip profil kosong');
   if (archive.length > PROFILE_ARCHIVE_MAX_BYTES) throw new Error('arsip profil melebihi 80 MB');
   let tar: Buffer;
@@ -133,7 +133,7 @@ export function extractProfileArchive(archive: Buffer, destDir: string): number 
   }).filter((e) => e.rel !== '');
   if (prepared.length === 0) throw new Error('arsip profil kosong');
 
-  const root = findProfileRoot(prepared.map((e) => e.rel));
+  const root = (await findProfileRoot(prepared.map((e) => e.rel)));
   const destResolved = resolve(destDir);
   let written = 0;
   for (const entry of prepared) {
@@ -145,7 +145,7 @@ export function extractProfileArchive(archive: Buffer, destDir: string): number 
     }
     if (!rel) continue;
     if (SKIP_NAMES.has(rel.split('/').pop() ?? '')) continue;
-    const target = resolve(join(destResolved, rel));
+    const target = resolve((await join(destResolved, rel)));
     if (target !== destResolved && !target.startsWith(destResolved + sep)) {
       throw new Error('arsip profil berisi path tidak aman');
     }
@@ -153,7 +153,7 @@ export function extractProfileArchive(archive: Buffer, destDir: string): number 
       mkdirSync(target, { recursive: true });
       continue;
     }
-    mkdirSync(join(target, '..'), { recursive: true });
+    mkdirSync((await join(target, '..')), { recursive: true });
     writeFileSync(target, entry.data, { mode: 0o600 });
     written++;
   }

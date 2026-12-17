@@ -82,20 +82,20 @@ function makeCtx(callTool: BrainContext['callTool'], toolSpecs: ToolSpec[] = too
   };
 }
 
-function sseResponse(payloads: unknown[]): Response {
-  const body = payloads.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('') + 'data: [DONE]\n\n';
+async function sseResponse(payloads: unknown[]): Promise<Response> {
+  const body = (await payloads.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('')) + 'data: [DONE]\n\n';
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
 /** Provider fixture that validates tool names exactly like DeepSeek does. */
-function deepSeekLikeProvider() {
+async function deepSeekLikeProvider() {
   const requests: { url: string; body: Record<string, unknown> }[] = [];
   const fetchMock = vi.fn(async (url: string, init: { body: string }) => {
     const body = JSON.parse(init.body) as Record<string, unknown>;
     requests.push({ url, body });
     const sentTools = (body.tools ?? []) as { function: { name: string } }[];
     for (const t of sentTools) {
-      if (!TOOL_NAME_RE.test(t.function.name)) {
+      if (!(await TOOL_NAME_RE.test(t.function.name))) {
         return new Response(
           JSON.stringify({
             error: {
@@ -110,22 +110,22 @@ function deepSeekLikeProvider() {
     if (requests.length === 1) {
       // Thinking-mode stream: reasoning first, then a tool call using the
       // provider (sanitized) name.
-      return sseResponse([
-        { choices: [{ delta: { reasoning_content: 'Saya cari dulu memorinya.' }, finish_reason: null }] },
-        {
-          choices: [
-            {
-              delta: {
-                tool_calls: [
-                  { index: 0, id: 'call_1', function: { name: 'memory_search', arguments: '{"q":"pln"}' } },
+      return (await sseResponse([
+              { choices: [{ delta: { reasoning_content: 'Saya cari dulu memorinya.' }, finish_reason: null }] },
+              {
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        { index: 0, id: 'call_1', function: { name: 'memory_search', arguments: '{"q":"pln"}' } },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
                 ],
               },
-              finish_reason: null,
-            },
-          ],
-        },
-        { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5 } },
-      ]);
+              { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+            ]));
     }
     // Second iteration must carry reasoning_content back (DeepSeek rule).
     const msgs = body.messages as Record<string, unknown>[];
@@ -136,17 +136,17 @@ function deepSeekLikeProvider() {
         { status: 400 },
       );
     }
-    return sseResponse([
-      { choices: [{ delta: { content: 'Ketemu: harga token PLN naik.' }, finish_reason: null }] },
-      { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 8 } },
-    ]);
+    return (await sseResponse([
+          { choices: [{ delta: { content: 'Ketemu: harga token PLN naik.' }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 8 } },
+        ]));
   });
   return { fetchMock, requests };
 }
 
 async function collect(brain: OpenAiCompatBrain, ctx: BrainContext): Promise<BrainEvent[]> {
   const events: BrainEvent[] = [];
-  for await (const e of brain.run(ctx)) events.push(e);
+  for await (const e of (await brain.run(ctx))) events.push(e);
   return events;
 }
 
@@ -154,35 +154,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('chatCompletionsUrl', () => {
-  it('bare host gains /chat/completions', () => {
-    expect(chatCompletionsUrl('https://api.deepseek.com')).toBe('https://api.deepseek.com/chat/completions');
+describe('chatCompletionsUrl', async () => {
+  it('bare host gains /chat/completions', async () => {
+    expect((await chatCompletionsUrl('https://api.deepseek.com'))).toBe('https://api.deepseek.com/chat/completions');
   });
-  it('versioned base gains /chat/completions', () => {
-    expect(chatCompletionsUrl('https://api.deepseek.com/v1')).toBe('https://api.deepseek.com/v1/chat/completions');
+  it('versioned base gains /chat/completions', async () => {
+    expect((await chatCompletionsUrl('https://api.deepseek.com/v1'))).toBe('https://api.deepseek.com/v1/chat/completions');
   });
-  it('full endpoint is not doubled (with or without trailing slash)', () => {
-    expect(chatCompletionsUrl('https://api.deepseek.com/chat/completions')).toBe('https://api.deepseek.com/chat/completions');
-    expect(chatCompletionsUrl('https://api.deepseek.com/chat/completions/')).toBe('https://api.deepseek.com/chat/completions');
+  it('full endpoint is not doubled (with or without trailing slash)', async () => {
+    expect((await chatCompletionsUrl('https://api.deepseek.com/chat/completions'))).toBe('https://api.deepseek.com/chat/completions');
+    expect((await chatCompletionsUrl('https://api.deepseek.com/chat/completions/'))).toBe('https://api.deepseek.com/chat/completions');
   });
-  it('Qwen DashScope compatible-mode base gains /chat/completions', () => {
-    expect(chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1')).toBe(
+  it('Qwen DashScope compatible-mode base gains /chat/completions', async () => {
+    expect((await chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1'))).toBe(
       'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
     );
-    expect(chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/')).toBe(
+    expect((await chatCompletionsUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/'))).toBe(
       'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
     );
   });
 });
 
-describe('buildToolNameMap', () => {
-  it('sanitizes dotted names and round-trips', () => {
+describe('buildToolNameMap', async () => {
+  it('sanitizes dotted names and round-trips', async () => {
     const map = buildToolNameMap(tools);
-    expect(map.toProvider.get('memory.search')).toBe('memory_search');
-    expect(map.fromProvider.get('memory_search')).toBe('memory.search');
+    expect((await map.toProvider.get('memory.search'))).toBe('memory_search');
+    expect((await map.fromProvider.get('memory_search'))).toBe('memory.search');
     for (const safe of map.toProvider.values()) expect(safe).toMatch(TOOL_NAME_RE);
   });
-  it('handles collisions between a.b and a_b', () => {
+  it('handles collisions between a.b and a_b', async () => {
     const colliding: ToolSpec[] = [
       { name: 'a.b', description: '', parameters: {} },
       { name: 'a_b', description: '', parameters: {} },
@@ -192,14 +192,14 @@ describe('buildToolNameMap', () => {
     const safes = [...map.toProvider.values()];
     expect(new Set(safes).size).toBe(3);
     for (const s of safes) expect(s).toMatch(TOOL_NAME_RE);
-    expect(map.fromProvider.get(map.toProvider.get('a.b')!)).toBe('a.b');
-    expect(map.fromProvider.get(map.toProvider.get('a_b')!)).toBe('a_b');
+    expect((await map.fromProvider.get((await map.toProvider.get('a.b'))!))).toBe('a.b');
+    expect((await map.fromProvider.get((await map.toProvider.get('a_b'))!))).toBe('a_b');
   });
 });
 
-describe('OpenAiCompatBrain against a DeepSeek-like provider', () => {
+describe('OpenAiCompatBrain against a DeepSeek-like provider', async () => {
   it('sends sanitized tool names, maps tool calls back, echoes reasoning_content', async () => {
-    const { fetchMock, requests } = deepSeekLikeProvider();
+    const { fetchMock, requests } = (await deepSeekLikeProvider());
     vi.stubGlobal('fetch', fetchMock);
     const executed: string[] = [];
     const brain = new OpenAiCompatBrain({ baseUrl: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash' });
@@ -218,7 +218,7 @@ describe('OpenAiCompatBrain against a DeepSeek-like provider', () => {
     const toolEvent = events.find((e) => e.type === 'brain.tool_call');
     expect(toolEvent).toMatchObject({ name: 'memory.search' });
     // Final answer is content only — reasoning never streamed to the room.
-    const deltas = events.filter((e) => e.type === 'brain.delta').map((e) => (e as { text: string }).text).join('');
+    const deltas = (await events.filter((e) => e.type === 'brain.delta').map((e) => (e as { text: string }).text).join(''));
     expect(deltas).toBe('Ketemu: harga token PLN naik.');
     expect(deltas).not.toContain('Saya cari dulu');
     expect(events.at(-1)).toMatchObject({ type: 'brain.done' });
@@ -242,16 +242,16 @@ describe('OpenAiCompatBrain against a DeepSeek-like provider', () => {
   });
 });
 
-describe('OpenAiCompatBrain against a Qwen (DashScope) endpoint', () => {
+describe('OpenAiCompatBrain against a Qwen (DashScope) endpoint', async () => {
   it('posts to compatible-mode chat completions with the Qwen model and counts usage', async () => {
     const requests: { url: string; body: Record<string, unknown> }[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string; headers: Record<string, string> }) => {
       requests.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
       expect(init.headers.authorization).toBe('Bearer sk-qwen-test');
-      return sseResponse([
-        { choices: [{ delta: { content: 'Siap, saya bantu dalam Bahasa Indonesia.' }, finish_reason: null }] },
-        { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 42, completion_tokens: 9 } },
-      ]);
+      return (await sseResponse([
+              { choices: [{ delta: { content: 'Siap, saya bantu dalam Bahasa Indonesia.' }, finish_reason: null }] },
+              { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 42, completion_tokens: 9 } },
+            ]));
     }));
     const brain = new OpenAiCompatBrain({
       baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
@@ -261,7 +261,7 @@ describe('OpenAiCompatBrain against a Qwen (DashScope) endpoint', () => {
     const events = await collect(brain, makeCtx(async () => ({ ok: true }), []));
     expect(requests[0].url).toBe('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions');
     expect(requests[0].body.model).toBe('qwen3-coder-plus');
-    const deltas = events.filter((e) => e.type === 'brain.delta').map((e) => (e as { text: string }).text).join('');
+    const deltas = (await events.filter((e) => e.type === 'brain.delta').map((e) => (e as { text: string }).text).join(''));
     expect(deltas).toBe('Siap, saya bantu dalam Bahasa Indonesia.');
     expect(events.at(-1)).toMatchObject({ type: 'brain.done', usage: { tokensIn: 42, tokensOut: 9, estimated: false } });
   });

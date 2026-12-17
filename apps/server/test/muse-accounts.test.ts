@@ -46,12 +46,12 @@ let budiAgentId: string;
 let aniAgentToken: string;
 
 beforeAll(async () => {
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-muse-accounts-'));
-  built = buildApp({
-    dbPath: ':memory:',
-    passphrase: 'uji-pass',
-    muse: { profileRoot: join(tmp, 'profiles'), headless: true },
-  });
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-muse-accounts-')));
+  built = (await buildApp({
+      dbPath: ':memory:',
+      passphrase: 'uji-pass',
+      muse: { profileRoot: (await join(tmp, 'profiles')), headless: true },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -74,7 +74,7 @@ afterAll(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('akun Muse per-user', () => {
+describe('akun Muse per-user', async () => {
   it('user biasa bisa membuat akun Muse dan hanya melihat miliknya', async () => {
     const created = await api<{ account: { id: string; label: string; manualOnly: boolean } }>(
       'POST', '/api/muse-accounts', ani.token, { label: 'Muse Ani' },
@@ -137,7 +137,7 @@ describe('akun Muse per-user', () => {
     expect((await api('POST', `/api/muse-accounts/${aniAccountId}/adopt-manual`, budi.token, {})).status).toBe(404);
     // Connect akun otak di web publik memulai sesi engine (startConnect).
     const start = vi.spyOn(built.muse, 'startConnect').mockImplementation(async (accountId, userId) =>
-      built.muse.getAccount(accountId, userId)!);
+      (await built.muse.getAccount(accountId, userId))!);
     try {
       expect((await api('POST', `/api/muse-accounts/${aniAccountId}/connect`, ani.token, {})).status).toBe(200);
       expect(start).toHaveBeenCalledOnce();
@@ -152,9 +152,9 @@ describe('akun Muse per-user', () => {
     const id = slot.json.account.id;
     const enabled = vi.spyOn(built.muse, 'manualLoginEnabled').mockReturnValue(true);
     const open = vi.spyOn(built.muse, 'openManualProfile').mockImplementation(async (accountId, userId) =>
-      built.muse.getAccount(accountId, userId)!);
+      (await built.muse.getAccount(accountId, userId))!);
     const start = vi.spyOn(built.muse, 'startConnect').mockImplementation(async (accountId, userId) =>
-      built.muse.getAccount(accountId, userId)!);
+      (await built.muse.getAccount(accountId, userId))!);
     const request = (accountId: string, token: string | undefined, headers: Record<string, string>) =>
       fetch(`${base}/api/muse-accounts/${accountId}/connect`, {
         method: 'POST',
@@ -196,7 +196,7 @@ describe('akun Muse per-user', () => {
   });
 
   it('slot manual tidak dapat menjadi brain; akun otak milik sendiri bisa dipilih', async () => {
-    const manualId = built.muse.createAccount('Slot Manual Ani', ani.user.id, true).id;
+    const manualId = (await built.muse.createAccount('Slot Manual Ani', ani.user.id, true)).id;
     const blocked = await api('POST', '/api/agents', ani.token, {
       handle: 'muse-ani', displayName: 'Muse Ani', kind: 'muse-session', brainType: 'muse-session',
       brainConfig: { accountId: manualId },
@@ -204,7 +204,7 @@ describe('akun Muse per-user', () => {
     expect(blocked.status).toBe(400);
     expect(JSON.stringify(blocked.json)).toContain('mode otak agent');
     await expect(built.muse.quickCheck(manualId)).rejects.toThrow('Slot login manual');
-    aniLegacyAccountId = built.muse.createAccount('Fixture legacy Ani', ani.user.id).id;
+    aniLegacyAccountId = (await built.muse.createAccount('Fixture legacy Ani', ani.user.id)).id;
     const agent = await api<{ agent: { id: string; brainType: string } }>('POST', '/api/agents', ani.token, {
       handle: 'muse-ani',
       displayName: 'Muse Ani',
@@ -242,7 +242,7 @@ describe('akun Muse per-user', () => {
   });
 
   it('edit agent: ganti akun ke milik orang lain ditolak, rename saja lolos', async () => {
-    budiAccountId = built.muse.createAccount('Muse Budi', budi.user.id).id;
+    budiAccountId = (await built.muse.createAccount('Muse Budi', budi.user.id)).id;
     const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', budi.token, {
       handle: 'muse-budi',
       displayName: 'Muse Budi',
@@ -311,12 +311,12 @@ describe('akun Muse per-user', () => {
   });
 });
 
-describe('VPN per slot Muse (API)', () => {
+describe('VPN per slot Muse (API)', async () => {
   it('slot default VPN, profil wajib dan pengaturan lokal dibatasi pemilik', async () => {
     // Akun otak mulai langsung; slot manual mempertahankan bawaan VPN.
-    expect(built.muse.getAccount(aniAccountId)?.network).toEqual({ mode: 'direct', profile: null, proxy: { profileId: null, source: null, label: null } });
-    const slotId = built.muse.createAccount('Slot VPN Ani', ani.user.id, true).id;
-    expect(built.muse.getAccount(slotId)?.network).toEqual({ mode: 'vpn', profile: null, proxy: { profileId: null, source: null, label: null } });
+    expect((await built.muse.getAccount(aniAccountId))?.network).toEqual({ mode: 'direct', profile: null, proxy: { profileId: null, source: null, label: null } });
+    const slotId = (await built.muse.createAccount('Slot VPN Ani', ani.user.id, true)).id;
+    expect((await built.muse.getAccount(slotId))?.network).toEqual({ mode: 'vpn', profile: null, proxy: { profileId: null, source: null, label: null } });
     await expect(built.muse.testNetwork(slotId, ani.user.id)).rejects.toThrow('Impor file');
     const path = `/api/muse-accounts/${aniAccountId}/network`;
     expect((await api('PATCH', path, budi.token, { mode: 'direct' })).status).toBe(404);
@@ -337,8 +337,8 @@ describe('VPN per slot Muse (API)', () => {
     const id = slot.json.account.id;
     const path = `/${id}/network`;
     const key = Buffer.alloc(32, 42).toString('base64');
-    const config = ['[Interface]', 'Address=10.0.0.1/32', 'DNS=10.0.0.2', 'PrivateKey=' + key,
-      '[Peer]', 'PublicKey=' + Buffer.alloc(32, 8).toString('base64'), 'AllowedIPs=0.0.0.0/0', 'Endpoint=127.0.0.1:51820'].join('\n');
+    const config = (await ['[Interface]', 'Address=10.0.0.1/32', 'DNS=10.0.0.2', 'PrivateKey=' + key,
+          '[Peer]', 'PublicKey=' + Buffer.alloc(32, 8).toString('base64'), 'AllowedIPs=0.0.0.0/0', 'Endpoint=127.0.0.1:51820'].join('\n'));
     const request = async (suffix: string, body: unknown, origin = base) => {
       const res = await fetch(base + '/api/muse-accounts' + suffix, {
         method: suffix.endsWith('/network') ? 'PATCH' : 'POST',
@@ -356,33 +356,33 @@ describe('VPN per slot Muse (API)', () => {
       expect((await request(path, { mode: 'vpn', config: key })).status).toBe(400);
       expect((await request('/vpn', { config })).hasDefaultVpn).toBe(true);
       expect((await request('/vpn', { config })).status).toBe(200);
-      expect(built.muse.getAccount(id)?.network.profile).toBe('default');
-      expect(built.muse.getAccount(aniAccountId)?.network.profile).toBeNull();
+      expect((await built.muse.getAccount(id))?.network.profile).toBe('default');
+      expect((await built.muse.getAccount(aniAccountId))?.network.profile).toBeNull();
       expect((await request(path, { mode: 'vpn', config })).account.network.profile).toBe('slot');
-      const rows = () => built.db.prepare("SELECT * FROM secrets WHERE agent_id = 'muse-vpn'").all();
-      expect(rows()).toHaveLength(2);
-      expect(JSON.stringify(rows())).not.toContain(key);
+      const rows = async () => (await built.db.all("SELECT * FROM secrets WHERE agent_id = 'muse-vpn'"));
+      expect((await rows())).toHaveLength(2);
+      expect(JSON.stringify((await rows()))).not.toContain(key);
       expect((await request('/vpn', { config: null })).hasDefaultVpn).toBe(false);
       expect((await request(path, { mode: 'direct' })).account.network.mode).toBe('direct');
       expect((await request(path, { mode: 'vpn', useDefault: true })).account.network.profile).toBeNull();
       expect((await request(path + '/test', {})).status).toBe(400);
-      const userId = built.muse.accountOwnerId(id)!;
+      const userId = (await built.muse.accountOwnerId(id))!;
       const test = built.muse.testNetwork(id, userId);
-      expect(() => built.muse.updateNetwork(id, userId, { mode: 'direct' })).toThrow('Tunggu tes');
-      expect(() => built.muse.setDefaultVpn(userId, config)).toThrow('Tunggu tes');
+      await expect(built.muse.updateNetwork(id, userId, { mode: 'direct' })).rejects.toThrow('Tunggu tes');
+      await expect(built.muse.setDefaultVpn(userId, config)).rejects.toThrow('Tunggu tes');
       await expect(test).rejects.toThrow('Impor file');
-      expect(rows()).toHaveLength(0);
+      expect((await rows())).toHaveLength(0);
       await request(path, { mode: 'vpn', config });
       expect((await api('DELETE', '/api/muse-accounts/' + id, token)).status).toBe(200);
-      expect(rows()).toHaveLength(0);
+      expect((await rows())).toHaveLength(0);
     } finally { enabled.mockRestore(); }
   });
 });
 
-describe('usage token per akun Muse', () => {
+describe('usage token per akun Muse', async () => {
   it('run sukses dan gagal tercatat sebagai estimasi harian', async () => {
     const muse = built.muse as unknown as { doSend: (id: string, prompt: string) => Promise<string> };
-    const original = muse.doSend.bind(built.muse);
+    const original = (await muse.doSend.bind(built.muse));
     muse.doSend = async () => 'jawaban fixture yang cukup panjang';
     try {
       await built.muse.send(aniLegacyAccountId, 'prompt uji satu');
@@ -395,7 +395,7 @@ describe('usage token per akun Muse', () => {
     } finally {
       muse.doSend = original;
     }
-    const usage = built.muse.usageSummary(aniLegacyAccountId, ani.user.id);
+    const usage = (await built.muse.usageSummary(aniLegacyAccountId, ani.user.id));
     expect(usage.today.messages).toBe(2);
     expect(usage.today.tokensIn).toBe(Math.ceil('prompt uji satu'.length / 4) + Math.ceil('prompt uji dua yang lebih panjang'.length / 4));
     expect(usage.today.tokensOut).toBe(Math.ceil('jawaban fixture yang cukup panjang'.length / 4));
@@ -417,33 +417,30 @@ describe('usage token per akun Muse', () => {
   });
 });
 
-describe('migrasi muse_accounts lama', () => {
-  it('baris lama tanpa user_id diadopsi bootstrap owner', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'astamesh-muse-mig-'));
-    const path = join(dir, 'legacy.db');
+describe('migrasi muse_accounts lama', async () => {
+  it('baris lama tanpa user_id diadopsi bootstrap owner', async () => {
+    const dir = mkdtempSync((await join(tmpdir(), 'astamesh-muse-mig-')));
+    const path = (await join(dir, 'legacy.db'));
     try {
-      const db1 = openDb(path, { ownerPassphrase: 'uji-pass' });
-      const ownerId = bootstrapOwnerId(db1);
+      const db1 = (await openDb(path, { ownerPassphrase: 'uji-pass' }));
+      const ownerId = (await bootstrapOwnerId(db1));
       expect(ownerId).toBeTruthy();
-      db1.exec("ALTER TABLE muse_accounts DROP COLUMN network_mode");
-      db1.exec("ALTER TABLE muse_accounts ADD COLUMN proxy_mode TEXT DEFAULT 'proxy'");
-      db1.exec(`INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at, proxy_mode)
+      (await db1.exec("ALTER TABLE muse_accounts DROP COLUMN network_mode"));
+      (await db1.exec("ALTER TABLE muse_accounts ADD COLUMN proxy_mode TEXT DEFAULT 'proxy'"));
+      (await db1.exec(`INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at, proxy_mode)
         VALUES ('other', 'user2', 'Other', 'disconnected', 'p2', '2025', 'direct'),
-               ('proxied', 'user2', 'Proxy', 'disconnected', 'p3', '2025', 'proxy')`);
+               ('proxied', 'user2', 'Proxy', 'disconnected', 'p3', '2025', 'proxy')`));
       // Simulasikan baris era engine-owner: user_id kosong.
-      db1.prepare(
-        "INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at) VALUES (?, NULL, 'Lama', 'disconnected', ?, ?)",
-      ).run('legacy-acc-1', join(dir, 'p1'), new Date().toISOString());
-      db1.close();
+      (await db1.run("INSERT INTO muse_accounts (id, user_id, label, status, profile_dir, created_at) VALUES (?, NULL, 'Lama', 'disconnected', ?, ?)", ['legacy-acc-1', join(dir, 'p1'), new Date().toISOString()]));
+      (await db1.close());
 
-      const db2 = openDb(path, { ownerPassphrase: 'uji-pass' });
-      const row = db2.prepare('SELECT user_id FROM muse_accounts WHERE id = ?').get('legacy-acc-1') as { user_id: string };
+      const db2 = (await openDb(path, { ownerPassphrase: 'uji-pass' }));
+      const row = (await db2.get('SELECT user_id FROM muse_accounts WHERE id = ?', ['legacy-acc-1'])) as { user_id: string };
       expect(row.user_id).toBe(ownerId);
-      const mode = db2.prepare('SELECT network_mode FROM muse_accounts WHERE id = ?');
-      expect(mode.get('legacy-acc-1')).toMatchObject({ network_mode: 'vpn' });
-      expect(mode.get('proxied')).toMatchObject({ network_mode: 'vpn' });
-      expect(mode.get('other')).toMatchObject({ network_mode: 'direct' });
-      db2.close();
+      expect((await db2.get('SELECT network_mode FROM muse_accounts WHERE id = ?', ['legacy-acc-1']))).toMatchObject({ network_mode: 'vpn' });
+      expect((await db2.get('SELECT network_mode FROM muse_accounts WHERE id = ?', ['proxied']))).toMatchObject({ network_mode: 'vpn' });
+      expect((await db2.get('SELECT network_mode FROM muse_accounts WHERE id = ?', ['other']))).toMatchObject({ network_mode: 'direct' });
+      (await db2.close());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

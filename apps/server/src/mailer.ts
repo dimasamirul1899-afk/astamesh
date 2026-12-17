@@ -41,7 +41,7 @@ function button(url: string, label: string): string {
 <p style="margin:0;font-size:13px;color:#5b7480">Atau salin tautan ini ke browser:<br><span style="word-break:break-all">${esc(url)}</span></p>`;
 }
 
-export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
+export async function createMailer(db: Db, opts: MailerOptions = {}): Promise<Mailer> {
   const env = opts.env ?? process.env;
   const log = opts.log ?? ((msg: string) => console.log(msg));
   const publicUrl = (env.ASTAMESH_PUBLIC_URL ?? 'https://mesh.astastore.id').replace(/\/$/, '');
@@ -94,9 +94,7 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
     link: string;
   }): Promise<void> {
     const id = uuidv7();
-    db.prepare(
-      'INSERT INTO mail_outbox (id, to_email, subject, body_text, body_html, purpose, created_at, sent_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)',
-    ).run(id, input.to, input.subject, input.text, input.html, input.purpose, nowIso());
+    (await db.run('INSERT INTO mail_outbox (id, to_email, subject, body_text, body_html, purpose, created_at, sent_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)', [id, input.to, input.subject, input.text, input.html, input.purpose, nowIso()]));
     if (!relayUrl && !transport) {
       log(`[astamesh] email ${input.purpose} untuk ${input.to} (mode outbox, pengiriman belum diset): ${input.link}`);
       return;
@@ -104,10 +102,10 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
     try {
       if (relayUrl) await deliverViaRelay(input);
       else await transport!.sendMail({ from, to: input.to, subject: input.subject, text: input.text, html: input.html });
-      db.prepare('UPDATE mail_outbox SET sent_at = ? WHERE id = ?').run(nowIso(), id);
+      (await db.run('UPDATE mail_outbox SET sent_at = ? WHERE id = ?', [nowIso(), id]));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      db.prepare('UPDATE mail_outbox SET error = ? WHERE id = ?').run(message.slice(0, 500), id);
+      (await db.run('UPDATE mail_outbox SET error = ? WHERE id = ?', [message.slice(0, 500), id]));
       log(`[astamesh] gagal mengirim email ${input.purpose} ke ${input.to}: ${message}`);
     }
   }
@@ -117,16 +115,16 @@ export function createMailer(db: Db, opts: MailerOptions = {}): Mailer {
 
     async sendVerificationEmail(user: User, token: string): Promise<void> {
       const link = `${publicUrl}/?verify=${encodeURIComponent(token)}`;
-      const text = [
-        `Halo ${user.displayName},`,
-        '',
-        'Selamat datang di AstaMesh. Verifikasi alamat email ini agar akunmu terlindungi dan bisa memulihkan kata sandi bila lupa:',
-        link,
-        '',
-        'Tautan berlaku 48 jam. Akunmu tetap bisa dipakai sebelum verifikasi.',
-        '',
-        'Abaikan email ini bila kamu tidak merasa mendaftar di AstaMesh.',
-      ].join('\n');
+      const text = (await [
+              `Halo ${user.displayName},`,
+              '',
+              'Selamat datang di AstaMesh. Verifikasi alamat email ini agar akunmu terlindungi dan bisa memulihkan kata sandi bila lupa:',
+              link,
+              '',
+              'Tautan berlaku 48 jam. Akunmu tetap bisa dipakai sebelum verifikasi.',
+              '',
+              'Abaikan email ini bila kamu tidak merasa mendaftar di AstaMesh.',
+            ].join('\n'));
       const html = htmlShell(
         'Verifikasi email AstaMesh',
         `<p style="margin:0;font-size:14px;line-height:1.6">Halo ${esc(user.displayName)}, selamat datang di AstaMesh. Verifikasi alamat email ini agar akunmu terlindungi dan bisa memulihkan kata sandi bila lupa.</p>
@@ -138,16 +136,16 @@ ${button(link, 'Verifikasi email')}
 
     async sendResetEmail(user: User, token: string): Promise<void> {
       const link = `${publicUrl}/?reset=${encodeURIComponent(token)}`;
-      const text = [
-        `Halo ${user.displayName},`,
-        '',
-        'Kami menerima permintaan reset kata sandi untuk akun AstaMesh dengan email ini. Buat kata sandi baru lewat tautan berikut:',
-        link,
-        '',
-        'Tautan berlaku 1 jam dan hanya bisa dipakai sekali. Setelah reset, semua sesi loginmu akan dicabut.',
-        '',
-        'Abaikan email ini bila kamu tidak meminta reset kata sandi — kata sandimu tidak berubah.',
-      ].join('\n');
+      const text = (await [
+              `Halo ${user.displayName},`,
+              '',
+              'Kami menerima permintaan reset kata sandi untuk akun AstaMesh dengan email ini. Buat kata sandi baru lewat tautan berikut:',
+              link,
+              '',
+              'Tautan berlaku 1 jam dan hanya bisa dipakai sekali. Setelah reset, semua sesi loginmu akan dicabut.',
+              '',
+              'Abaikan email ini bila kamu tidak meminta reset kata sandi — kata sandimu tidak berubah.',
+            ].join('\n'));
       const html = htmlShell(
         'Reset kata sandi AstaMesh',
         `<p style="margin:0;font-size:14px;line-height:1.6">Halo ${esc(user.displayName)}, kami menerima permintaan reset kata sandi untuk akun AstaMesh dengan email ini. Buat kata sandi baru lewat tombol berikut.</p>

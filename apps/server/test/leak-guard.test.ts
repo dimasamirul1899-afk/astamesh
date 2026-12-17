@@ -88,10 +88,10 @@ describe('helper egress', () => {
 
 // ---------- migrasi ----------
 
-describe('migrasi leak-guard', () => {
-  it('DB lama tanpa kolom egress → kolom muncul, akun lama verdict null', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'astamesh-leak-migrasi-'));
-    const path = join(dir, 'old.db');
+describe('migrasi leak-guard', async () => {
+  it('DB lama tanpa kolom egress → kolom muncul, akun lama verdict null', async () => {
+    const dir = mkdtempSync((await join(tmpdir(), 'astamesh-leak-migrasi-')));
+    const path = (await join(dir, 'old.db'));
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
     const raw = new DatabaseSync(path);
     raw.exec(`
@@ -103,22 +103,21 @@ describe('migrasi leak-guard', () => {
       INSERT INTO muse_accounts (id, label, profile_dir, created_at)
         VALUES ('acc-old', 'Akun Lama', '/tmp/profil-lama', '2026-01-01T00:00:00.000Z');
     `);
-    raw.close();
+    (await raw.close());
 
-    const db = openDb(path, { ownerPassphrase: 'uji-pass' });
+    const db = (await openDb(path, { ownerPassphrase: 'uji-pass' }));
     try {
-      const cols = (db.prepare('PRAGMA table_info(muse_accounts)').all() as { name: string }[]).map((r) => r.name);
+      const cols = ((await db.all('PRAGMA table_info(muse_accounts)')) as { name: string }[]).map((r) => r.name);
       for (const col of ['egress_ip', 'egress_verdict', 'egress_checked_at', 'egress_detail']) {
         expect(cols).toContain(col);
       }
-      const row = db.prepare('SELECT egress_ip, egress_verdict, egress_checked_at, egress_detail FROM muse_accounts WHERE id = ?')
-        .get('acc-old') as Record<string, unknown>;
+      const row = (await db.get('SELECT egress_ip, egress_verdict, egress_checked_at, egress_detail FROM muse_accounts WHERE id = ?', ['acc-old'])) as Record<string, unknown>;
       expect(row.egress_ip).toBeNull();
       expect(row.egress_verdict).toBeNull();
       expect(row.egress_checked_at).toBeNull();
       expect(row.egress_detail).toBeNull();
     } finally {
-      db.close();
+      (await db.close());
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -314,36 +313,36 @@ beforeAll(async () => {
   const fixtureBase = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
 
   const proxy = await startHttpProxy();
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-leak-'));
-  built = buildApp({
-    dbPath: join(tmp, 'test.db'),
-    passphrase: 'uji-pass',
-    muse: {
-      profileRoot: join(tmp, 'profiles'),
-      baseUrl: fixtureBase,
-      headless: true,
-      pollMs: 120,
-      chromiumPath: findChromiumPath(),
-      egressProbes: {
-        direct: async () => DIRECT_IP,
-        route: async (id) => {
-          const plan = plans.get(id);
-          if (plan?.route instanceof Error) throw plan.route;
-          return plan?.route ?? ROUTE_IP;
-        },
-        browser: async (id) => {
-          browserActive++;
-          browserMaxActive = Math.max(browserMaxActive, browserActive);
-          browserProbeOrder.push(id);
-          await new Promise((r) => setTimeout(r, 25));
-          browserActive--;
-          const plan = plans.get(id);
-          if (plan?.browser instanceof Error) throw plan.browser;
-          return plan?.browser ?? ROUTE_IP;
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-leak-')));
+  built = (await buildApp({
+      dbPath: (await join(tmp, 'test.db')),
+      passphrase: 'uji-pass',
+      muse: {
+        profileRoot: (await join(tmp, 'profiles')),
+        baseUrl: fixtureBase,
+        headless: true,
+        pollMs: 120,
+        chromiumPath: findChromiumPath(),
+        egressProbes: {
+          direct: async () => DIRECT_IP,
+          route: async (id) => {
+            const plan = (await plans.get(id));
+            if (plan?.route instanceof Error) throw plan.route;
+            return plan?.route ?? ROUTE_IP;
+          },
+          browser: async (id) => {
+            browserActive++;
+            browserMaxActive = Math.max(browserMaxActive, browserActive);
+            browserProbeOrder.push(id);
+            await new Promise((r) => setTimeout(r, 25));
+            browserActive--;
+            const plan = (await plans.get(id));
+            if (plan?.browser instanceof Error) throw plan.browser;
+            return plan?.browser ?? ROUTE_IP;
+          },
         },
       },
-    },
-  });
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
 
@@ -359,19 +358,19 @@ beforeAll(async () => {
   });
   expect(profile.status).toBe(201);
 
-  accountA = built.muse.createAccount('Akun A', ani.user.id).id;
-  expect(built.muse.getAccount(accountA, ani.user.id)?.network.mode).toBe('proxy');
+  accountA = (await built.muse.createAccount('Akun A', ani.user.id)).id;
+  expect((await built.muse.getAccount(accountA, ani.user.id))?.network.mode).toBe('proxy');
   await connectAccount(accountA);
 
-  accountDirect = built.muse.createAccount('Akun Langsung', ani.user.id).id;
-  built.muse.updateNetwork(accountDirect, ani.user.id, { mode: 'direct' });
+  accountDirect = (await built.muse.createAccount('Akun Langsung', ani.user.id)).id;
+  (await built.muse.updateNetwork(accountDirect, ani.user.id, { mode: 'direct' }));
   await connectAccount(accountDirect);
 
-  accountLeak = built.muse.createAccount('Akun Bocor', ani.user.id).id;
+  accountLeak = (await built.muse.createAccount('Akun Bocor', ani.user.id)).id;
   plans.set(accountLeak, { browser: DIRECT_IP });
   await connectAccount(accountLeak);
 
-  accountError = built.muse.createAccount('Akun Error', ani.user.id).id;
+  accountError = (await built.muse.createAccount('Akun Error', ani.user.id)).id;
   plans.set(accountError, { browser: new Error('probe browser timeout') });
   await connectAccount(accountError);
 }, 180_000);
@@ -379,17 +378,17 @@ beforeAll(async () => {
 afterAll(async () => {
   delete process.env.ASTAMESH_LEAK_GUARD;
   await built?.close();
-  await new Promise<void>((resolve) => fixture?.close(() => resolve()));
+  await new Promise<void>(async (resolve) => (await fixture?.close(() => resolve())));
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('auditAccount (probe ter-mock)', () => {
+describe('auditAccount (probe ter-mock)', async () => {
   it('lapis 3 == lapis 2 → verdict ok tersimpan ke DB', async () => {
     plans.set(accountA, {});
     const entry = await built.muse.auditAccount(accountA, ani.user.id);
     expect(entry.verdict).toBe('ok');
     expect(entry.egressIp).toBe(ROUTE_IP);
-    const info = built.muse.getAccount(accountA, ani.user.id)!;
+    const info = (await built.muse.getAccount(accountA, ani.user.id))!;
     expect(info.egress.verdict).toBe('ok');
     expect(info.egress.ip).toBe(ROUTE_IP);
     expect(info.egress.checkedAt).toBeTruthy();
@@ -401,7 +400,7 @@ describe('auditAccount (probe ter-mock)', () => {
     const entry = await built.muse.auditAccount(accountA, ani.user.id);
     expect(entry.verdict).toBe('leak');
     expect(entry.egressIp).toBe(DIRECT_IP);
-    expect(built.muse.getAccount(accountA, ani.user.id)?.egress.verdict).toBe('leak');
+    expect((await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict).toBe('leak');
   });
 
   it('probe browser gagal → verdict error + penyebab di detail', async () => {
@@ -419,16 +418,16 @@ describe('auditAccount (probe ter-mock)', () => {
   });
 });
 
-describe('gerbang kirim leak-guard', () => {
+describe('gerbang kirim leak-guard', async () => {
   it('bawaan warn: verdict leak tetap mengirim + peringatan tercatat', async () => {
     plans.set(accountA, { browser: DIRECT_IP });
     await built.muse.auditAccount(accountA, ani.user.id);
-    expect(built.muse.getAccount(accountA, ani.user.id)?.egress.verdict).toBe('leak');
+    expect((await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict).toBe('leak');
 
     const reply = await built.muse.send(accountA, 'halo');
     expect(reply).toContain('Halo dari fixture Muse.');
 
-    const info = built.muse.getAccount(accountA, ani.user.id)!;
+    const info = (await built.muse.getAccount(accountA, ani.user.id))!;
     expect(info.egress.detail?.warnedAt).toBeTruthy();
   }, 90_000);
 
@@ -436,15 +435,15 @@ describe('gerbang kirim leak-guard', () => {
     plans.set(accountA, { browser: DIRECT_IP });
     await built.muse.auditAccount(accountA, ani.user.id);
     const old = new Date(Date.now() - 2 * 3600_000).toISOString();
-    built.db.prepare('UPDATE muse_accounts SET egress_checked_at = ? WHERE id = ?').run(old, accountA);
+    (await built.db.run('UPDATE muse_accounts SET egress_checked_at = ? WHERE id = ?', [old, accountA]));
     // Proxy "diperbaiki": probe berikutnya menunjukkan rute benar.
     plans.set(accountA, {});
 
     const reply = await built.muse.send(accountA, 'halo');
     expect(reply).toContain('Halo dari fixture Muse.');
 
-    const verdict = await waitFor(() => {
-      const v = built.muse.getAccount(accountA, ani.user.id)?.egress.verdict;
+    const verdict = await waitFor(async () => {
+      const v = (await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict;
       return v === 'ok' ? v : null;
     });
     expect(verdict).toBe('ok');
@@ -466,8 +465,7 @@ describe('gerbang kirim leak-guard', () => {
 
   it('mode direct tidak pernah digerbang, verdict apa pun', async () => {
     const now = new Date().toISOString();
-    built.db.prepare('UPDATE muse_accounts SET egress_verdict = ?, egress_checked_at = ? WHERE id = ?')
-      .run('leak', now, accountDirect);
+    (await built.db.run('UPDATE muse_accounts SET egress_verdict = ?, egress_checked_at = ? WHERE id = ?', ['leak', now, accountDirect]));
     process.env.ASTAMESH_LEAK_GUARD = 'block';
     try {
       const reply = await built.muse.send(accountDirect, 'halo');
@@ -478,7 +476,7 @@ describe('gerbang kirim leak-guard', () => {
   }, 90_000);
 });
 
-describe('rute network/test + audit-all', () => {
+describe('rute network/test + audit-all', async () => {
   it('network/test mengembalikan field lama + verdict 3 lapis', async () => {
     plans.set(accountA, {});
     const test = await api<{
@@ -501,7 +499,7 @@ describe('rute network/test + audit-all', () => {
     const test = await api('POST', `/api/muse-accounts/${accountA}/network/test`, ani.token, {});
     expect(test.status).toBe(400);
     expect(test.raw).toContain('proxy_auth_failed');
-    expect(built.muse.getAccount(accountA, ani.user.id)?.egress.verdict).toBe('error');
+    expect((await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict).toBe('error');
     plans.set(accountA, {});
   });
 
@@ -520,10 +518,10 @@ describe('rute network/test + audit-all', () => {
     expect(res.json.summary).toEqual({ total: 4, ok: 1, leak: 1, warn: 0, error: 1, direct: 1, expired: 0 });
 
     const byId = new Map(res.json.accounts.map((a) => [a.id, a]));
-    expect(byId.get(accountA)?.verdict).toBe('ok');
-    expect(byId.get(accountLeak)?.verdict).toBe('leak');
-    expect(byId.get(accountError)?.verdict).toBe('error');
-    expect(byId.get(accountDirect)?.verdict).toBe('direct');
+    expect((await byId.get(accountA))?.verdict).toBe('ok');
+    expect((await byId.get(accountLeak))?.verdict).toBe('leak');
+    expect((await byId.get(accountError))?.verdict).toBe('error');
+    expect((await byId.get(accountDirect))?.verdict).toBe('direct');
     for (const a of res.json.accounts) expect(a.sessionStatus).toBe('connected');
 
     // Berurutan: probe browser tidak pernah tumpang tindih dan
@@ -546,7 +544,7 @@ describe('rute network/test + audit-all', () => {
 
 // ---------- probe browser nyata (Chromium + proxy fixture) ----------
 
-describe('probe lapis 3 nyata', () => {
+describe('probe lapis 3 nyata', async () => {
   let realBuilt: BuiltApp;
   let realTmp: string;
   let echo: Server;
@@ -566,20 +564,20 @@ describe('probe lapis 3 nyata', () => {
 
     const proxy = await startHttpProxy();
     process.env.ASTAMESH_MUSE_EGRESS_URL = `http://echo.test:${echoPort}/ip`;
-    realTmp = mkdtempSync(join(tmpdir(), 'astamesh-leak-real-'));
-    realBuilt = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      muse: {
-        profileRoot: join(realTmp, 'profiles'),
-        baseUrl: `http://muse.test:${fixturePort}`,
-        headless: true,
-        chromiumPath: findChromiumPath(),
-        // Hanya baseline yang di-mock; lapis 2 (measureRoute) dan
-        // lapis 3 (Chromium) berjalan nyata lewat proxy fixture.
-        egressProbes: { direct: async () => DIRECT_IP },
-      },
-    });
+    realTmp = mkdtempSync((await join(tmpdir(), 'astamesh-leak-real-')));
+    realBuilt = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          muse: {
+            profileRoot: (await join(realTmp, 'profiles')),
+            baseUrl: `http://muse.test:${fixturePort}`,
+            headless: true,
+            chromiumPath: findChromiumPath(),
+            // Hanya baseline yang di-mock; lapis 2 (measureRoute) dan
+            // lapis 3 (Chromium) berjalan nyata lewat proxy fixture.
+            egressProbes: { direct: async () => DIRECT_IP },
+          },
+        }));
     await realBuilt.app.listen({ port: 0, host: '127.0.0.1' });
     const realBase = `http://127.0.0.1:${(realBuilt.app.server.address() as { port: number }).port}`;
     const res = await fetch(`${realBase}/api/auth/register`, {
@@ -596,7 +594,7 @@ describe('probe lapis 3 nyata', () => {
       }),
     });
     expect(profile.status).toBe(201);
-    const account = realBuilt.muse.createAccount('Akun Nyata', reg.user.id);
+    const account = (await realBuilt.muse.createAccount('Akun Nyata', reg.user.id));
     const entry = await realBuilt.muse.auditAccount(account.id, reg.user.id);
     expect(entry.detail.routeIp, entry.detail.error ?? '').toBe(ROUTE_IP);
     expect(entry.detail.browserIp, entry.detail.error ?? '').toBe(ROUTE_IP);
@@ -607,7 +605,7 @@ describe('probe lapis 3 nyata', () => {
   afterAll(async () => {
     delete process.env.ASTAMESH_MUSE_EGRESS_URL;
     await realBuilt?.close();
-    await new Promise<void>((resolve) => echo?.close(() => resolve()));
+    await new Promise<void>(async (resolve) => (await echo?.close(() => resolve())));
     if (realTmp) rmSync(realTmp, { recursive: true, force: true });
   });
 

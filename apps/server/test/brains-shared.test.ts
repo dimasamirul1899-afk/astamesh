@@ -42,13 +42,13 @@ function makeCtx(card: Partial<Agent['card']>): BrainContext {
   };
 }
 
-describe('systemPrompt soul/instruksi/guardrail', () => {
-  it('menyuntikkan ketiga bagian dari card agent', () => {
-    const prompt = systemPrompt(makeCtx({
-      soul: 'Hangat, ringkas, suka bertanya balik.',
-      instructions: 'Fokus riset pasar; laporkan dengan bullet.',
-      guardrails: 'Jangan pernah mengirim email tanpa persetujuan pemilik.',
-    }));
+describe('systemPrompt soul/instruksi/guardrail', async () => {
+  it('menyuntikkan ketiga bagian dari card agent', async () => {
+    const prompt = (await systemPrompt(makeCtx({
+          soul: 'Hangat, ringkas, suka bertanya balik.',
+          instructions: 'Fokus riset pasar; laporkan dengan bullet.',
+          guardrails: 'Jangan pernah mengirim email tanpa persetujuan pemilik.',
+        })));
     expect(prompt).toContain('## Soul');
     expect(prompt).toContain('Hangat, ringkas, suka bertanya balik.');
     expect(prompt).toContain('## Instruksi kerja');
@@ -57,32 +57,32 @@ describe('systemPrompt soul/instruksi/guardrail', () => {
     expect(prompt).toContain('Jangan pernah mengirim email tanpa persetujuan pemilik.');
   });
 
-  it('guardrail muncul setelah instruksi (salience terakhir)', () => {
-    const prompt = systemPrompt(makeCtx({ instructions: 'Instruksi A.', guardrails: 'Batasan B.' }));
+  it('guardrail muncul setelah instruksi (salience terakhir)', async () => {
+    const prompt = (await systemPrompt(makeCtx({ instructions: 'Instruksi A.', guardrails: 'Batasan B.' })));
     expect(prompt.indexOf('Batasan B.')).toBeGreaterThan(prompt.indexOf('Instruksi A.'));
   });
 
-  it('tanpa field tersebut tidak ada bagian kosong', () => {
-    const prompt = systemPrompt(makeCtx({}));
+  it('tanpa field tersebut tidak ada bagian kosong', async () => {
+    const prompt = (await systemPrompt(makeCtx({})));
     expect(prompt).not.toContain('## Soul');
     expect(prompt).not.toContain('## Instruksi kerja');
     expect(prompt).not.toContain('## Guardrail');
   });
 
-  it('teks kosong/spasi diperlakukan sebagai tidak ada', () => {
-    const prompt = systemPrompt(makeCtx({ soul: '   ', guardrails: '\n' }));
+  it('teks kosong/spasi diperlakukan sebagai tidak ada', async () => {
+    const prompt = (await systemPrompt(makeCtx({ soul: '   ', guardrails: '\n' })));
     expect(prompt).not.toContain('## Soul');
     expect(prompt).not.toContain('## Guardrail');
   });
 
-  it('menyuntikkan isi skill dokumen (.md) sebelum guardrail', () => {
-    const prompt = systemPrompt(makeCtx({
-      skills: [
-        { id: 'riset', name: 'Riset' },
-        { id: 'seo', name: 'SEO', content: '## Checklist SEO\n- Title 50-60 karakter.' },
-      ],
-      guardrails: 'Batasan B.',
-    }));
+  it('menyuntikkan isi skill dokumen (.md) sebelum guardrail', async () => {
+    const prompt = (await systemPrompt(makeCtx({
+          skills: [
+            { id: 'riset', name: 'Riset' },
+            { id: 'seo', name: 'SEO', content: '## Checklist SEO\n- Title 50-60 karakter.' },
+          ],
+          guardrails: 'Batasan B.',
+        })));
     expect(prompt).toContain('## Skill: SEO');
     expect(prompt).toContain('Title 50-60 karakter.');
     expect(prompt).not.toContain('## Skill: Riset');

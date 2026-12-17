@@ -16,16 +16,16 @@ let roomId: string;
 const sockets: WebSocket[] = [];
 
 beforeEach(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'paket-d-test' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'paket-d-test' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
-  const user = createUser(built.db, { email: 'd@example.com', password: 'test-password', displayName: 'D' });
+  const user = (await createUser(built.db, { email: 'd@example.com', password: 'test-password', displayName: 'D' }));
   userId = user.id;
-  workspaceId = createWorkspace(built.db, { name: 'D', ownerUserId: userId }).id;
-  token = createSession(built.db, userId, workspaceId).token;
-  ownerAgentId = authenticate(built.db, token)!.agentId;
-  roomId = createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId }).id;
-  addMember(built.db, roomId, ownerAgentId, 'lead', false);
+  workspaceId = (await createWorkspace(built.db, { name: 'D', ownerUserId: userId })).id;
+  token = (await createSession(built.db, userId, workspaceId)).token;
+  ownerAgentId = (await authenticate(built.db, token))!.agentId;
+  roomId = (await createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId })).id;
+  (await addMember(built.db, roomId, ownerAgentId, 'lead', false));
 });
 
 afterEach(async () => {
@@ -34,11 +34,11 @@ afterEach(async () => {
   await built.close();
 });
 
-function mkAgent(handle: string, brainConfig: Record<string, unknown> = {}): string {
-  const id = createAgent(built.db, {
-    workspaceId, userId, handle, displayName: handle, kind: 'api', brainType: 'mock', brainConfig, permissionLevel: 4,
-  }).id;
-  addMember(built.db, roomId, id, 'member', true);
+async function mkAgent(handle: string, brainConfig: Record<string, unknown> = {}): Promise<string> {
+  const id = (await createAgent(built.db, {
+      workspaceId, userId, handle, displayName: handle, kind: 'api', brainType: 'mock', brainConfig, permissionLevel: 4,
+    })).id;
+  (await addMember(built.db, roomId, id, 'member', true));
   return id;
 }
 
@@ -52,22 +52,22 @@ async function connectWs() {
   const events: Record<string, unknown>[] = [];
   ws.on('message', (raw) => events.push(JSON.parse(String(raw))));
   await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-  await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+  (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+  await (await expect.poll(() => events.some((e) => e.type === 'presence'))).toBe(true);
   await new Promise((r) => setTimeout(r, 120));
   events.length = 0;
   return events;
 }
 
-describe('B09 — transisi tugas atomik dan setara REST/tool', () => {
+describe('B09 — transisi tugas atomik dan setara REST/tool', async () => {
   it('start yang gagal tidak mengubah owner', async () => {
-    const worker = mkAgent('pekerja');
+    const worker = (await mkAgent('pekerja'));
     const created = await api('POST', '/api/tasks', { roomId, title: 'Tugas batal', ownerAgent: null, verifierAgent: null });
     const taskId = (created.json() as { task: { id: string } }).task.id;
     await api('POST', `/api/tasks/${taskId}/cancel`, {});
     const res = await api('POST', `/api/tasks/${taskId}/start`, {});
     expect(res.statusCode).toBe(409);
-    expect(getTask(built.db, taskId)!.ownerAgent).toBeNull();
+    expect((await getTask(built.db, taskId))!.ownerAgent).toBeNull();
     void worker;
   });
 
@@ -75,10 +75,10 @@ describe('B09 — transisi tugas atomik dan setara REST/tool', () => {
     const events = await connectWs();
     const created = await api('POST', '/api/tasks', { roomId, title: 'Tugas event', ownerAgent: ownerAgentId, verifierAgent: null });
     const taskId = (created.json() as { task: { id: string } }).task.id;
-    await expect.poll(() => events.some((e) => e.type === 'task.updated')).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'task.updated'))).toBe(true);
     await api('POST', `/api/tasks/${taskId}/start`, {});
-    await expect
-      .poll(() => events.filter((e) => e.type === 'task.updated').length >= 2)
+    await (await expect
+          .poll(() => events.filter((e) => e.type === 'task.updated').length >= 2))
       .toBe(true);
     const updates = events.filter(
       (e) => e.type === 'message.created' && (e.message as { kind?: string }).kind === 'task_update',
@@ -87,13 +87,13 @@ describe('B09 — transisi tugas atomik dan setara REST/tool', () => {
   });
 });
 
-describe('F01 — alur verifikasi independen', () => {
+describe('F01 — alur verifikasi independen', async () => {
   it('submit meminta verifier agen; tool task.verify menyetujui; catatan tersimpan', async () => {
-    const worker = mkAgent('owner1');
-    const verifier = mkAgent('verifier1', {
-      script: [{ match: 'Permintaan verifikasi', reply: 'Bukti cukup.', toolCalls: [] }],
-      defaultReply: 'Siap.',
-    });
+    const worker = (await mkAgent('owner1'));
+    const verifier = (await mkAgent('verifier1', {
+          script: [{ match: 'Permintaan verifikasi', reply: 'Bukti cukup.', toolCalls: [] }],
+          defaultReply: 'Siap.',
+        }));
     // Verifier memakai tool lewat skrip mock: ganti skrip agar memanggil task.verify.
     const events = await connectWs();
     const created = await api('POST', '/api/tasks', {
@@ -104,43 +104,40 @@ describe('F01 — alur verifikasi independen', () => {
       contract: { acceptanceCriteria: ['Angka cocok'], expectedOutputs: ['Laporan'] },
     });
     const taskId = (created.json() as { task: { id: string } }).task.id;
-    built.db.prepare('UPDATE agents SET brain_config = ? WHERE id = ?').run(
-      JSON.stringify({
-        script: [
-          {
-            match: 'Permintaan verifikasi',
-            reply: 'Saya verifikasi.',
-            toolCalls: [{ name: 'task.verify', args: { taskId, decision: 'approve', note: 'Angka cocok dengan bukti' } }],
-          },
-        ],
-        defaultReply: 'Siap.',
-      }),
-      verifier,
-    );
+    (await built.db.run('UPDATE agents SET brain_config = ? WHERE id = ?', [JSON.stringify({
+              script: [
+                {
+                  match: 'Permintaan verifikasi',
+                  reply: 'Saya verifikasi.',
+                  toolCalls: [{ name: 'task.verify', args: { taskId, decision: 'approve', note: 'Angka cocok dengan bukti' } }],
+                },
+              ],
+              defaultReply: 'Siap.',
+            }), verifier]));
 
     // Owner (agen) mulai + bukti + submit lewat tool agen.
-    const agentRow = (id: string) => built.db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    const agentRow = async (id: string) => (await built.db.get('SELECT * FROM agents WHERE id = ?', [id]));
     void agentRow;
     const tools = built.hub.tools;
-    const room = (await import('../src/store.js')).getRoom(built.db, roomId)!;
+    const room = (await (await import('../src/store.js')).getRoom(built.db, roomId))!;
     const { getAgent } = await import('../src/store.js');
-    const workerAgent = getAgent(built.db, worker)!;
+    const workerAgent = (await getAgent(built.db, worker))!;
     expect((await tools.execute(workerAgent, room, 'task.start', { taskId })).ok).toBe(true);
     expect((await tools.execute(workerAgent, room, 'task.evidence', { taskId, kind: 'checks', payload: '42 passed' })).ok).toBe(true);
     expect((await tools.execute(workerAgent, room, 'task.submit', { taskId })).ok).toBe(true);
 
     // Permintaan verifikasi terkirim ke verifier dan ia memutuskan via tool.
-    await expect.poll(() => getTask(built.db, taskId)!.status === 'completed', { timeout: 20000 }).toBe(true);
-    const verifications = listVerifications(built.db, taskId);
+    await (await expect.poll(async () => (await getTask(built.db, taskId))!.status === 'completed', { timeout: 20000 })).toBe(true);
+    const verifications = (await listVerifications(built.db, taskId));
     expect(verifications).toHaveLength(1);
     expect(verifications[0].agentId).toBe(verifier);
     expect(verifications[0].decision).toBe('approve');
     expect(verifications[0].note).toContain('Angka cocok');
-    expect(events.some((e) => e.type === 'task.updated' && (e.task as { status?: string }).status === 'completed')).toBe(true);
+    await expect.poll(() => events.some((e) => e.type === 'task.updated' && (e.task as { status?: string }).status === 'completed'), { timeout: 10000 }).toBe(true);
   });
 
   it('owner tidak bisa memverifikasi sendiri; reject mengembalikan ke working', async () => {
-    const worker = mkAgent('owner2');
+    const worker = (await mkAgent('owner2'));
     const created = await api('POST', '/api/tasks', { roomId, title: 'Tugas tolak', ownerAgent: ownerAgentId, verifierAgent: worker });
     const taskId = (created.json() as { task: { id: string } }).task.id;
     await api('POST', `/api/tasks/${taskId}/start`, {});
@@ -149,25 +146,25 @@ describe('F01 — alur verifikasi independen', () => {
 
     const selfVerify = await api('POST', `/api/tasks/${taskId}/verify`, { decision: 'approve' });
     expect(selfVerify.statusCode).toBe(403);
-    expect(getTask(built.db, taskId)!.status).toBe('input_required');
+    expect((await getTask(built.db, taskId))!.status).toBe('input_required');
 
     const { getAgent, getRoom } = await import('../src/store.js');
-    const verifierAgent = getAgent(built.db, worker)!;
-    const room = getRoom(built.db, roomId)!;
+    const verifierAgent = (await getAgent(built.db, worker))!;
+    const room = (await getRoom(built.db, roomId))!;
     const res = await built.hub.tools.execute(verifierAgent, room, 'task.verify', { taskId, decision: 'reject', note: 'Bukti kurang' });
     expect(res.ok).toBe(true);
-    expect(getTask(built.db, taskId)!.status).toBe('working');
-    expect(listVerifications(built.db, taskId)[0].decision).toBe('reject');
+    expect((await getTask(built.db, taskId))!.status).toBe('working');
+    expect((await listVerifications(built.db, taskId))[0].decision).toBe('reject');
 
     // Owner bisa submit ulang setelah menambah bukti.
     await api('POST', `/api/tasks/${taskId}/evidence`, { kind: 'checks', payload: '10 passed' });
     const resubmit = await api('POST', `/api/tasks/${taskId}/submit`, {});
     expect(resubmit.statusCode).toBe(200);
-    expect(getTask(built.db, taskId)!.status).toBe('input_required');
+    expect((await getTask(built.db, taskId))!.status).toBe('input_required');
   });
 
   it('filter daftar tugas bekerja', async () => {
-    const worker = mkAgent('owner3');
+    const worker = (await mkAgent('owner3'));
     await api('POST', '/api/tasks', { roomId, title: 'A', ownerAgent: worker, verifierAgent: null });
     await api('POST', '/api/tasks', { roomId, title: 'B', ownerAgent: ownerAgentId, verifierAgent: worker });
     const byOwner = await api('GET', `/api/tasks?ownerAgent=${worker}`);

@@ -2,6 +2,7 @@
 // One file, WAL mode, idempotent migrations at boot. Legacy single-user
 // databases are migrated in place: a bootstrap owner + "ASTA" workspace
 // adopt all pre-existing rows.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 import { hashPassword } from './passwords.js';
@@ -30,7 +31,78 @@ import {
   type WorkspaceMemberInfo,
 } from '@astamesh/core';
 
-export type Db = DatabaseSyncType;
+export type DbValue = string | number | bigint | boolean | null | undefined | Uint8Array;
+
+export interface DbRunResult {
+  changes: number;
+  lastInsertRowid?: number | bigint;
+}
+
+/**
+ * Lapisan DB async (v0.17 Skala). Semua SQL memakai placeholder `?`;
+ * driver PostgreSQL menerjemahkannya ke $n. SQLite tetap untuk mode
+ * lokal/desktop dan test.
+ */
+export interface Db {
+  readonly dialect: 'sqlite' | 'postgres';
+  get<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T[]>;
+  run(sql: string, params?: readonly DbValue[]): Promise<DbRunResult>;
+  exec(sql: string): Promise<void>;
+  tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+function sqliteParams(params?: readonly DbValue[]): (string | number | bigint | null | Uint8Array)[] {
+  return (params ?? []).map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
+}
+
+class SqliteDb implements Db {
+  readonly dialect = 'sqlite' as const;
+  private txQueue: Promise<unknown> = Promise.resolve();
+  private txContext = new AsyncLocalStorage<true>();
+
+  constructor(private readonly raw: DatabaseSyncType) {}
+
+  async get<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T | undefined> {
+    return this.raw.prepare(sql).get(...sqliteParams(params)) as T | undefined;
+  }
+
+  async all<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T[]> {
+    return this.raw.prepare(sql).all(...sqliteParams(params)) as T[];
+  }
+
+  async run(sql: string, params?: readonly DbValue[]): Promise<DbRunResult> {
+    const res = this.raw.prepare(sql).run(...sqliteParams(params));
+    return { changes: Number(res.changes), lastInsertRowid: res.lastInsertRowid };
+  }
+
+  async exec(sql: string): Promise<void> {
+    this.raw.exec(sql);
+  }
+
+  async tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+    if (this.txContext.getStore()) return fn(this);
+    const run = async (): Promise<T> => {
+      this.raw.exec('BEGIN');
+      try {
+        const out = await this.txContext.run(true, () => fn(this));
+        this.raw.exec('COMMIT');
+        return out;
+      } catch (err) {
+        try { this.raw.exec('ROLLBACK'); } catch { /* abaikan */ }
+        throw err;
+      }
+    };
+    const p = this.txQueue.then(run, run);
+    this.txQueue = p.then(() => undefined, () => undefined);
+    return p;
+  }
+
+  async close(): Promise<void> {
+    this.raw.close();
+  }
+}
 
 export interface OpenDbOptions {
   /** Bootstrap owner (created only when the users table is empty). */
@@ -38,48 +110,37 @@ export interface OpenDbOptions {
   ownerPassphrase?: string;
 }
 
-export function openDb(path: string, opts: OpenDbOptions = {}): Db {
-  const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  migrate(db, opts);
+export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db> {
+  const db = new SqliteDb(new DatabaseSync(path));
+  await db.exec('PRAGMA journal_mode = WAL;');
+  await db.exec('PRAGMA foreign_keys = ON;');
+  await migrate(db, opts);
   return db;
 }
 
-export function getMeta(db: Db, key: string): string | null {
-  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+export async function getMeta(db: Db, key: string): Promise<string | null> {
+  const row = (await db.get('SELECT value FROM meta WHERE key = ?', [key])) as { value: string } | undefined;
   return row ? String(row.value) : null;
 }
 
-export function setMeta(db: Db, key: string, value: string): void {
-  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
-    key,
-    value,
-  );
+export async function setMeta(db: Db, key: string, value: string): Promise<void> {
+  (await db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]));
 }
 
 /** Bootstrap workspace id (fallback tenant for internal callers/tests). */
-export function defaultWorkspaceId(db: Db): string {
-  const fromMeta = getMeta(db, 'bootstrap_workspace_id');
+export async function defaultWorkspaceId(db: Db): Promise<string> {
+  const fromMeta = (await getMeta(db, 'bootstrap_workspace_id'));
   if (fromMeta) return fromMeta;
-  const row = db.prepare('SELECT id FROM workspaces ORDER BY created_at LIMIT 1').get() as { id: string } | undefined;
+  const row = (await db.get('SELECT id FROM workspaces ORDER BY created_at LIMIT 1')) as { id: string } | undefined;
   return row ? String(row.id) : '';
 }
 
-export function bootstrapOwnerId(db: Db): string | null {
-  return getMeta(db, 'bootstrap_owner_id');
+export async function bootstrapOwnerId(db: Db): Promise<string | null> {
+  return (await getMeta(db, 'bootstrap_owner_id'));
 }
 
-export function tx<T>(db: Db, fn: () => T): T {
-  db.exec('BEGIN');
-  try {
-    const out = fn();
-    db.exec('COMMIT');
-    return out;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+export async function tx<T>(db: Db, fn: (db: Db) => Promise<T>): Promise<T> {
+  return db.tx(fn);
 }
 
 const SCHEMA = `
@@ -499,14 +560,14 @@ const WORKSPACE_TABLES = [
   'api_tokens',
 ] as const;
 
-function tableColumns(db: Db, table: string): Set<string> {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+async function tableColumns(db: Db, table: string): Promise<Set<string>> {
+  const rows = (await db.all(`PRAGMA table_info(${table})`)) as { name: string }[];
   return new Set(rows.map((r) => String(r.name)));
 }
 
-function ensureColumn(db: Db, table: string, column: string, ddl: string): void {
-  if (!tableColumns(db, table).has(column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+async function ensureColumn(db: Db, table: string, column: string, ddl: string): Promise<void> {
+  if (!(await tableColumns(db, table)).has(column)) {
+    (await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`));
   }
 }
 
@@ -514,16 +575,16 @@ function ensureColumn(db: Db, table: string, column: string, ddl: string): void 
  * Legacy agents table carried a global UNIQUE(handle). Rebuild it with
  * per-workspace uniqueness (UNIQUE(workspace_id, handle)) + tenancy columns.
  */
-function rebuildLegacyAgents(db: Db): void {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get() as
+async function rebuildLegacyAgents(db: Db): Promise<void> {
+  const row = (await db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'")) as
     | { sql: string }
     | undefined;
   if (!row || !/handle\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(row.sql)) return;
-  db.exec('PRAGMA foreign_keys = OFF');
-  db.exec('PRAGMA legacy_alter_table = ON');
+  (await db.exec('PRAGMA foreign_keys = OFF'));
+  (await db.exec('PRAGMA legacy_alter_table = ON'));
   try {
-    tx(db, () => {
-      db.exec(`
+    (await tx(db, async () => {
+            (await db.exec(`
         CREATE TABLE agents_new (
           id TEXT PRIMARY KEY,
           workspace_id TEXT,
@@ -544,11 +605,11 @@ function rebuildLegacyAgents(db: Db): void {
           SELECT id, NULL, NULL, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at FROM agents;
         DROP TABLE agents;
         ALTER TABLE agents_new RENAME TO agents;
-      `);
-    });
+      `));
+          }));
   } finally {
-    db.exec('PRAGMA legacy_alter_table = OFF');
-    db.exec('PRAGMA foreign_keys = ON');
+    (await db.exec('PRAGMA legacy_alter_table = OFF'));
+    (await db.exec('PRAGMA foreign_keys = ON'));
   }
 }
 
@@ -561,11 +622,11 @@ function sanitizeHandleBase(localPart: string): string {
   return cleaned || 'user';
 }
 
-function uniqueHandleInWorkspace(db: Db, workspaceId: string, base: string): string {
+async function uniqueHandleInWorkspace(db: Db, workspaceId: string, base: string): Promise<string> {
   let candidate = base;
   let n = 2;
   for (;;) {
-    const row = db.prepare('SELECT id FROM agents WHERE workspace_id = ? AND handle = ?').get(workspaceId, candidate) as
+    const row = (await db.get('SELECT id FROM agents WHERE workspace_id = ? AND handle = ?', [workspaceId, candidate])) as
       | { id: string }
       | undefined;
     if (!row) return candidate;
@@ -580,14 +641,14 @@ function uniqueHandleInWorkspace(db: Db, workspaceId: string, base: string): str
  * the engine passphrase, so the legacy passphrase keeps working as the
  * owner's password. Idempotent: runs only while users is empty.
  */
-function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
-  const count = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
+async function bootstrapTenancy(db: Db, opts: OpenDbOptions): Promise<void> {
+  const count = (await db.get('SELECT COUNT(*) AS c FROM users')) as { c: number };
   if (Number(count.c) > 0) {
     // Safety net: never leave tenant rows unassigned.
-    const ws = defaultWorkspaceId(db);
+    const ws = (await defaultWorkspaceId(db));
     if (ws) {
       for (const t of WORKSPACE_TABLES) {
-        db.prepare(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`).run(ws);
+        (await db.run(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`, [ws]));
       }
     }
     return;
@@ -599,52 +660,41 @@ function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
   const passphrase = opts.ownerPassphrase ?? process.env.ASTAMESH_PASSPHRASE ?? 'astamesh';
   const now = nowIso();
 
-  tx(db, () => {
-    const legacyHuman = db.prepare("SELECT id, display_name FROM agents WHERE id = 'user'").get() as
-      | { id: string; display_name: string }
-      | undefined;
-    const userId = uuidv7();
-    const workspaceId = uuidv7();
-    const displayName = legacyHuman?.display_name ?? 'Owner';
-    db.prepare(
-      'INSERT INTO users (id, email, password_hash, display_name, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(userId, email, hashPassword(passphrase), displayName, now, now);
-    db.prepare('INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)').run(
-      workspaceId,
-      'ASTA',
-      userId,
-      now,
-    );
-    db.prepare(
-      "INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)",
-    ).run(workspaceId, userId, now);
-    setMeta(db, 'bootstrap_owner_id', userId);
-    setMeta(db, 'bootstrap_workspace_id', workspaceId);
+  (await tx(db, async () => {
+        const legacyHuman = (await (await db.get("SELECT id, display_name FROM agents WHERE id = 'user'"))) as
+          | { id: string; display_name: string }
+          | undefined;
+        const userId = uuidv7();
+        const workspaceId = uuidv7();
+        const displayName = legacyHuman?.display_name ?? 'Owner';
+        (await (await db.run('INSERT INTO users (id, email, password_hash, display_name, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?)', [userId, email, hashPassword(passphrase), displayName, now, now])));
+        (await (await db.run('INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)', [workspaceId, 'ASTA', userId, now])));
+        (await (await db.run("INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)", [workspaceId, userId, now])));
+        (await setMeta(db, 'bootstrap_owner_id', userId));
+        (await setMeta(db, 'bootstrap_workspace_id', workspaceId));
 
-    if (legacyHuman) {
-      db.prepare('UPDATE agents SET user_id = ?, workspace_id = ? WHERE id = ?').run(userId, workspaceId, 'user');
-    } else {
-      const handle = uniqueHandleInWorkspace(db, workspaceId, sanitizeHandleBase(email.split('@')[0] ?? 'owner'));
-      const card = {
-        name: displayName,
-        handle,
-        version: '1.0.0',
-        brainType: 'mock',
-        skills: [],
-        tags: [],
-        capabilities: { streaming: true, tools: true, handoff: true, memory: true },
-        security: { schemes: ['bearer'] },
-      };
-      db.prepare(
-        `INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
-         VALUES ('user', ?, ?, ?, ?, 210, 'human', 'mock', '{}', ?, 'online', 5, ?)`,
-      ).run(workspaceId, userId, handle, displayName, JSON.stringify(card), now);
-    }
+        if (legacyHuman) {
+          (await (await db.run('UPDATE agents SET user_id = ?, workspace_id = ? WHERE id = ?', [userId, workspaceId, 'user'])));
+        } else {
+          const handle = (await uniqueHandleInWorkspace(db, workspaceId, sanitizeHandleBase(email.split('@')[0] ?? 'owner')));
+          const card = {
+            name: displayName,
+            handle,
+            version: '1.0.0',
+            brainType: 'mock',
+            skills: [],
+            tags: [],
+            capabilities: { streaming: true, tools: true, handoff: true, memory: true },
+            security: { schemes: ['bearer'] },
+          };
+          (await (await db.run(`INSERT INTO agents (id, workspace_id, user_id, handle, display_name, avatar_hue, kind, brain_type, brain_config, card, status, permission_level, created_at)
+         VALUES ('user', ?, ?, ?, ?, 210, 'human', 'mock', '{}', ?, 'online', 5, ?)`, [workspaceId, userId, handle, displayName, JSON.stringify(card), now])));
+        }
 
-    for (const t of WORKSPACE_TABLES) {
-      db.prepare(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`).run(workspaceId);
-    }
-  });
+        for (const t of WORKSPACE_TABLES) {
+          (await (await db.run(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''`, [workspaceId])));
+        }
+      }));
 }
 
 /**
@@ -652,13 +702,13 @@ function bootstrapTenancy(db: Db, opts: OpenDbOptions): void {
  * (including the bootstrap owner) count as verified. Guarded by a meta flag
  * so later registrations stay unverified until they click the emailed link.
  */
-function migrateEmailVerification(db: Db): void {
-  ensureColumn(db, 'users', 'email_verified_at', 'TEXT');
-  if (getMeta(db, 'email_verification_migrated')) return;
-  tx(db, () => {
-    db.prepare('UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL').run();
-    setMeta(db, 'email_verification_migrated', nowIso());
-  });
+async function migrateEmailVerification(db: Db): Promise<void> {
+  (await ensureColumn(db, 'users', 'email_verified_at', 'TEXT'));
+  if ((await getMeta(db, 'email_verification_migrated'))) return;
+  (await tx(db, async () => {
+        (await (await db.run('UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL')));
+        (await setMeta(db, 'email_verification_migrated', nowIso()));
+      }));
 }
 
 /**
@@ -666,45 +716,43 @@ function migrateEmailVerification(db: Db): void {
  * (created when accounts belonged to the engine owner) to the bootstrap
  * owner. Runs after bootstrapTenancy so the owner id exists.
  */
-function migrateMuseAccountsOwner(db: Db): void {
-  ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT');
+async function migrateMuseAccountsOwner(db: Db): Promise<void> {
+  (await ensureColumn(db, 'muse_accounts', 'user_id', 'TEXT'));
   // Mode sesi: 'cookie' (hanya cookie vault, browser efemeral) atau
   // 'profile' (profil Chromium persisten). Akun lama = profil.
-  ensureColumn(db, 'muse_accounts', 'session_mode', "TEXT NOT NULL DEFAULT 'profile'");
+  (await ensureColumn(db, 'muse_accounts', 'session_mode', "TEXT NOT NULL DEFAULT 'profile'"));
   // Profil proxy eksplisit per akun (network_mode='proxy'); NULL berarti
   // resolusi default pengguna / proxy bawaan engine.
-  ensureColumn(db, 'muse_accounts', 'proxy_profile_id', 'TEXT');
+  (await ensureColumn(db, 'muse_accounts', 'proxy_profile_id', 'TEXT'));
   // Per-room agent-turn brake (chat stretches): default 3, range 1–20.
-  ensureColumn(db, 'rooms', 'hop_limit', 'INTEGER NOT NULL DEFAULT 3');
+  (await ensureColumn(db, 'rooms', 'hop_limit', 'INTEGER NOT NULL DEFAULT 3'));
   // Penanda ruang pribadi eksplisit (B01): hanya ruang bertanda yang boleh
   // ikut terhapus bersama agennya. Ruang lama NULL = tidak pernah dihapus
   // otomatis, berapa pun jumlah anggotanya.
-  ensureColumn(db, 'rooms', 'private_agent_id', 'TEXT');
+  (await ensureColumn(db, 'rooms', 'private_agent_id', 'TEXT'));
   // B08: idempotensi pengiriman klien — retry dengan ID yang sama tidak
   // menggandakan pesan maupun routing.
-  ensureColumn(db, 'messages', 'client_message_id', 'TEXT');
+  (await ensureColumn(db, 'messages', 'client_message_id', 'TEXT'));
   // B12: jeda agen per ruang. F02: pesan sumber handoff.
-  ensureColumn(db, 'room_members', 'paused', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'handoffs', 'source_message_id', 'TEXT');
-  db.exec(
-    'CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages (room_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL',
-  );
-  const ownerId = bootstrapOwnerId(db);
-  const columns = tableColumns(db, 'muse_accounts');
+  (await ensureColumn(db, 'room_members', 'paused', 'INTEGER NOT NULL DEFAULT 0'));
+  (await ensureColumn(db, 'handoffs', 'source_message_id', 'TEXT'));
+  (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages (room_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL'));
+  const ownerId = (await bootstrapOwnerId(db));
+  const columns = (await tableColumns(db, 'muse_accounts'));
   if (!columns.has('network_mode')) {
-    tx(db, () => {
-      db.exec("ALTER TABLE muse_accounts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'vpn'");
-      // Only the local engine owner can provision WireGuard. Preserve existing
-      // direct access for other users' legacy sessions, never for proxied rows.
-      if (columns.has('proxy_mode') && ownerId) {
-        db.prepare("UPDATE muse_accounts SET network_mode = 'direct' WHERE user_id NOT IN (?, '') AND proxy_mode = 'direct'").run(ownerId);
-      }
-    });
+    (await tx(db, async () => {
+            (await db.exec("ALTER TABLE muse_accounts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'vpn'"));
+            // Only the local engine owner can provision WireGuard. Preserve existing
+            // direct access for other users' legacy sessions, never for proxied rows.
+            if (columns.has('proxy_mode') && ownerId) {
+              (await (await db.run("UPDATE muse_accounts SET network_mode = 'direct' WHERE user_id NOT IN (?, '') AND proxy_mode = 'direct'", [ownerId])));
+            }
+          }));
   }
   if (ownerId) {
-    db.prepare('UPDATE muse_accounts SET user_id = ? WHERE user_id IS NULL OR user_id = ?').run(ownerId, '');
+    (await db.run('UPDATE muse_accounts SET user_id = ? WHERE user_id IS NULL OR user_id = ?', [ownerId, '']));
   }
-  db.exec('CREATE INDEX IF NOT EXISTS idx_muse_accounts_user ON muse_accounts(user_id)');
+  (await db.exec('CREATE INDEX IF NOT EXISTS idx_muse_accounts_user ON muse_accounts(user_id)'));
 }
 
 /**
@@ -712,13 +760,13 @@ function migrateMuseAccountsOwner(db: Db): void {
  * Hanya keadaan terakhir yang disimpan (tanpa riwayat/tren); akun lama
  * mulai dengan verdict NULL (belum pernah diaudit).
  */
-function migrateMuseLeakGuard(db: Db): void {
-  ensureColumn(db, 'muse_accounts', 'egress_ip', 'TEXT');
+async function migrateMuseLeakGuard(db: Db): Promise<void> {
+  (await ensureColumn(db, 'muse_accounts', 'egress_ip', 'TEXT'));
   // ok|leak|warn|error|direct
-  ensureColumn(db, 'muse_accounts', 'egress_verdict', 'TEXT');
-  ensureColumn(db, 'muse_accounts', 'egress_checked_at', 'TEXT');
+  (await ensureColumn(db, 'muse_accounts', 'egress_verdict', 'TEXT'));
+  (await ensureColumn(db, 'muse_accounts', 'egress_checked_at', 'TEXT'));
   // JSON ringkas 3 lapis + penyebab (MuseEgressDetail).
-  ensureColumn(db, 'muse_accounts', 'egress_detail', 'TEXT');
+  (await ensureColumn(db, 'muse_accounts', 'egress_detail', 'TEXT'));
 }
 
 /**
@@ -728,12 +776,12 @@ function migrateMuseLeakGuard(db: Db): void {
  * is written once and never moved; historical account aggregates are
  * not backfilled into agents.
  */
-function migrateMuseAttribution(db: Db): void {
-  if (getMeta(db, 'muse_attributed_from')) return;
+async function migrateMuseAttribution(db: Db): Promise<void> {
+  if ((await getMeta(db, 'muse_attributed_from'))) return;
   const now = new Date();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(now);
-  setMeta(db, 'muse_attributed_from', today);
-  setMeta(db, 'muse_attributed_from_at', now.toISOString());
+  (await setMeta(db, 'muse_attributed_from', today));
+  (await setMeta(db, 'muse_attributed_from_at', now.toISOString()));
 }
 
 /**
@@ -743,9 +791,9 @@ function migrateMuseAttribution(db: Db): void {
  * menandai agent ASTA Free ('astac-free') agar jalur eksekusi dan UI
  * dapat memperlakukannya khusus.
  */
-function migrateAstacFree(db: Db): void {
-  ensureColumn(db, 'agents', 'source', 'TEXT');
-  db.exec(`
+async function migrateAstacFree(db: Db): Promise<void> {
+  (await ensureColumn(db, 'agents', 'source', 'TEXT'));
+  (await db.exec(`
     CREATE TABLE IF NOT EXISTS astac_links (
       user_id TEXT PRIMARY KEY REFERENCES users(id),
       telegram_id TEXT UNIQUE,
@@ -785,22 +833,22 @@ function migrateAstacFree(db: Db): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_astac_outbox_pending ON astac_debit_outbox(status, next_retry_at);
-  `);
+  `));
 }
 
-function migrate(db: Db, opts: OpenDbOptions): void {
-  db.exec(SCHEMA);
-  rebuildLegacyAgents(db);
-  migrateEmailVerification(db);
+async function migrate(db: Db, opts: OpenDbOptions): Promise<void> {
+  (await db.exec(SCHEMA));
+  (await rebuildLegacyAgents(db));
+  (await migrateEmailVerification(db));
   // Login Google: subjek OpenID (sub) per user, unik bila terisi.
-  ensureColumn(db, 'users', 'google_sub', 'TEXT');
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
-  ensureColumn(db, 'agents', 'workspace_id', 'TEXT');
-  ensureColumn(db, 'agents', 'user_id', 'TEXT');
+  (await ensureColumn(db, 'users', 'google_sub', 'TEXT'));
+  (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL'));
+  (await ensureColumn(db, 'agents', 'workspace_id', 'TEXT'));
+  (await ensureColumn(db, 'agents', 'user_id', 'TEXT'));
   for (const t of WORKSPACE_TABLES) {
-    if (t !== 'agents') ensureColumn(db, t, 'workspace_id', 'TEXT');
+    if (t !== 'agents') (await ensureColumn(db, t, 'workspace_id', 'TEXT'));
   }
-  db.exec(`
+  (await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_agents_ws ON agents(workspace_id);
     CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(user_id);
     CREATE INDEX IF NOT EXISTS idx_rooms_ws ON rooms(workspace_id);
@@ -812,12 +860,12 @@ function migrate(db: Db, opts: OpenDbOptions): void {
     CREATE INDEX IF NOT EXISTS idx_usage_ws ON usage_ledger(workspace_id);
     CREATE INDEX IF NOT EXISTS idx_quota_ws ON quota_snapshots(workspace_id);
     CREATE INDEX IF NOT EXISTS idx_api_tokens_ws ON api_tokens(workspace_id);
-  `);
-  bootstrapTenancy(db, opts);
-  migrateMuseAccountsOwner(db);
-  migrateMuseLeakGuard(db);
-  migrateMuseAttribution(db);
-  migrateAstacFree(db);
+  `));
+  (await bootstrapTenancy(db, opts));
+  (await migrateMuseAccountsOwner(db));
+  (await migrateMuseLeakGuard(db));
+  (await migrateMuseAttribution(db));
+  (await migrateAstacFree(db));
 }
 
 // ---------- row mappers ----------

@@ -35,7 +35,7 @@ let sharedRoomId: string;
 let privateRoomId: string;
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;

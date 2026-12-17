@@ -15,7 +15,7 @@ export const vpnBrowserArgs = [
  * sendiri wajib dikecualikan, kalau tidak Chromium gagal mencapai
  * proxy (ERR_PROXY_CONNECTION_FAILED) untuk proxy berhostname.
  */
-export function proxiedBrowserArgs(proxyServer?: string): string[] {
+export async function proxiedBrowserArgs(proxyServer?: string): Promise<string[]> {
   const excludes = ['localhost', '127.0.0.1'];
   if (proxyServer) {
     try {
@@ -28,7 +28,7 @@ export function proxiedBrowserArgs(proxyServer?: string): string[] {
   return [
     '--disable-quic',
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-    `--host-resolver-rules=MAP * ~NOTFOUND, ${excludes.map((h) => `EXCLUDE ${h}`).join(', ')}`,
+    `--host-resolver-rules=MAP * ~NOTFOUND, ${(await excludes.map((h) => `EXCLUDE ${h}`).join(', '))}`,
   ];
 }
 
@@ -48,9 +48,9 @@ export function isMuseLocalOrigin(origin?: string): boolean {
   } catch { return false; }
 }
 
-export function museManualBrowserArgs(profileRoot: string, proxyPort?: number): string[] {
+export async function museManualBrowserArgs(profileRoot: string, proxyPort?: number): Promise<string[]> {
   return [
-    '--user-data-dir=' + join(profileRoot, 'manual-browser'),
+    '--user-data-dir=' + (await join(profileRoot, 'manual-browser')),
     '--disable-background-mode',
     '--no-first-run',
     ...(proxyPort
@@ -80,7 +80,7 @@ export class MuseManualBrowser {
 
   isOpen(id: string): boolean { return this.sessions.has(id) || this.starting.has(id); }
 
-  open(id: string, profileRoot: string, prepare?: () => Promise<MuseNetworkHandle | undefined>): Promise<void> {
+  async open(id: string, profileRoot: string, prepare?: () => Promise<MuseNetworkHandle | undefined>): Promise<void> {
     const pending = this.starting.get(id);
     if (pending) return pending;
     if (this.sessions.has(id)) return Promise.resolve();
@@ -90,14 +90,14 @@ export class MuseManualBrowser {
       return Promise.reject(new Error('Atur ASTAMESH_MUSE_BROWSER_PATH ke path absolut browser Chromium di engine lokal.'));
     }
     const opened = this.launch(id, profileRoot, executable, prepare)
-      .finally(() => { this.starting.delete(id); });
+      .finally(async () => { this.starting.delete(id); });
     this.starting.set(id, opened);
     return opened;
   }
 
   private async launch(id: string, profileRoot: string, executable: string, prepare?: () => Promise<MuseNetworkHandle | undefined>): Promise<void> {
     try {
-      mkdirSync(join(profileRoot, 'manual-browser'), { recursive: true, mode: 0o700 });
+      mkdirSync((await join(profileRoot, 'manual-browser')), { recursive: true, mode: 0o700 });
     } catch {
       // Fail closed: never fall back to another slot's profile or a default one.
       throw new Error('Profil browser slot Muse tidak bisa dibuka. Periksa folder profil engine lokal.');
@@ -117,9 +117,9 @@ export class MuseManualBrowser {
   }
 
   private async launchViaSpawn(id: string, profileRoot: string, executable: string, network?: MuseNetworkHandle): Promise<void> {
-    const child: ChildProcess = spawn(executable, museManualBrowserArgs(profileRoot, network?.vpnPort), { stdio: 'ignore', shell: false });
-    await new Promise<void>((resolve, reject) => {
-      child.once('spawn', () => {
+    const child: ChildProcess = spawn(executable, (await museManualBrowserArgs(profileRoot, network?.vpnPort)), { stdio: 'ignore', shell: false });
+    await new Promise<void>(async (resolve, reject) => {
+      child.once('spawn', async () => {
         this.sessions.set(id, {
           close: async () => {
             const exited = new Promise<void>((done) => {
@@ -135,7 +135,7 @@ export class MuseManualBrowser {
         resolve();
       });
       child.on('error', () => reject(new Error('Browser Muse lokal tidak bisa dibuka. Periksa path dan desktop engine.')));
-      child.once('exit', () => {
+      child.once('exit', async () => {
         if (this.sessions.has(id)) {
           this.sessions.delete(id);
           void network?.close();
@@ -151,7 +151,7 @@ export class MuseManualBrowser {
     } catch {
       throw new Error('playwright-core tidak tersedia di engine lokal.');
     }
-    const context = await chromium.launchPersistentContext(join(profileRoot, 'manual-browser'), {
+    const context = await chromium.launchPersistentContext((await join(profileRoot, 'manual-browser')), {
       headless: this.env.ASTAMESH_MUSE_HEADLESS === '1',
       executablePath: executable,
       ...(network.proxyOption ? { proxy: network.proxyOption } : {}),
@@ -169,7 +169,7 @@ export class MuseManualBrowser {
       await network.close();
     };
     this.sessions.set(id, { close });
-    context.once('close', () => { void close(); });
+    context.once('close', async () => { void close(); });
     const page = context.pages()[0] ?? await context.newPage().catch(async (err) => {
       await close();
       throw err;
@@ -192,6 +192,6 @@ export class MuseManualBrowser {
     await Promise.allSettled(this.starting.values());
     const sessions = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.allSettled(sessions.map((s) => s.close()));
+    await Promise.allSettled(sessions.map(async (s) => (await s.close())));
   }
 }

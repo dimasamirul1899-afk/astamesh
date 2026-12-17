@@ -177,12 +177,12 @@ export class ProxyProfiles {
     private vault: Vault,
   ) {}
 
-  private row(id: string, userId: string): ProxyProfileRow | null {
-    const row = this.db.prepare('SELECT * FROM proxy_profiles WHERE id = ?').get(id) as ProxyProfileRow | undefined;
+  private async row(id: string, userId: string): Promise<ProxyProfileRow | null> {
+    const row = (await this.db.get('SELECT * FROM proxy_profiles WHERE id = ?', [id])) as ProxyProfileRow | undefined;
     return row && row.user_id === userId ? row : null;
   }
 
-  private toInfo(r: ProxyProfileRow): ProxyProfileInfo {
+  private async toInfo(r: ProxyProfileRow): Promise<ProxyProfileInfo> {
     return {
       id: r.id,
       name: r.name,
@@ -192,92 +192,71 @@ export class ProxyProfiles {
       username: r.username,
       country: r.country,
       isDefault: r.is_default === 1,
-      hasProxyPassword: !!this.db.prepare('SELECT 1 FROM secrets WHERE agent_id = ? AND name = ?').get(PROXY_SCOPE, proxySecret(r.id)),
+      hasProxyPassword: !!(await this.db.get('SELECT 1 FROM secrets WHERE agent_id = ? AND name = ?', [PROXY_SCOPE, proxySecret(r.id)])),
       createdAt: r.created_at,
     };
   }
 
-  list(userId: string): ProxyProfileInfo[] {
-    const rows = this.db
-      .prepare('SELECT * FROM proxy_profiles WHERE user_id = ? ORDER BY created_at ASC')
-      .all(userId) as unknown as ProxyProfileRow[];
-    return rows.map((r) => this.toInfo(r));
+  async list(userId: string): Promise<ProxyProfileInfo[]> {
+    const rows = (await this.db.all('SELECT * FROM proxy_profiles WHERE user_id = ? ORDER BY created_at ASC', [userId])) as unknown as ProxyProfileRow[];
+    return Promise.all(rows.map(async (r) => (await this.toInfo(r))));
   }
 
-  get(id: string, userId: string): ProxyProfileInfo | null {
-    const row = this.row(id, userId);
-    return row ? this.toInfo(row) : null;
+  async get(id: string, userId: string): Promise<ProxyProfileInfo | null> {
+    const row = (await this.row(id, userId));
+    return row ? (await this.toInfo(row)) : null;
   }
 
-  defaultRow(userId: string): ProxyProfileRow | null {
-    const row = this.db
-      .prepare('SELECT * FROM proxy_profiles WHERE user_id = ? AND is_default = 1 ORDER BY created_at ASC LIMIT 1')
-      .get(userId) as ProxyProfileRow | undefined;
+  async defaultRow(userId: string): Promise<ProxyProfileRow | null> {
+    const row = (await this.db.get('SELECT * FROM proxy_profiles WHERE user_id = ? AND is_default = 1 ORDER BY created_at ASC LIMIT 1', [userId])) as ProxyProfileRow | undefined;
     return row ?? null;
   }
 
-  hasDefault(userId: string): boolean {
-    return this.defaultRow(userId) !== null;
+  async hasDefault(userId: string): Promise<boolean> {
+    return (await this.defaultRow(userId)) !== null;
   }
 
-  create(userId: string, input: CreateProxyProfile): ProxyProfileInfo {
+  async create(userId: string, input: CreateProxyProfile): Promise<ProxyProfileInfo> {
     const id = uuidv7();
-    tx(this.db, () => {
-      if (input.isDefault) {
-        this.db.prepare('UPDATE proxy_profiles SET is_default = 0 WHERE user_id = ?').run(userId);
-      }
-      this.db.prepare(
-        'INSERT INTO proxy_profiles (id, user_id, name, protocol, host, port, username, country, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      ).run(
-        id, userId, input.name, input.protocol, input.host, input.port,
-        input.username ?? '', input.country ? input.country.toLowerCase() : null,
-        input.isDefault ? 1 : 0, nowIso(),
-      );
-      if (input.password) this.vault.setSecret(this.db, PROXY_SCOPE, proxySecret(id), input.password);
-    });
-    return this.get(id, userId)!;
+    (await tx(this.db, async () => {
+            if (input.isDefault) {
+              (await (await this.db.run('UPDATE proxy_profiles SET is_default = 0 WHERE user_id = ?', [userId])));
+            }
+            (await (await this.db.run('INSERT INTO proxy_profiles (id, user_id, name, protocol, host, port, username, country, is_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [id, userId, input.name, input.protocol, input.host, input.port, input.username ?? '', input.country ? input.country.toLowerCase() : null, input.isDefault ? 1 : 0, nowIso()])));
+            if (input.password) (await this.vault.setSecret(this.db, PROXY_SCOPE, proxySecret(id), input.password));
+          }));
+    return (await this.get(id, userId))!;
   }
 
-  update(id: string, userId: string, input: UpdateProxyProfile): ProxyProfileInfo | null {
-    const row = this.row(id, userId);
+  async update(id: string, userId: string, input: UpdateProxyProfile): Promise<ProxyProfileInfo | null> {
+    const row = (await this.row(id, userId));
     if (!row) return null;
-    tx(this.db, () => {
-      if (input.isDefault === true) {
-        this.db.prepare('UPDATE proxy_profiles SET is_default = 0 WHERE user_id = ?').run(userId);
-      }
-      this.db.prepare(
-        'UPDATE proxy_profiles SET name = ?, protocol = ?, host = ?, port = ?, username = ?, country = ?, is_default = ? WHERE id = ?',
-      ).run(
-        input.name ?? row.name,
-        input.protocol ?? row.protocol,
-        input.host ?? row.host,
-        input.port ?? row.port,
-        input.username ?? row.username,
-        input.country === undefined ? row.country : input.country ? input.country.toLowerCase() : null,
-        input.isDefault === undefined ? row.is_default : input.isDefault ? 1 : 0,
-        id,
-      );
-      // Password write-only: kosong = pertahankan, null = hapus.
-      if (input.password === null) this.vault.deleteSecret(this.db, PROXY_SCOPE, proxySecret(id));
-      else if (input.password) this.vault.setSecret(this.db, PROXY_SCOPE, proxySecret(id), input.password);
-    });
-    return this.get(id, userId);
+    (await tx(this.db, async () => {
+            if (input.isDefault === true) {
+              (await (await this.db.run('UPDATE proxy_profiles SET is_default = 0 WHERE user_id = ?', [userId])));
+            }
+            (await (await this.db.run('UPDATE proxy_profiles SET name = ?, protocol = ?, host = ?, port = ?, username = ?, country = ?, is_default = ? WHERE id = ?', [input.name ?? row.name, input.protocol ?? row.protocol, input.host ?? row.host, input.port ?? row.port, input.username ?? row.username, input.country === undefined ? row.country : input.country ? input.country.toLowerCase() : null, input.isDefault === undefined ? row.is_default : input.isDefault ? 1 : 0, id])));
+            // Password write-only: kosong = pertahankan, null = hapus.
+            if (input.password === null) (await this.vault.deleteSecret(this.db, PROXY_SCOPE, proxySecret(id)));
+            else if (input.password) (await this.vault.setSecret(this.db, PROXY_SCOPE, proxySecret(id), input.password));
+          }));
+    return (await this.get(id, userId));
   }
 
-  delete(id: string, userId: string): boolean {
-    const row = this.row(id, userId);
+  async delete(id: string, userId: string): Promise<boolean> {
+    const row = (await this.row(id, userId));
     if (!row) return false;
-    tx(this.db, () => {
-      this.db.prepare('DELETE FROM proxy_profiles WHERE id = ?').run(id);
-      this.db.prepare('UPDATE muse_accounts SET proxy_profile_id = NULL WHERE proxy_profile_id = ?').run(id);
-      this.vault.deleteSecret(this.db, PROXY_SCOPE, proxySecret(id));
-    });
+    (await tx(this.db, async () => {
+            (await (await this.db.run('DELETE FROM proxy_profiles WHERE id = ?', [id])));
+            (await (await this.db.run('UPDATE muse_accounts SET proxy_profile_id = NULL WHERE proxy_profile_id = ?', [id])));
+            (await this.vault.deleteSecret(this.db, PROXY_SCOPE, proxySecret(id)));
+          }));
     return true;
   }
 
   /** Proxy siap pakai dari satu profil (password dibaca dari vault). */
-  resolvedFromRow(row: ProxyProfileRow, source: 'profile' | 'default'): ResolvedProxy {
-    const password = this.vault.getSecret(this.db, PROXY_SCOPE, proxySecret(row.id));
+  async resolvedFromRow(row: ProxyProfileRow, source: 'profile' | 'default'): Promise<ResolvedProxy> {
+    const password = (await this.vault.getSecret(this.db, PROXY_SCOPE, proxySecret(row.id)));
     const username = applyCountry(row.username, row.country);
     return {
       protocol: row.protocol === 'socks5' ? 'socks5' : 'http',
@@ -289,14 +268,14 @@ export class ProxyProfiles {
     };
   }
 
-  resolvedById(id: string, userId: string): ResolvedProxy | null {
-    const row = this.row(id, userId);
-    return row ? this.resolvedFromRow(row, 'profile') : null;
+  async resolvedById(id: string, userId: string): Promise<ResolvedProxy | null> {
+    const row = (await this.row(id, userId));
+    return row ? (await this.resolvedFromRow(row, 'profile')) : null;
   }
 
-  resolvedDefault(userId: string): ResolvedProxy | null {
-    const row = this.defaultRow(userId);
-    return row ? this.resolvedFromRow(row, 'default') : null;
+  async resolvedDefault(userId: string): Promise<ResolvedProxy | null> {
+    const row = (await this.defaultRow(userId));
+    return row ? (await this.resolvedFromRow(row, 'default')) : null;
   }
 }
 
@@ -311,13 +290,13 @@ async function connectHttpProxy(
   opts: { timeoutMs?: number } = {},
 ): Promise<Socket> {
   const timeoutMs = opts.timeoutMs ?? CONNECT_TIMEOUT;
-  return new Promise<Socket>((resolve, reject) => {
+  return new Promise<Socket>(async (resolve, reject) => {
     const socket = netConnect({ host: p.host, port: p.port });
     let settled = false;
     let buffer = Buffer.alloc(0);
     // Deadline absolut untuk connect + handshake: socket yang diam di
     // tengah header tidak boleh menggantung pemanggil selamanya.
-    const deadline = setTimeout(() => fail('proxy_unreachable'), timeoutMs);
+    const deadline = setTimeout(async () => (await fail('proxy_unreachable')), timeoutMs);
     const cleanup = () => {
       clearTimeout(deadline);
       socket.removeListener('data', onData);
@@ -333,29 +312,29 @@ async function connectHttpProxy(
       socket.destroy();
       reject(new ProxyError(code, proxyErrorMessage(code)));
     };
-    const onError = () => fail('proxy_unreachable');
-    const onEnd = () => fail('proxy_unreachable');
-    const onConnect = () => {
+    const onError = async () => (await fail('proxy_unreachable'));
+    const onEnd = async () => (await fail('proxy_unreachable'));
+    const onConnect = async () => {
       const auth = p.username
         ? `Proxy-Authorization: Basic ${Buffer.from(`${p.username}:${p.password ?? ''}`).toString('base64')}\r\n`
         : '';
       socket.write(
         `CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n`,
-        (err) => { if (err) fail('proxy_unreachable'); },
+        async (err) => { if (err) (await fail('proxy_unreachable')); },
       );
     };
-    const onData = (chunk: Buffer) => {
+    const onData = async (chunk: Buffer) => {
       if (settled) return;
       buffer = Buffer.concat([buffer, chunk]);
       const end = buffer.indexOf('\r\n\r\n');
       if (end === -1) {
-        if (buffer.length > MAX_PROXY_HEADER_BYTES) fail('proxy_unreachable');
+        if (buffer.length > MAX_PROXY_HEADER_BYTES) (await fail('proxy_unreachable'));
         return;
       }
       const head = buffer.subarray(0, end).toString('latin1');
       const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1] ?? 0);
-      if (status === 407) return fail('proxy_auth_failed');
-      if (status !== 200) return fail('proxy_unreachable');
+      if (status === 407) return (await fail('proxy_auth_failed'));
+      if (status !== 200) return (await fail('proxy_unreachable'));
       settled = true;
       cleanup();
       // Penjaga error pasca-tunnel: listener konsumen tetap menerima
@@ -409,7 +388,7 @@ export async function connectThroughProxy(
   port: number,
   opts: { timeoutMs?: number } = {},
 ): Promise<Socket> {
-  return p.protocol === 'socks5' ? connectSocks5Proxy(p, host, port) : connectHttpProxy(p, host, port, opts);
+  return p.protocol === 'socks5' ? (await connectSocks5Proxy(p, host, port)) : (await connectHttpProxy(p, host, port, opts));
 }
 
 // ------------------------------------------------- adapter proxy browser
@@ -432,10 +411,10 @@ export async function openBrowserProxy(p: ResolvedProxy): Promise<BrowserProxyAd
     return { proxyOption: playwrightProxy(p), close: async () => {} };
   }
   const sockets = new Set<Socket>();
-  const server = createNetServer((client) => {
+  const server = createNetServer(async (client) => {
     client.on('error', () => {});
     sockets.add(client);
-    client.once('close', () => sockets.delete(client));
+    client.once('close', async () => sockets.delete(client));
     void handleRelayClient(p, client, sockets);
   });
   await new Promise<void>((resolve, reject) => {
@@ -450,7 +429,7 @@ export async function openBrowserProxy(p: ResolvedProxy): Promise<BrowserProxyAd
       if (closed) return;
       closed = true;
       for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>(async (resolve) => (await server.close(() => resolve())));
     },
   };
 }
@@ -488,7 +467,7 @@ async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<
   const lines = request.head.split('\r\n');
   const requestLine = lines[0] ?? '';
 
-  const pipePair = (upstream: Socket) => {
+  const pipePair = async (upstream: Socket) => {
     // Klien bisa pergi saat upstream masih menyambung: jangan biarkan
     // upstream menggantung tanpa pasangan.
     if (client.destroyed) {
@@ -497,7 +476,7 @@ async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<
     }
     sockets.add(upstream);
     upstream.on('error', () => client.destroy());
-    upstream.once('close', () => { sockets.delete(upstream); client.destroy(); });
+    upstream.once('close', async () => { sockets.delete(upstream); client.destroy(); });
     client.once('close', () => upstream.destroy());
     upstream.pipe(client);
     client.pipe(upstream);
@@ -514,7 +493,7 @@ async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<
     }
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (request.rest.length > 0) upstream.write(request.rest);
-    pipePair(upstream);
+    (await pipePair(upstream));
     return;
   }
 
@@ -540,9 +519,9 @@ async function handleRelayClient(p: ResolvedProxy, client: Socket, sockets: Set<
     }
     const originForm = `${absoluteMatch[1]} ${target.pathname || '/'}${target.search} HTTP/1.1`;
     const headers = lines.slice(1).filter((line) => !/^proxy-(authorization|connection):/i.test(line));
-    upstream.write(`${originForm}\r\n${headers.join('\r\n')}\r\n\r\n`);
+    upstream.write(`${originForm}\r\n${(await headers.join('\r\n'))}\r\n\r\n`);
     if (request.rest.length > 0) upstream.write(request.rest);
-    pipePair(upstream);
+    (await pipePair(upstream));
     return;
   }
 

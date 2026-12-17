@@ -92,7 +92,7 @@ describe('classifyMuseError', () => {
   });
 });
 
-describe('SerialQueue', () => {
+describe('SerialQueue', async () => {
   it('menjalankan tugas berurutan dengan konkurensi 1', async () => {
     const queue = new SerialQueue();
     const order: number[] = [];
@@ -160,8 +160,8 @@ describe('mergeSelectors', () => {
   });
 });
 
-describe('buildMusePrompt', () => {
-  it('memuat prefix anti-polusi, riwayat, dan pemicu', () => {
+describe('buildMusePrompt', async () => {
+  it('memuat prefix anti-polusi, riwayat, dan pemicu', async () => {
     const msg = (text: string, senderId = 'human-1'): Message =>
       ({
         id: 'm1', roomId: 'r1', seq: 1, senderId, senderKind: 'human', kind: 'text',
@@ -182,7 +182,7 @@ describe('buildMusePrompt', () => {
       hop: 1,
       signal: new AbortController().signal,
     } as unknown as BrainContext;
-    const prompt = buildMusePrompt(ctx);
+    const prompt = (await buildMusePrompt(ctx));
     expect(prompt).toContain('bukan obrolan personal pemilik akun');
     expect(prompt).toContain('Jangan simpan isi obrolan ini sebagai memori personal');
     expect(prompt).toContain('pesan lama');
@@ -299,12 +299,12 @@ beforeAll(async () => {
   const fixturePort = (fixture.address() as { port: number }).port;
   fixtureBase = `http://127.0.0.1:${fixturePort}`;
 
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-muse-'));
-  built = buildApp({
-    dbPath: join(tmp, 'test.db'),
-    passphrase: 'uji-pass',
-    muse: { profileRoot: join(tmp, 'profiles'), baseUrl: fixtureBase, headless: true, pollMs: 120 },
-  });
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-muse-')));
+  built = (await buildApp({
+      dbPath: (await join(tmp, 'test.db')),
+      passphrase: 'uji-pass',
+      muse: { profileRoot: (await join(tmp, 'profiles')), baseUrl: fixtureBase, headless: true, pollMs: 120 },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -316,11 +316,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built?.close();
-  await new Promise<void>((resolve) => fixture?.close(() => resolve()));
+  await new Promise<void>(async (resolve) => (await fixture?.close(() => resolve())));
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('E2E fixture muse-session', () => {
+describe('E2E fixture muse-session', async () => {
   it('endpoint akun Muse menolak tanpa sesi dan token agent', async () => {
     const noAuth = await api('GET', '/api/muse-accounts');
     expect(noAuth.status).toBe(401);
@@ -340,11 +340,11 @@ describe('E2E fixture muse-session', () => {
   }, 30_000);
 
   it('impor cookie menghubungkan akun; rahasia tidak tampil di respons', async () => {
-    const ownerId = bootstrapOwnerId(built.db);
+    const ownerId = (await bootstrapOwnerId(built.db));
     expect(ownerId).toBeTruthy();
-    accountId = built.muse.createAccount('Fixture Utama', ownerId!).id;
-    built.muse.updateNetwork(accountId, ownerId!, { mode: 'direct' });
-    profileDir = join(tmp, 'profiles', accountId);
+    accountId = (await built.muse.createAccount('Fixture Utama', ownerId!)).id;
+    (await built.muse.updateNetwork(accountId, ownerId!, { mode: 'direct' }));
+    profileDir = (await join(tmp, 'profiles', accountId));
 
     const cookies = JSON.stringify([
       { name: 'hatch_sess', value: 'fixture-valid', domain: '127.0.0.1', path: '/' },
@@ -414,8 +414,8 @@ describe('E2E fixture muse-session', () => {
   }, 90_000);
 
   it('sesi kedaluwarsa fixture → status expired', async () => {
-    const id = built.muse.createAccount('Fixture Kedaluwarsa', bootstrapOwnerId(built.db)!).id;
-    built.muse.updateNetwork(id, bootstrapOwnerId(built.db)!, { mode: 'direct' });
+    const id = (await built.muse.createAccount('Fixture Kedaluwarsa', (await bootstrapOwnerId(built.db))!)).id;
+    (await built.muse.updateNetwork(id, (await bootstrapOwnerId(built.db))!, { mode: 'direct' }));
     const imported = await built.muse.importCookies(id, JSON.stringify([
       { name: 'hatch_sess', value: 'expired', domain: '127.0.0.1', path: '/' },
     ]));
@@ -425,7 +425,7 @@ describe('E2E fixture muse-session', () => {
   }, 90_000);
 
   it('rute cookies/test: akun otak jalan, akun manual 410', async () => {
-    const ownerId = bootstrapOwnerId(built.db)!;
+    const ownerId = (await bootstrapOwnerId(built.db))!;
     const brain = await api<{ account: { id: string; manualOnly: boolean } }>('POST', '/api/muse-accounts', ownerToken, { label: 'Rute Otak' });
     expect(brain.status).toBe(201);
     expect(brain.json.account.manualOnly).toBe(false);
@@ -465,13 +465,13 @@ describe('E2E fixture muse-session', () => {
   }, 90_000);
 
   it('adopsi sesi manual: tanpa sesi error jelas, dengan sesi fixture terhubung', async () => {
-    const ownerId = bootstrapOwnerId(built.db)!;
-    const id = built.muse.createAccount('Fixture Adopsi', ownerId).id;
+    const ownerId = (await bootstrapOwnerId(built.db))!;
+    const id = (await built.muse.createAccount('Fixture Adopsi', ownerId)).id;
     await expect(built.muse.adoptManualSession(id, ownerId)).rejects.toThrow('Belum ada sesi login di browser slot');
 
     const { chromium } = await import('playwright-core');
     const { findChromiumPath } = await import('../src/muse-accounts.js');
-    const manualDir = join(tmp, 'profiles', id, 'manual-browser');
+    const manualDir = (await join(tmp, 'profiles', id, 'manual-browser'));
     const executablePath = findChromiumPath(process.env);
     const ctx = await chromium.launchPersistentContext(manualDir, {
       headless: true,

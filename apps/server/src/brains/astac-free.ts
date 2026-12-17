@@ -74,7 +74,7 @@ export class AstacFreeBrain implements Brain {
     });
     const requestId = uuidv7();
     let usage: { tokensIn: number; tokensOut: number; estTokensIn?: number; estTokensOut?: number } | undefined;
-    for await (const ev of inner.run(truncateContext(ctx))) {
+    for await (const ev of (await inner.run(truncateContext(ctx)))) {
       if (ev.type === 'brain.done') usage = ev.usage;
       if (ev.type === 'brain.pass' && ev.usage) usage = ev.usage;
       yield ev;

@@ -84,11 +84,11 @@ export class RemoteLoginManager {
   }
 
   /** Lacak pekerjaan agar closeAll menunggu semuanya selesai. */
-  private track<T>(promise: Promise<T>): Promise<T> {
+  private async track<T>(promise: Promise<T>): Promise<T> {
     this.work.add(promise);
     void promise.then(
-      () => this.work.delete(promise),
-      () => this.work.delete(promise),
+      async () => this.work.delete(promise),
+      async () => this.work.delete(promise),
     );
     return promise;
   }
@@ -98,7 +98,7 @@ export class RemoteLoginManager {
    * Melempar RemoteLoginBusyError bila batas konkuren terlampaui.
    * Kepemilikan akun & mode brain divalidasi pemanggil (route/attach).
    */
-  start(accountId: string, userId: string): void {
+  async start(accountId: string, userId: string): Promise<void> {
     const existing = this.sessions.get(accountId);
     if (existing) void this.discard(existing, false);
     const userSessions = [...this.sessions.values()].filter((s) => s.userId === userId).length;
@@ -117,30 +117,30 @@ export class RemoteLoginManager {
       pendingTimer: null,
       finished: false,
     };
-    session.pendingTimer = setTimeout(() => {
+    session.pendingTimer = setTimeout(async () => {
       void this.discard(session, true);
     }, this.pendingTtlMs);
     this.sessions.set(accountId, session);
   }
 
   /** Pasang WS pemilik akun ke sesi yang sudah didaftarkan start(). */
-  attach(ws: WebSocket, accountId: string, userId: string): Promise<void> {
+  async attach(ws: WebSocket, accountId: string, userId: string): Promise<void> {
     return this.track(this.attachInner(ws, accountId, userId));
   }
 
   private async attachInner(ws: WebSocket, accountId: string, userId: string): Promise<void> {
-    const account = this.muse.getAccount(accountId, userId);
+    const account = (await this.muse.getAccount(accountId, userId));
     if (!account) {
-      ws.close(4404, 'akun Muse tidak ditemukan');
+      (await ws.close(4404, 'akun Muse tidak ditemukan'));
       return;
     }
     if (account.manualOnly) {
-      ws.close(4410, 'login jarak jauh hanya untuk akun mode otak agent');
+      (await ws.close(4410, 'login jarak jauh hanya untuk akun mode otak agent'));
       return;
     }
     const session = this.sessions.get(accountId);
     if (!session || session.userId !== userId || session.finished) {
-      ws.close(4404, 'sesi login tidak ditemukan; mulai lagi dari tombol Login Muse');
+      (await ws.close(4404, 'sesi login tidak ditemukan; mulai lagi dari tombol Login Muse'));
       return;
     }
     if (session.pendingTimer) {
@@ -148,17 +148,17 @@ export class RemoteLoginManager {
       session.pendingTimer = null;
     }
     if (session.ws && session.ws !== ws) {
-      session.ws.close(4409, 'digantikan koneksi baru');
+      (await session.ws.close(4409, 'digantikan koneksi baru'));
     }
     session.ws = ws;
 
-    ws.on('message', (data) => {
+    ws.on('message', async (data) => {
       void this.onClientMessage(session, String(data));
     });
-    ws.on('close', () => {
+    ws.on('close', async () => {
       if (session.ws === ws) void this.discard(session, true);
     });
-    ws.on('error', () => {
+    ws.on('error', async () => {
       if (session.ws === ws) void this.discard(session, true);
     });
 
@@ -167,8 +167,8 @@ export class RemoteLoginManager {
       handle = await this.muse.openRemoteLoginContext(accountId, userId);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Browser login gagal dibuka.';
-      this.muse.markRemoteLoginError(accountId, message);
-      this.finish(session, 'error', message);
+      (await this.muse.markRemoteLoginError(accountId, message));
+      (await this.finish(session, 'error', message));
       return;
     }
     if (session.finished) {
@@ -181,8 +181,8 @@ export class RemoteLoginManager {
     try {
       cdp = await handle.context.newCDPSession(handle.page);
     } catch {
-      this.muse.markRemoteLoginError(accountId, 'Browser login gagal dibuka.');
-      this.finish(session, 'error', 'Browser login gagal dibuka.');
+      (await this.muse.markRemoteLoginError(accountId, 'Browser login gagal dibuka.'));
+      (await this.finish(session, 'error', 'Browser login gagal dibuka.'));
       return;
     }
     if (session.finished) {
@@ -192,13 +192,13 @@ export class RemoteLoginManager {
     }
     session.cdp = cdp;
 
-    cdp.on('Page.screencastFrame', (frame) => {
+    cdp.on('Page.screencastFrame', async (frame) => {
       void cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
       if (session.finished || session.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
       // Lewati frame bila klien lambat; frame berikutnya menyusul.
       if (ws.bufferedAmount > 2_000_000) return;
       session.lastFrameAt = Date.now();
-      ws.send(JSON.stringify({ type: 'frame', data: frame.data }));
+      (await ws.send(JSON.stringify({ type: 'frame', data: frame.data })));
     });
 
     try {
@@ -210,8 +210,8 @@ export class RemoteLoginManager {
         everyNthFrame: 1,
       });
     } catch {
-      this.muse.markRemoteLoginError(accountId, 'Tayangan browser login gagal dimulai.');
-      this.finish(session, 'error', 'Tayangan browser login gagal dimulai.');
+      (await this.muse.markRemoteLoginError(accountId, 'Tayangan browser login gagal dimulai.'));
+      (await this.finish(session, 'error', 'Tayangan browser login gagal dimulai.'));
       return;
     }
     if (session.finished) {
@@ -221,25 +221,25 @@ export class RemoteLoginManager {
       return;
     }
 
-    this.sendStatus(session, 'waiting');
+    (await this.sendStatus(session, 'waiting'));
     // Screencast headless tidak selalu memancarkan frame untuk halaman
     // statis; bila tidak ada frame >2,5 dtk, kirim tangkapan layar CDP
     // sebagai frame cadangan agar klien selalu melihat halaman.
-    session.frameTimer = setInterval(() => {
+    session.frameTimer = setInterval(async () => {
       if (session.finished || Date.now() - session.lastFrameAt < 2500) return;
       void cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 40 })
-        .then((shot) => {
+        .then(async (shot) => {
           if (session.finished || session.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
           session.lastFrameAt = Date.now();
-          ws.send(JSON.stringify({ type: 'frame', data: shot.data }));
+          (await ws.send(JSON.stringify({ type: 'frame', data: shot.data })));
         })
         .catch(() => {});
     }, 1000);
-    session.timeoutTimer = setTimeout(() => {
-      this.muse.markRemoteLoginTimeout(accountId);
-      this.finish(session, 'timeout', 'Login belum selesai dalam 10 menit. Coba lagi.');
+    session.timeoutTimer = setTimeout(async () => {
+      (await this.muse.markRemoteLoginTimeout(accountId));
+      (await this.finish(session, 'timeout', 'Login belum selesai dalam 10 menit. Coba lagi.'));
     }, this.timeoutMs);
-    session.pollTimer = setInterval(() => {
+    session.pollTimer = setInterval(async () => {
       void this.track(this.pollSession(session, handle.context));
     }, this.pollMs);
   }
@@ -250,7 +250,7 @@ export class RemoteLoginManager {
     if (!hasHatchSession(cookies)) return;
     // Cadangkan cookie sesi sebelum konteks ditutup (cookie sesi hilang
     // saat browser restart; verifikasi memulihkannya dari vault).
-    this.muse.backupSessionCookies(session.accountId, cookies as Array<Record<string, unknown>>);
+    (await this.muse.backupSessionCookies(session.accountId, cookies as Array<Record<string, unknown>>));
     // Sesi terbentuk: hentikan tayangan, tutup konteks, verifikasi akun.
     session.finished = true;
     this.clearTimers(session);
@@ -262,15 +262,15 @@ export class RemoteLoginManager {
       const account = await this.muse.completeRemoteLogin(session.accountId, session.userId);
       this.sessions.delete(session.accountId);
       if (account.status === 'connected') {
-        this.sendStatus(session, 'connected');
+        (await this.sendStatus(session, 'connected'));
       } else {
-        this.sendStatus(session, 'error', account.lastError ?? 'Sesi belum terhubung. Coba login lagi.');
+        (await this.sendStatus(session, 'error', account.lastError ?? 'Sesi belum terhubung. Coba login lagi.'));
       }
     } catch (err) {
       this.sessions.delete(session.accountId);
-      this.sendStatus(session, 'error', err instanceof Error ? err.message : 'Verifikasi sesi gagal.');
+      (await this.sendStatus(session, 'error', err instanceof Error ? err.message : 'Verifikasi sesi gagal.'));
     }
-    session.ws?.close(1000, 'login selesai');
+    (await session.ws?.close(1000, 'login selesai'));
   }
 
   private async onClientMessage(session: RemoteSession, raw: string): Promise<void> {
@@ -333,27 +333,27 @@ export class RemoteLoginManager {
     });
   }
 
-  private sendStatus(session: RemoteSession, status: ServerStatus, message?: string): void {
+  private async sendStatus(session: RemoteSession, status: ServerStatus, message?: string): Promise<void> {
     const ws = session.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type: 'status', status, ...(message ? { message } : {}) }));
+    (await ws.send(JSON.stringify({ type: 'status', status, ...(message ? { message } : {}) })));
   }
 
-  private finish(session: RemoteSession, status: ServerStatus, message?: string): void {
+  private async finish(session: RemoteSession, status: ServerStatus, message?: string): Promise<void> {
     if (session.finished) return;
     session.finished = true;
     this.clearTimers(session);
     this.sessions.delete(session.accountId);
-    this.sendStatus(session, status, message);
+    (await this.sendStatus(session, status, message));
     const handle = session.handle;
     session.handle = null;
     session.cdp = null;
     if (handle) void this.track(handle.close().catch(() => {}));
-    session.ws?.close(1000, 'sesi login berakhir');
+    (await session.ws?.close(1000, 'sesi login berakhir'));
   }
 
   /** Buang sesi tanpa status akhir (digantikan / dibatalkan / kedaluwarsa). */
-  private discard(session: RemoteSession, markCancelled: boolean): Promise<void> {
+  private async discard(session: RemoteSession, markCancelled: boolean): Promise<void> {
     return this.track(this.discardInner(session, markCancelled));
   }
 
@@ -364,14 +364,14 @@ export class RemoteLoginManager {
     if (this.sessions.get(session.accountId) === session) this.sessions.delete(session.accountId);
     // Tandai batal sebelum menutup browser agar status akun tidak
     // tertinggal 'connecting' saat sesi sudah hilang dari peta.
-    if (markCancelled) this.muse.markRemoteLoginCancelled(session.accountId);
+    if (markCancelled) (await this.muse.markRemoteLoginCancelled(session.accountId));
     await session.cdp?.send('Page.stopScreencast').catch(() => {});
     await session.handle?.close().catch(() => {});
     session.handle = null;
     session.cdp = null;
     // Tutup WS sesi: hub menunggu koneksi WS selesai saat shutdown,
     // sesi yang dibuang tidak boleh meninggalkan WS menggantung.
-    session.ws?.close(1000, 'sesi login berakhir');
+    (await session.ws?.close(1000, 'sesi login berakhir'));
   }
 
   private clearTimers(session: RemoteSession): void {
@@ -394,7 +394,7 @@ export class RemoteLoginManager {
   async closeAll(): Promise<void> {
     const all = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.allSettled(all.map((s) => this.discard(s, false)));
+    await Promise.allSettled(all.map(async (s) => (await this.discard(s, false))));
     while (this.work.size > 0) {
       await Promise.allSettled([...this.work]);
     }

@@ -6,29 +6,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMuseLocalOrigin, isMuseLoopback, MuseManualBrowser, proxiedBrowserArgs } from '../src/muse-manual-browser.js';
 
-describe('proxiedBrowserArgs', () => {
-  it('mengecualikan host proxy dari aturan resolver (regresi ERR_PROXY_CONNECTION_FAILED)', () => {
-    const args = proxiedBrowserArgs('http://proxies.example.test:8443');
+describe('proxiedBrowserArgs', async () => {
+  it('mengecualikan host proxy dari aturan resolver (regresi ERR_PROXY_CONNECTION_FAILED)', async () => {
+    const args = (await proxiedBrowserArgs('http://proxies.example.test:8443'));
     const rules = args.find((a) => a.startsWith('--host-resolver-rules='));
     expect(rules).toContain('MAP * ~NOTFOUND');
     expect(rules).toContain('EXCLUDE proxies.example.test');
     expect(rules).toContain('EXCLUDE localhost');
   });
 
-  it('proxy loopback dan tanpa proxy memakai aturan bawaan', () => {
-    expect(proxiedBrowserArgs('socks5://127.0.0.1:1080').join(' ')).not.toContain('EXCLUDE 127.0.0.1, EXCLUDE 127.0.0.1');
-    expect(proxiedBrowserArgs(undefined).join(' ')).toContain('MAP * ~NOTFOUND');
-    expect(proxiedBrowserArgs('bukan-url').join(' ')).toContain('MAP * ~NOTFOUND');
+  it('proxy loopback dan tanpa proxy memakai aturan bawaan', async () => {
+    expect((await (await proxiedBrowserArgs('socks5://127.0.0.1:1080')).join(' '))).not.toContain('EXCLUDE 127.0.0.1, EXCLUDE 127.0.0.1');
+    expect((await (await proxiedBrowserArgs(undefined)).join(' '))).toContain('MAP * ~NOTFOUND');
+    expect((await (await proxiedBrowserArgs('bukan-url')).join(' '))).toContain('MAP * ~NOTFOUND');
   });
 });
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 
-const root = mkdtempSync(join(tmpdir(), 'astamesh-test-manual-profile-'));
-const env = { ASTAMESH_MUSE_MANUAL_LOCAL: '1', ASTAMESH_MUSE_BROWSER_PATH: join(root, 'fixture-browser') };
+const root = mkdtempSync((await join(tmpdir(), 'astamesh-test-manual-profile-')));
+const env = { ASTAMESH_MUSE_MANUAL_LOCAL: '1', ASTAMESH_MUSE_BROWSER_PATH: (await join(root, 'fixture-browser')) };
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe('login Muse lokal terisolasi', () => {
+describe('login Muse lokal terisolasi', async () => {
   it('menolak alamat dan origin nonlokal', () => {
     expect(isMuseLoopback('::ffff:127.0.0.1')).toBe(true);
     expect(isMuseLoopback('0.0.0.0')).toBe(false);
@@ -48,19 +48,19 @@ describe('login Muse lokal terisolasi', () => {
     }));
     const browser = new MuseManualBrowser(env);
     await Promise.all([
-      browser.open('slot-a', join(root, 'slot-a')),
-      browser.open('slot-a', join(root, 'slot-a')),
-      browser.open('slot-b', join(root, 'slot-b')),
+      browser.open('slot-a', (await join(root, 'slot-a'))),
+      browser.open('slot-a', (await join(root, 'slot-a'))),
+      browser.open('slot-b', (await join(root, 'slot-b'))),
     ]);
     expect(mock).toHaveBeenCalledTimes(2);
     const [a, b] = mock.mock.calls.map(([, args, options]) => ({ args, options }));
-    expect(a.args).toContain('--user-data-dir=' + join(root, 'slot-a', 'manual-browser'));
-    expect(b.args).toContain('--user-data-dir=' + join(root, 'slot-b', 'manual-browser'));
+    expect(a.args).toContain('--user-data-dir=' + (await join(root, 'slot-a', 'manual-browser')));
+    expect(b.args).toContain('--user-data-dir=' + (await join(root, 'slot-b', 'manual-browser')));
     expect(a.args).toContain('https://muse.ai/');
-    expect(a.args?.join(' ')).not.toMatch(/debug|no-sandbox|cookie/);
+    expect((await a.args?.join(' '))).not.toMatch(/debug|no-sandbox|cookie/);
     expect(a.options).toMatchObject({ shell: false, stdio: 'ignore' });
     expect(browser.isOpen('slot-a')).toBe(true);
-    children[0]!.emit('exit');
+    (await children[0]!.emit('exit'));
     expect(browser.isOpen('slot-a')).toBe(false);
   });
 
@@ -70,7 +70,7 @@ describe('login Muse lokal terisolasi', () => {
   });
 });
 
-describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)', () => {
+describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)', async () => {
   // Fake browser: writes a synthetic marker into its own --user-data-dir,
   // mimicking a browser persisting session state inside its profile.
   function fakeBrowserWriting(marker: string) {
@@ -88,12 +88,12 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     const callsBefore = mock.mock.calls.length;
     mock.mockImplementation(fakeBrowserWriting('sesi-A') as never);
     const first = new MuseManualBrowser(env);
-    await first.open('slot-a', join(root, 'iso-a'));
+    await first.open('slot-a', (await join(root, 'iso-a')));
     mock.mockImplementation(fakeBrowserWriting('sesi-B') as never);
-    await first.open('slot-b', join(root, 'iso-b'));
+    await first.open('slot-b', (await join(root, 'iso-b')));
 
-    const fileA = join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt');
-    const fileB = join(root, 'iso-b', 'manual-browser', 'synthetic-session.txt');
+    const fileA = (await join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt'));
+    const fileB = (await join(root, 'iso-b', 'manual-browser', 'synthetic-session.txt'));
     expect(readFileSync(fileA, 'utf8')).toBe('sesi-A');
     expect(readFileSync(fileB, 'utf8')).toBe('sesi-B');
 
@@ -101,7 +101,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     // its own profile dir, with the other slot's data untouched.
     mock.mockImplementation(fakeBrowserWriting('sesi-A') as never);
     const second = new MuseManualBrowser(env);
-    await second.open('slot-a', join(root, 'iso-a'));
+    await second.open('slot-a', (await join(root, 'iso-a')));
     expect(readFileSync(fileA, 'utf8')).toBe('sesi-A');
     expect(readFileSync(fileB, 'utf8')).toBe('sesi-B');
     const dirs = mock.mock.calls.slice(callsBefore).map(([, args]) => args?.find((a) => a.startsWith('--user-data-dir=')));
@@ -109,7 +109,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
   });
 
   it('fail-closed: profil tidak bisa dibuat → error, browser tidak dijalankan, tidak pindah profil', async () => {
-    const blocker = join(root, 'bukan-folder');
+    const blocker = (await join(root, 'bukan-folder'));
     writeFileSync(blocker, 'file biasa');
     const mock = vi.mocked(spawn);
     const callsBefore = mock.mock.calls.length;
@@ -117,7 +117,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     await expect(browser.open('slot-x', join(blocker, 'slot-x'))).rejects.toThrow('tidak bisa dibuka');
     expect(mock.mock.calls.length).toBe(callsBefore);
     expect(browser.isOpen('slot-x')).toBe(false);
-    expect(existsSync(join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt'))).toBe(true);
+    expect(existsSync((await join(root, 'iso-a', 'manual-browser', 'synthetic-session.txt')))).toBe(true);
   });
 
   it('fail-closed VPN: profil tidak terjangkau → browser tidak dibuka, tanpa fallback direct', async () => {
@@ -125,8 +125,8 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     const callsBefore = mock.mock.calls.length;
     const browser = new MuseManualBrowser(env);
     await expect(browser.open('slot-p', join(root, 'iso-p'), async () => {
-      throw new Error('Handshake VPN gagal.');
-    })).rejects.toThrow('Handshake VPN gagal');
+              throw new Error('Handshake VPN gagal.');
+            })).rejects.toThrow('Handshake VPN gagal');
     expect(mock.mock.calls.length).toBe(callsBefore);
     expect(browser.isOpen('slot-p')).toBe(false);
   });
@@ -144,7 +144,7 @@ describe('isolasi profil antar slot (ala referensi multi-agent-account-manager)'
     expect(prepare).toHaveBeenCalledOnce();
     expect(vi.mocked(spawn).mock.calls.at(-1)?.[1]).toContain('--proxy-server=socks5://127.0.0.1:42123');
     expect(close).not.toHaveBeenCalled();
-    child.emit('exit');
+    (await child.emit('exit'));
     expect(close).toHaveBeenCalledOnce();
   });
 

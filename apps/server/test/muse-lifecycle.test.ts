@@ -33,7 +33,7 @@ function fakeFs(files: string[], dirs: Record<string, string[]> = {}): FakeFs {
   };
 }
 
-describe('findChromiumPath', () => {
+describe('findChromiumPath', async () => {
   it('override env menang atas cache dan browser terpasang', () => {
     const fs = fakeFs(['/custom/chrome', '/usr/bin/google-chrome']);
     expect(findChromiumPath({ ASTAMESH_CHROMIUM_PATH: '/custom/chrome' }, { platform: 'linux', home: '/home/u', ...fs }))
@@ -46,17 +46,17 @@ describe('findChromiumPath', () => {
       .toBe('/usr/bin/chromium');
   });
 
-  it('win32: cache Playwright di LOCALAPPDATA ditemukan', () => {
-    const cacheRoot = win32.join('C:\\Users\\u\\AppData\\Local', 'ms-playwright');
-    const exe = win32.join(cacheRoot, 'chromium-1140', 'chrome-win', 'chrome.exe');
+  it('win32: cache Playwright di LOCALAPPDATA ditemukan', async () => {
+    const cacheRoot = (await win32.join('C:\\Users\\u\\AppData\\Local', 'ms-playwright'));
+    const exe = (await win32.join(cacheRoot, 'chromium-1140', 'chrome-win', 'chrome.exe'));
     const fs = fakeFs([exe], { [cacheRoot]: ['chromium-1140'] });
     expect(findChromiumPath({}, {
       platform: 'win32', home: 'C:\\Users\\u', localAppData: 'C:\\Users\\u\\AppData\\Local', ...fs,
     })).toBe(exe);
   });
 
-  it('win32: tanpa cache, Chrome Program Files dipakai', () => {
-    const exe = win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  it('win32: tanpa cache, Chrome Program Files dipakai', async () => {
+    const exe = (await win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'));
     const fs = fakeFs([exe]);
     expect(findChromiumPath({}, {
       platform: 'win32', home: 'C:\\Users\\u', localAppData: 'C:\\Users\\u\\AppData\\Local',
@@ -64,8 +64,8 @@ describe('findChromiumPath', () => {
     })).toBe(exe);
   });
 
-  it('win32: tanpa Chrome, Edge Program Files (x86) dipakai', () => {
-    const exe = win32.join('C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  it('win32: tanpa Chrome, Edge Program Files (x86) dipakai', async () => {
+    const exe = (await win32.join('C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
     const fs = fakeFs([exe]);
     expect(findChromiumPath({}, {
       platform: 'win32', home: 'C:\\Users\\u', localAppData: 'C:\\Users\\u\\AppData\\Local',
@@ -73,24 +73,24 @@ describe('findChromiumPath', () => {
     })).toBe(exe);
   });
 
-  it('win32: Chrome per-user di LOCALAPPDATA ditemukan', () => {
-    const exe = win32.join('C:\\Users\\u\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  it('win32: Chrome per-user di LOCALAPPDATA ditemukan', async () => {
+    const exe = (await win32.join('C:\\Users\\u\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe'));
     const fs = fakeFs([exe]);
     expect(findChromiumPath({}, {
       platform: 'win32', home: 'C:\\Users\\u', localAppData: 'C:\\Users\\u\\AppData\\Local', ...fs,
     })).toBe(exe);
   });
 
-  it('linux: cache ~/.cache/ms-playwright chrome-linux64', () => {
-    const cacheRoot = posix.join('/home/u', '.cache', 'ms-playwright');
-    const exe = posix.join(cacheRoot, 'chromium-1148', 'chrome-linux64', 'chrome');
+  it('linux: cache ~/.cache/ms-playwright chrome-linux64', async () => {
+    const cacheRoot = (await posix.join('/home/u', '.cache', 'ms-playwright'));
+    const exe = (await posix.join(cacheRoot, 'chromium-1148', 'chrome-linux64', 'chrome'));
     const fs = fakeFs([exe], { [cacheRoot]: ['chromium-1148'] });
     expect(findChromiumPath({}, { platform: 'linux', home: '/home/u', ...fs })).toBe(exe);
   });
 
-  it('darwin: cache ~/Library/Caches/ms-playwright', () => {
-    const cacheRoot = posix.join('/Users/u', 'Library', 'Caches', 'ms-playwright');
-    const exe = posix.join(cacheRoot, 'chromium-1140', 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium');
+  it('darwin: cache ~/Library/Caches/ms-playwright', async () => {
+    const cacheRoot = (await posix.join('/Users/u', 'Library', 'Caches', 'ms-playwright'));
+    const exe = (await posix.join(cacheRoot, 'chromium-1140', 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'));
     const fs = fakeFs([exe], { [cacheRoot]: ['chromium-1140'] });
     expect(findChromiumPath({}, { platform: 'darwin', home: '/Users/u', ...fs })).toBe(exe);
   });
@@ -110,7 +110,7 @@ class FakeWs extends EventEmitter {
   sent: string[] = [];
   closeCount = 0;
   send(data: string): void { this.sent.push(data); }
-  close(): void { this.closeCount++; this.readyState = 3; this.emit('close'); }
+  async close(): Promise<void> { this.closeCount++; this.readyState = 3; (await this.emit('close')); }
 }
 
 function stubMuse(overrides: Record<string, unknown>): MuseSessionManager {
@@ -127,7 +127,7 @@ function stubMuse(overrides: Record<string, unknown>): MuseSessionManager {
 
 const fakeCdp = { on: () => {}, send: async () => ({}) };
 
-describe('RemoteLoginManager shutdown', () => {
+describe('RemoteLoginManager shutdown', async () => {
   it('closeAll menunggu handle.close yang lambat', async () => {
     let handleClosed = false;
     const muse = stubMuse({
@@ -138,7 +138,7 @@ describe('RemoteLoginManager shutdown', () => {
       }),
     });
     const manager = new RemoteLoginManager(muse, { pollMs: 50 });
-    manager.start('acc-1', 'user-1');
+    (await manager.start('acc-1', 'user-1'));
     const ws = new FakeWs();
     await manager.attach(ws as unknown as WebSocket, 'acc-1', 'user-1');
     const closing = manager.closeAll();
@@ -163,7 +163,7 @@ describe('RemoteLoginManager shutdown', () => {
       },
     });
     const manager = new RemoteLoginManager(muse, { pollMs: 50 });
-    manager.start('acc-1', 'user-1');
+    (await manager.start('acc-1', 'user-1'));
     const ws = new FakeWs();
     const attaching = manager.attach(ws as unknown as WebSocket, 'acc-1', 'user-1');
     await sleep(20);
@@ -196,7 +196,7 @@ describe('RemoteLoginManager shutdown', () => {
       },
     });
     const manager = new RemoteLoginManager(muse, { pollMs: 20 });
-    manager.start('acc-1', 'user-1');
+    (await manager.start('acc-1', 'user-1'));
     const ws = new FakeWs();
     await manager.attach(ws as unknown as WebSocket, 'acc-1', 'user-1');
     for (let i = 0; i < 50 && !completeStarted; i++) await sleep(20);
@@ -217,7 +217,7 @@ describe('RemoteLoginManager shutdown', () => {
       }),
     });
     const manager = new RemoteLoginManager(muse, { pollMs: 50 });
-    manager.start('acc-1', 'user-1');
+    (await manager.start('acc-1', 'user-1'));
     const ws = new FakeWs();
     await manager.attach(ws as unknown as WebSocket, 'acc-1', 'user-1');
     await manager.closeAll();
@@ -228,7 +228,7 @@ describe('RemoteLoginManager shutdown', () => {
 
 // ---------------------------------------------------- shutdown integrasi
 
-describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
+describe('shutdown aplikasi dengan login jarak jauh aktif', async () => {
   let fixture: Server;
   let built: BuiltApp;
   let base: string;
@@ -243,18 +243,18 @@ describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
     await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
     const fixturePort = (fixture.address() as { port: number }).port;
 
-    tmp = mkdtempSync(join(tmpdir(), 'astamesh-lifecycle-'));
-    built = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      muse: { profileRoot: join(tmp, 'profiles'), headless: true, baseUrl: `http://127.0.0.1:${fixturePort}` },
-    });
+    tmp = mkdtempSync((await join(tmpdir(), 'astamesh-lifecycle-')));
+    built = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          muse: { profileRoot: (await join(tmp, 'profiles')), headless: true, baseUrl: `http://127.0.0.1:${fixturePort}` },
+        }));
     await built.app.listen({ port: 0, host: '127.0.0.1' });
     base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
-    fixture.close();
+    (await fixture.close());
   });
 
   it('built.close menunggu handle browser tertutup; profil terhapus tanpa EPERM', async () => {
@@ -277,10 +277,10 @@ describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
     const muse = built.muse as unknown as {
       openRemoteLoginContext: (id: string, userId: string) => Promise<{ close: () => Promise<void> }>;
     };
-    const originalOpen = muse.openRemoteLoginContext.bind(built.muse);
+    const originalOpen = (await muse.openRemoteLoginContext.bind(built.muse));
     muse.openRemoteLoginContext = async (id: string, userId: string) => {
       const handle = await originalOpen(id, userId);
-      const originalClose = handle.close.bind(handle);
+      const originalClose = (await handle.close.bind(handle));
       handle.close = async () => {
         await sleep(400);
         await originalClose();
@@ -289,7 +289,7 @@ describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
       return handle;
     };
 
-    built.remoteLogin.start(account.id, user.id);
+    (await built.remoteLogin.start(account.id, user.id));
     const ws = new FakeWs();
     await built.remoteLogin.attach(ws as unknown as WebSocket, account.id, user.id);
     expect(ws.sent.some((m) => m.includes('"waiting"'))).toBe(true);
@@ -306,7 +306,7 @@ describe('shutdown aplikasi dengan login jarak jauh aktif', () => {
   }, 60_000);
 });
 
-describe('shutdown menutup WS login jarak jauh nyata', () => {
+describe('shutdown menutup WS login jarak jauh nyata', async () => {
   it('built.close selesai tanpa menggantung dan klien WS login tertutup', async () => {
     const fixture = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' });
@@ -314,12 +314,12 @@ describe('shutdown menutup WS login jarak jauh nyata', () => {
     });
     await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
     const fixturePort = (fixture.address() as { port: number }).port;
-    const tmp2 = mkdtempSync(join(tmpdir(), 'astamesh-lifecycle-ws-'));
-    const app2 = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      muse: { profileRoot: join(tmp2, 'profiles'), headless: true, baseUrl: `http://127.0.0.1:${fixturePort}` },
-    });
+    const tmp2 = mkdtempSync((await join(tmpdir(), 'astamesh-lifecycle-ws-')));
+    const app2 = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          muse: { profileRoot: (await join(tmp2, 'profiles')), headless: true, baseUrl: `http://127.0.0.1:${fixturePort}` },
+        }));
     await app2.app.listen({ port: 0, host: '127.0.0.1' });
     const port = (app2.app.server.address() as { port: number }).port;
     const base2 = `http://127.0.0.1:${port}`;
@@ -361,7 +361,7 @@ describe('shutdown menutup WS login jarak jauh nyata', () => {
       expect(client.readyState).toBe(WsClient.CLOSED);
       rmSync(tmp2, { recursive: true, force: false });
     } finally {
-      fixture.close();
+      (await fixture.close());
     }
   }, 60_000);
 });

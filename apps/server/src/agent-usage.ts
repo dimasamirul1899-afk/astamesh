@@ -80,10 +80,9 @@ export function splitUsage(
   return split;
 }
 
-export function recordAgentUsage(db: Db, agentId: string, split: SplitUsage, now = new Date()): void {
+export async function recordAgentUsage(db: Db, agentId: string, split: SplitUsage, now = new Date()): Promise<void> {
   try {
-    db.prepare(
-      `INSERT INTO agent_usage_daily (agent_id, date, tokens_in, tokens_out, est_tokens_in, est_tokens_out, runs, last_active_at)
+    (await db.run(`INSERT INTO agent_usage_daily (agent_id, date, tokens_in, tokens_out, est_tokens_in, est_tokens_out, runs, last_active_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
        ON CONFLICT(agent_id, date) DO UPDATE SET
          tokens_in = tokens_in + excluded.tokens_in,
@@ -91,16 +90,7 @@ export function recordAgentUsage(db: Db, agentId: string, split: SplitUsage, now
          est_tokens_in = est_tokens_in + excluded.est_tokens_in,
          est_tokens_out = est_tokens_out + excluded.est_tokens_out,
          runs = runs + 1,
-         last_active_at = excluded.last_active_at`,
-    ).run(
-      agentId,
-      jakartaToday(now),
-      split.tokensIn,
-      split.tokensOut,
-      split.estTokensIn,
-      split.estTokensOut,
-      nowIso(),
-    );
+         last_active_at = excluded.last_active_at`, [agentId, jakartaToday(now), split.tokensIn, split.tokensOut, split.estTokensIn, split.estTokensOut, nowIso()]));
   } catch {
     // Usage accounting must never break a room run.
   }
@@ -123,17 +113,13 @@ export interface AgentUsageTodayRow {
  * NOT merged in (B11): they live in the account view
  * (muse_usage_daily via the account endpoints).
  */
-export function agentUsageToday(db: Db, workspaceId: string, now = new Date()): AgentUsageTodayRow[] {
+export async function agentUsageToday(db: Db, workspaceId: string, now = new Date()): Promise<AgentUsageTodayRow[]> {
   const today = jakartaToday(now);
-  const rows = db
-    .prepare(
-      `SELECT u.agent_id AS agent_id, u.tokens_in AS ti, u.tokens_out AS to_,
+  const rows = (await db.all(`SELECT u.agent_id AS agent_id, u.tokens_in AS ti, u.tokens_out AS to_,
               u.est_tokens_in AS eti, u.est_tokens_out AS eto, u.runs AS runs
        FROM agent_usage_daily u
        JOIN agents a ON a.id = u.agent_id
-       WHERE a.workspace_id = ? AND u.date = ?`,
-    )
-    .all(workspaceId, today) as Record<string, unknown>[];
+       WHERE a.workspace_id = ? AND u.date = ?`, [workspaceId, today])) as Record<string, unknown>[];
   return rows.map((r) => {
     const estTokensIn = Number(r.eti);
     const estTokensOut = Number(r.eto);
@@ -163,9 +149,9 @@ export interface MuseAttribution {
   partialFirstDay: boolean;
 }
 
-export function museAttribution(db: Db): MuseAttribution {
-  const attributedFrom = getMeta(db, MUSE_ATTRIBUTED_FROM_KEY);
-  const attributedFromAt = getMeta(db, MUSE_ATTRIBUTED_FROM_AT_KEY);
+export async function museAttribution(db: Db): Promise<MuseAttribution> {
+  const attributedFrom = (await getMeta(db, MUSE_ATTRIBUTED_FROM_KEY));
+  const attributedFromAt = (await getMeta(db, MUSE_ATTRIBUTED_FROM_AT_KEY));
   let partialFirstDay = false;
   if (attributedFrom && attributedFromAt) {
     const at = new Date(attributedFromAt);
@@ -186,10 +172,10 @@ export function museAttribution(db: Db): MuseAttribution {
  * migration so the transition date survives restarts; historical
  * account aggregates are never backfilled into agents.
  */
-export function ensureMuseAttribution(db: Db, now = new Date()): void {
-  if (getMeta(db, MUSE_ATTRIBUTED_FROM_KEY)) return;
-  setMeta(db, MUSE_ATTRIBUTED_FROM_KEY, jakartaToday(now));
-  setMeta(db, MUSE_ATTRIBUTED_FROM_AT_KEY, now.toISOString());
+export async function ensureMuseAttribution(db: Db, now = new Date()): Promise<void> {
+  if ((await getMeta(db, MUSE_ATTRIBUTED_FROM_KEY))) return;
+  (await setMeta(db, MUSE_ATTRIBUTED_FROM_KEY, jakartaToday(now)));
+  (await setMeta(db, MUSE_ATTRIBUTED_FROM_AT_KEY, now.toISOString()));
 }
 
 // ---------- usage history (F03) ----------
@@ -220,25 +206,21 @@ export interface UsageHistory {
  * workspace, the date range, and optionally one agent. Deleted agents
  * simply have no joined rows (scope is registered agents only).
  */
-export function usageHistory(
+export async function usageHistory(
   db: Db,
   workspaceId: string,
   days: number,
   agentId?: string,
   now = new Date(),
-): UsageHistory {
+): Promise<UsageHistory> {
   const { from, to } = jakartaRange(days, now);
-  const rows = db
-    .prepare(
-      `SELECT u.date AS date, u.agent_id AS agent_id, u.tokens_in AS ti, u.tokens_out AS to_,
+  const rows = (await db.all(`SELECT u.date AS date, u.agent_id AS agent_id, u.tokens_in AS ti, u.tokens_out AS to_,
               u.est_tokens_in AS eti, u.est_tokens_out AS eto, u.runs AS runs
        FROM agent_usage_daily u
        JOIN agents a ON a.id = u.agent_id
        WHERE a.workspace_id = ? AND u.date BETWEEN ? AND ?${agentId ? ' AND u.agent_id = ?' : ''}
-       ORDER BY u.date, u.agent_id`,
-    )
-    .all(...(agentId ? [workspaceId, from, to, agentId] : [workspaceId, from, to])) as Record<string, unknown>[];
-  const attribution = museAttribution(db);
+       ORDER BY u.date, u.agent_id`, [...(agentId ? [workspaceId, from, to, agentId] : [workspaceId, from, to])])) as Record<string, unknown>[];
+  const attribution = (await museAttribution(db));
   return {
     timeZone: 'Asia/Jakarta',
     from,

@@ -6,16 +6,16 @@ const host = process.env.HOST ?? '127.0.0.1';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
-const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'data');
+const dataDir = (await join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'data'));
 mkdirSync(dataDir, { recursive: true });
-const dbPath = process.env.ASTAMESH_DB ?? join(dataDir, 'astamesh.db');
+const dbPath = process.env.ASTAMESH_DB ?? (await join(dataDir, 'astamesh.db'));
 const passphrase = process.env.ASTAMESH_PASSPHRASE;
 
 if (!passphrase) {
   console.warn('[astamesh] ASTAMESH_PASSPHRASE tidak diset — memakai passphrase dev "astamesh". Jangan pakai di produksi.');
 }
 
-const built = buildApp({ dbPath, passphrase: passphrase ?? 'astamesh', logger: true });
+const built = (await buildApp({ dbPath, passphrase: passphrase ?? 'astamesh', logger: true }));
 
 await built.app.listen({ port, host });
 console.log(`[astamesh] engine siap di http://${host}:${port} (db: ${dbPath})`);

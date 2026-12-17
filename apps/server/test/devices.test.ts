@@ -74,7 +74,7 @@ async function waitExecStatus(token: string, devId: string, execId: string, stat
 }
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -93,11 +93,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  try { deviceWs?.close(); } catch { /* abaikan */ }
+  try { (await deviceWs?.close()); } catch { /* abaikan */ }
   await built.close();
 });
 
-describe('pairing perangkat', () => {
+describe('pairing perangkat', async () => {
   it('kode pairing menghasilkan device + token sekali tampil', async () => {
     const pairing = await api<{ code: string; expiresAt: string }>('POST', '/api/devices/pairing', ani.token, {});
     expect(pairing.status).toBe(200);
@@ -129,7 +129,7 @@ describe('pairing perangkat', () => {
 
   it('kode kedaluwarsa ditolak', async () => {
     const pairing = await api<{ code: string }>('POST', '/api/devices/pairing', ani.token, {});
-    built.db.prepare("UPDATE device_pairings SET expires_at = '2000-01-01T00:00:00.000Z' WHERE used_at IS NULL").run();
+    (await built.db.run("UPDATE device_pairings SET expires_at = '2000-01-01T00:00:00.000Z' WHERE used_at IS NULL"));
     const res = await api('POST', '/api/devices/pair', undefined, { code: pairing.json.code, name: 'Telat', platform: 'other' });
     expect(res.status).toBe(400);
   });
@@ -139,21 +139,21 @@ describe('pairing perangkat', () => {
   });
 });
 
-describe('relay exec', () => {
+describe('relay exec', async () => {
   beforeAll(async () => {
     deviceWs = await connectDevice(deviceToken);
-    deviceWs.send(JSON.stringify({ type: 'hello', platform: 'linux', capabilities: ['exec'] }));
-    deviceWs.on('message', (data) => {
+    (await deviceWs.send(JSON.stringify({ type: 'hello', platform: 'linux', capabilities: ['exec'] })));
+    deviceWs.on('message', async (data) => {
       const msg = JSON.parse(String(data)) as Record<string, unknown>;
       if (msg.type === 'exec') {
         execCommands.push(String(msg.command));
         const requestId = String(msg.requestId);
-        deviceWs.send(JSON.stringify({ type: 'exec_output', requestId, stream: 'stdout', data: 'halo dari perangkat\n' }));
-        deviceWs.send(JSON.stringify({ type: 'exec_output', requestId, stream: 'stderr', data: 'peringatan kecil\n' }));
-        deviceWs.send(JSON.stringify({ type: 'exec_done', requestId, exitCode: 0 }));
+        (await deviceWs.send(JSON.stringify({ type: 'exec_output', requestId, stream: 'stdout', data: 'halo dari perangkat\n' })));
+        (await deviceWs.send(JSON.stringify({ type: 'exec_output', requestId, stream: 'stderr', data: 'peringatan kecil\n' })));
+        (await deviceWs.send(JSON.stringify({ type: 'exec_done', requestId, exitCode: 0 })));
       }
     });
-    await waitFor(() => (built.devices.isOnline(deviceId) ? true : undefined));
+    await waitFor(async () => ((await built.devices.isOnline(deviceId)) ? true : undefined));
   });
 
   it('perangkat tampil online setelah hello', async () => {
@@ -237,25 +237,25 @@ describe('relay exec', () => {
     const revoked = await api('DELETE', `/api/devices/${deviceId}`, ani.token);
     expect(revoked.status).toBe(200);
     await closed;
-    expect(built.devices.isOnline(deviceId)).toBe(false);
+    expect((await built.devices.isOnline(deviceId))).toBe(false);
     const exec = await api('POST', `/api/devices/${deviceId}/exec`, ani.token, { command: 'echo x' });
     expect(exec.status).toBe(404);
     await expect(connectDevice(deviceToken)).rejects.toThrow();
   });
 });
 
-describe('deteksi destruktif', () => {
-  it('mengenali pola berbahaya dan membiarkan perintah biasa', () => {
-    expect(destructiveReason('rm -rf /')).toBeTruthy();
-    expect(destructiveReason('sudo rm -rf /home')).toBeTruthy();
-    expect(destructiveReason('format C:')).toBeTruthy();
-    expect(destructiveReason('mkfs.ext4 /dev/sda1')).toBeTruthy();
-    expect(destructiveReason('dd if=/dev/zero of=/dev/sda')).toBeTruthy();
-    expect(destructiveReason('del /s /q C:\\data')).toBeTruthy();
-    expect(destructiveReason('Remove-Item C:\\ -Recurse -Force')).toBeTruthy();
-    expect(destructiveReason('echo halo')).toBeNull();
-    expect(destructiveReason('ls -la')).toBeNull();
-    expect(destructiveReason('rm file.txt')).toBeNull();
-    expect(destructiveReason('git status')).toBeNull();
+describe('deteksi destruktif', async () => {
+  it('mengenali pola berbahaya dan membiarkan perintah biasa', async () => {
+    expect((await destructiveReason('rm -rf /'))).toBeTruthy();
+    expect((await destructiveReason('sudo rm -rf /home'))).toBeTruthy();
+    expect((await destructiveReason('format C:'))).toBeTruthy();
+    expect((await destructiveReason('mkfs.ext4 /dev/sda1'))).toBeTruthy();
+    expect((await destructiveReason('dd if=/dev/zero of=/dev/sda'))).toBeTruthy();
+    expect((await destructiveReason('del /s /q C:\\data'))).toBeTruthy();
+    expect((await destructiveReason('Remove-Item C:\\ -Recurse -Force'))).toBeTruthy();
+    expect((await destructiveReason('echo halo'))).toBeNull();
+    expect((await destructiveReason('ls -la'))).toBeNull();
+    expect((await destructiveReason('rm file.txt'))).toBeNull();
+    expect((await destructiveReason('git status'))).toBeNull();
   });
 });

@@ -187,19 +187,19 @@ beforeAll(async () => {
   const fixturePort = (fixture.address() as { port: number }).port;
   fixtureBase = `http://127.0.0.1:${fixturePort}`;
 
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-remote-login-'));
-  built = buildApp({
-    dbPath: join(tmp, 'test.db'),
-    passphrase: 'uji-pass',
-    muse: {
-      profileRoot: join(tmp, 'profiles'),
-      baseUrl: fixtureBase,
-      headless: true,
-      pollMs: 120,
-      remoteLoginPollMs: 300,
-      remoteLoginTimeoutMs: 120_000,
-    },
-  });
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-remote-login-')));
+  built = (await buildApp({
+      dbPath: (await join(tmp, 'test.db')),
+      passphrase: 'uji-pass',
+      muse: {
+        profileRoot: (await join(tmp, 'profiles')),
+        baseUrl: fixtureBase,
+        headless: true,
+        pollMs: 120,
+        remoteLoginPollMs: 300,
+        remoteLoginTimeoutMs: 120_000,
+      },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -212,31 +212,31 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built?.close();
-  await new Promise<void>((resolve) => fixture?.close(() => resolve()));
+  await new Promise<void>(async (resolve) => (await fixture?.close(() => resolve())));
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('login Muse jarak jauh', () => {
+describe('login Muse jarak jauh', async () => {
   it('start → frame → input ketik+klik → terhubung', async () => {
     const accountId = await createBrainAccount(ownerToken, 'Remote Utama');
     const started = await api('POST', `/api/muse-accounts/${accountId}/remote-login/start`, ownerToken, {});
     expect(started.status).toBe(200);
     expect(started.json).toMatchObject({ ok: true });
 
-    const client = connectWs(accountId, ownerToken);
+    const client = (await connectWs(accountId, ownerToken));
     const frame = await client.waitFor((m) => m.type === 'frame');
     expect(typeof frame.data).toBe('string');
     expect((frame.data as string).startsWith('/9j/')).toBe(true); // JPEG
     await client.waitFor((m) => m.type === 'status' && m.status === 'waiting');
 
     // Klik kolom email (40,40 300×40), ketik, lalu klik tombol Log in (40,100 200×44).
-    client.ws.send(JSON.stringify({ type: 'mouse', event: 'pressed', x: 190, y: 60, button: 'left' }));
-    client.ws.send(JSON.stringify({ type: 'mouse', event: 'released', x: 190, y: 60, button: 'left' }));
+    (await client.ws.send(JSON.stringify({ type: 'mouse', event: 'pressed', x: 190, y: 60, button: 'left' })));
+    (await client.ws.send(JSON.stringify({ type: 'mouse', event: 'released', x: 190, y: 60, button: 'left' })));
     for (const ch of 'bung@example.com') {
-      client.ws.send(JSON.stringify({ type: 'key', event: 'char', text: ch, modifiers: 0 }));
+      (await client.ws.send(JSON.stringify({ type: 'key', event: 'char', text: ch, modifiers: 0 })));
     }
-    client.ws.send(JSON.stringify({ type: 'mouse', event: 'pressed', x: 140, y: 122, button: 'left' }));
-    client.ws.send(JSON.stringify({ type: 'mouse', event: 'released', x: 140, y: 122, button: 'left' }));
+    (await client.ws.send(JSON.stringify({ type: 'mouse', event: 'pressed', x: 140, y: 122, button: 'left' })));
+    (await client.ws.send(JSON.stringify({ type: 'mouse', event: 'released', x: 140, y: 122, button: 'left' })));
 
     await client.waitFor((m) => m.type === 'status' && m.status === 'connected', 90_000);
     expect(JSON.stringify(client.messages)).not.toContain('fixture-valid');
@@ -261,7 +261,7 @@ describe('login Muse jarak jauh', () => {
 
     const started = await api('POST', `/api/muse-accounts/${mineId}/remote-login/start`, ownerToken, {});
     expect(started.status).toBe(200);
-    const foreignWs = connectWs(mineId, otherToken);
+    const foreignWs = (await connectWs(mineId, otherToken));
     expect(await foreignWs.closeCode()).toBe(4404);
 
     const noAuthWs = new WebSocket(`${wsBase}/ws/muse-login/${mineId}`);
@@ -273,9 +273,9 @@ describe('login Muse jarak jauh', () => {
     expect(noAuthClosed).toBe(true);
 
     // Bersihkan sesi pending: pasang WS pemilik lalu tutup (batal).
-    const ownerWs = connectWs(mineId, ownerToken);
+    const ownerWs = (await connectWs(mineId, ownerToken));
     await ownerWs.waitFor((m) => m.type === 'frame');
-    ownerWs.ws.close();
+    (await ownerWs.ws.close());
     await waitForValue(() => (built.remoteLogin.activeCount() === 0 ? true : null));
     await api('DELETE', `/api/muse-accounts/${mineId}`, ownerToken);
     await api('DELETE', `/api/muse-accounts/${manual.json.account.id}`, ownerToken);
@@ -286,9 +286,9 @@ describe('login Muse jarak jauh', () => {
     const secondId = await createBrainAccount(ownerToken, 'Remote Batal 2');
 
     expect((await api('POST', `/api/muse-accounts/${firstId}/remote-login/start`, ownerToken, {})).status).toBe(200);
-    const client = connectWs(firstId, ownerToken);
+    const client = (await connectWs(firstId, ownerToken));
     await client.waitFor((m) => m.type === 'frame');
-    client.ws.close();
+    (await client.ws.close());
 
     await waitForValue(() => (built.remoteLogin.activeCount() === 0 ? true : null));
     const list = await api<{ accounts: Array<{ id: string; status: string }> }>('GET', '/api/muse-accounts', ownerToken);
@@ -296,9 +296,9 @@ describe('login Muse jarak jauh', () => {
 
     // Slot bebas: sesi akun kedua user yang sama diterima.
     expect((await api('POST', `/api/muse-accounts/${secondId}/remote-login/start`, ownerToken, {})).status).toBe(200);
-    const second = connectWs(secondId, ownerToken);
+    const second = (await connectWs(secondId, ownerToken));
     await second.waitFor((m) => m.type === 'frame');
-    second.ws.close();
+    (await second.ws.close());
     await waitForValue(() => (built.remoteLogin.activeCount() === 0 ? true : null));
     await api('DELETE', `/api/muse-accounts/${firstId}`, ownerToken);
     await api('DELETE', `/api/muse-accounts/${secondId}`, ownerToken);

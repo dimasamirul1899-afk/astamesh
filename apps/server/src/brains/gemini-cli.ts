@@ -34,7 +34,7 @@ export interface GeminiCliConfig {
  * a multi-agent workspace chat, not the account owner's personal Gemini
  * conversation), recent room history, and the triggering message.
  */
-export function buildGeminiCliPrompt(ctx: BrainContext): string {
+export async function buildGeminiCliPrompt(ctx: BrainContext): Promise<string> {
   const lines: string[] = [
     '[Instruksi sistem AstaMesh]',
     systemPrompt(ctx),
@@ -59,7 +59,7 @@ export function buildGeminiCliPrompt(ctx: BrainContext): string {
     }
   }
   lines.push('', '[Pesan pemicu]', messageText(ctx.trigger), '', `Balas sekarang sebagai @${ctx.agent.handle}:`);
-  return lines.join('\n');
+  return (await lines.join('\n'));
 }
 
 export class GeminiCliBrain implements Brain {
@@ -73,10 +73,10 @@ export class GeminiCliBrain implements Brain {
   ) {}
 
   /** Session HOME for this agent's account (legacy fallback included). */
-  resolveHomeDir(): string | null {
+  async resolveHomeDir(): Promise<string | null> {
     if (!this.accounts) return null;
-    if (this.cfg.accountId) return this.accounts.homeDirForAccount(this.cfg.accountId);
-    return this.accounts.defaultHomeDir();
+    if (this.cfg.accountId) return (await this.accounts.homeDirForAccount(this.cfg.accountId));
+    return (await this.accounts.defaultHomeDir());
   }
 
   capabilities(): BrainCapabilities {
@@ -99,7 +99,7 @@ export class GeminiCliBrain implements Brain {
       };
     }
 
-    const prompt = buildGeminiCliPrompt(ctx);
+    const prompt = (await buildGeminiCliPrompt(ctx));
     const queue: BrainEvent[] = [];
     let notify: (() => void) | null = null;
     let finished = false;
@@ -109,7 +109,7 @@ export class GeminiCliBrain implements Brain {
       notify = null;
     };
 
-    const homeDir = this.resolveHomeDir() ?? undefined;
+    const homeDir = (await this.resolveHomeDir()) ?? undefined;
     const runPromise = this.service
       .runOnce(prompt, {
         command: this.cfg.command,
@@ -121,21 +121,21 @@ export class GeminiCliBrain implements Brain {
         onDelta: (delta) => push({ type: 'brain.delta', text: delta }),
         onTrace: (text) => push({ type: 'brain.tool_trace', text }),
       })
-      .then((result) => {
+      .then(async (result) => {
         if (/^\[PASS\]$/i.test(result.text)) {
           push({ type: 'brain.pass', reason: 'agent memilih tidak menambah' });
           return;
         }
         push({ type: 'brain.done', usage: result.usage });
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (ctx.signal.aborted || (err instanceof GeminiCliError && err.code === 'aborted')) {
           push({ type: 'brain.pass', reason: 'run dihentikan' });
           return;
         }
         const code = err instanceof GeminiCliError ? err.code : 'cli_error';
         if (code === 'quota_exhausted') {
-          recordQuota(this.db, ctx.agent.id, 0, null, 'gemini-cli');
+          (await recordQuota(this.db, ctx.agent.id, 0, null, 'gemini-cli'));
         }
         push({
           type: 'brain.error',

@@ -29,16 +29,16 @@ let profile: Record<string, unknown> = {
 };
 
 beforeAll(async () => {
-  built = buildApp({
-    dbPath: ':memory:',
-    passphrase: 'uji-pass',
-    googleAuth: {
-      clientId: 'client-id-uji',
-      clientSecret: 'secret-uji',
-      publicUrl: 'https://mesh.example.test',
-      fetchFn: (input, init) => mockGoogleFetch(profile)(input, init),
-    },
-  });
+  built = (await buildApp({
+      dbPath: ':memory:',
+      passphrase: 'uji-pass',
+      googleAuth: {
+        clientId: 'client-id-uji',
+        clientSecret: 'secret-uji',
+        publicUrl: 'https://mesh.example.test',
+        fetchFn: (input, init) => mockGoogleFetch(profile)(input, init),
+      },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -51,20 +51,20 @@ afterAll(async () => {
 async function startAndGetState(): Promise<string> {
   const res = await fetch(`${base}/api/auth/google/start`, { redirect: 'manual' });
   expect(res.status).toBe(302);
-  const location = res.headers.get('location') ?? '';
+  const location = (await res.headers.get('location')) ?? '';
   const url = new URL(location);
   expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
-  expect(url.searchParams.get('client_id')).toBe('client-id-uji');
-  expect(url.searchParams.get('redirect_uri')).toBe('https://mesh.example.test/api/auth/google/callback');
-  expect(url.searchParams.get('scope')).toBe('openid email profile');
-  expect(url.searchParams.get('code_challenge_method')).toBe('S256');
-  expect(url.searchParams.get('code_challenge')).toBeTruthy();
-  const state = url.searchParams.get('state');
+  expect((await url.searchParams.get('client_id'))).toBe('client-id-uji');
+  expect((await url.searchParams.get('redirect_uri'))).toBe('https://mesh.example.test/api/auth/google/callback');
+  expect((await url.searchParams.get('scope'))).toBe('openid email profile');
+  expect((await url.searchParams.get('code_challenge_method'))).toBe('S256');
+  expect((await url.searchParams.get('code_challenge'))).toBeTruthy();
+  const state = (await url.searchParams.get('state'));
   expect(state).toBeTruthy();
   return state!;
 }
 
-describe('login Google', () => {
+describe('login Google', async () => {
   it('config menyatakan googleLogin true saat env lengkap', async () => {
     const res = await fetch(`${base}/api/auth/config`);
     const json = (await res.json()) as Record<string, unknown>;
@@ -75,7 +75,7 @@ describe('login Google', () => {
     const state = await startAndGetState();
     const res = await fetch(`${base}/api/auth/google/callback?code=kode-1&state=${state}`, { redirect: 'manual' });
     expect(res.status).toBe(302);
-    const location = res.headers.get('location') ?? '';
+    const location = (await res.headers.get('location')) ?? '';
     expect(location.startsWith('https://mesh.example.test/#token=ams_')).toBe(true);
     const token = decodeURIComponent(location.split('#token=')[1]);
     const me = await fetch(`${base}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } });
@@ -106,38 +106,38 @@ describe('login Google', () => {
     const state = await startAndGetState();
     const res = await fetch(`${base}/api/auth/google/callback?code=kode-2&state=${state}`, { redirect: 'manual' });
     expect(res.status).toBe(302);
-    const location = res.headers.get('location') ?? '';
+    const location = (await res.headers.get('location')) ?? '';
     const token = decodeURIComponent(location.split('#token=')[1]);
     const me = await fetch(`${base}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } });
     const payload = (await me.json()) as { user: { id: string; emailVerified: boolean } };
     expect(payload.user.id).toBe(regJson.user.id);
     expect(payload.user.emailVerified).toBe(true);
 
-    const row = built.db.prepare('SELECT google_sub FROM users WHERE id = ?').get(regJson.user.id) as { google_sub: string };
+    const row = (await built.db.get('SELECT google_sub FROM users WHERE id = ?', [regJson.user.id])) as { google_sub: string };
     expect(row.google_sub).toBe('google-sub-2');
   });
 
   it('state salah ditolak dengan redirect auth_error', async () => {
     const res = await fetch(`${base}/api/auth/google/callback?code=kode-x&state=state-ngawur`, { redirect: 'manual' });
     expect(res.status).toBe(302);
-    expect(res.headers.get('location')).toBe('https://mesh.example.test/?auth_error=google');
+    expect((await res.headers.get('location'))).toBe('https://mesh.example.test/?auth_error=google');
   });
 
   it('email belum terverifikasi di Google ditolak', async () => {
     profile = { sub: 'google-sub-3', email: 'belum@gmail.com', email_verified: false, name: 'Belum' };
     const state = await startAndGetState();
     const res = await fetch(`${base}/api/auth/google/callback?code=kode-3&state=${state}`, { redirect: 'manual' });
-    expect(res.headers.get('location')).toBe('https://mesh.example.test/?auth_error=google');
+    expect((await res.headers.get('location'))).toBe('https://mesh.example.test/?auth_error=google');
   });
 });
 
-describe('login Google nonaktif tanpa env', () => {
+describe('login Google nonaktif tanpa env', async () => {
   it('config googleLogin false dan start 404', async () => {
-    const off = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      googleAuth: { clientId: '', clientSecret: '', publicUrl: '' },
-    });
+    const off = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          googleAuth: { clientId: '', clientSecret: '', publicUrl: '' },
+        }));
     await off.app.listen({ port: 0, host: '127.0.0.1' });
     const addr = off.app.server.address() as { port: number };
     const offBase = `http://127.0.0.1:${addr.port}`;

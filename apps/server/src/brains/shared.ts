@@ -41,8 +41,8 @@ export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): st
   return lines.join('\n');
 }
 
-export function historyToChat(ctx: BrainContext, limit = 30, displayToolNames?: string[]): ChatMessage[] {
-  const out: ChatMessage[] = [{ role: 'system', content: systemPrompt(ctx, displayToolNames) }];
+export async function historyToChat(ctx: BrainContext, limit = 30, displayToolNames?: string[]): Promise<ChatMessage[]> {
+  const out: ChatMessage[] = [{ role: 'system', content: (await systemPrompt(ctx, displayToolNames)) }];
   for (const m of ctx.history.slice(-limit)) {
     const text = messageText(m);
     if (!text) continue;
@@ -56,9 +56,9 @@ export function historyToChat(ctx: BrainContext, limit = 30, displayToolNames?: 
   return out;
 }
 
-export function flatPrompt(ctx: BrainContext): string {
-  const chat = historyToChat(ctx);
-  return chat.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n') + '\n\nASSISTANT:';
+export async function flatPrompt(ctx: BrainContext): Promise<string> {
+  const chat = (await historyToChat(ctx));
+  return (await chat.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n')) + '\n\nASSISTANT:';
 }
 
 /**

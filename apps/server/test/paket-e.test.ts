@@ -16,16 +16,16 @@ let roomId: string;
 const sockets: WebSocket[] = [];
 
 beforeEach(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'paket-e-test' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'paket-e-test' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
-  const user = createUser(built.db, { email: 'e@example.com', password: 'test-password', displayName: 'E' });
+  const user = (await createUser(built.db, { email: 'e@example.com', password: 'test-password', displayName: 'E' }));
   userId = user.id;
-  workspaceId = createWorkspace(built.db, { name: 'E', ownerUserId: userId }).id;
-  token = createSession(built.db, userId, workspaceId).token;
-  ownerAgentId = authenticate(built.db, token)!.agentId;
-  roomId = createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId }).id;
-  addMember(built.db, roomId, ownerAgentId, 'lead', false);
+  workspaceId = (await createWorkspace(built.db, { name: 'E', ownerUserId: userId })).id;
+  token = (await createSession(built.db, userId, workspaceId)).token;
+  ownerAgentId = (await authenticate(built.db, token))!.agentId;
+  roomId = (await createRoom(built.db, { workspaceId, name: 'Room', createdBy: ownerAgentId })).id;
+  (await addMember(built.db, roomId, ownerAgentId, 'lead', false));
 });
 
 afterEach(async () => {
@@ -34,11 +34,11 @@ afterEach(async () => {
   await built.close();
 });
 
-function mkAgent(handle: string, brainConfig: Record<string, unknown> = {}): string {
-  const id = createAgent(built.db, {
-    workspaceId, userId, handle, displayName: handle, kind: 'api', brainType: 'mock', brainConfig, permissionLevel: 4,
-  }).id;
-  addMember(built.db, roomId, id, 'member', true);
+async function mkAgent(handle: string, brainConfig: Record<string, unknown> = {}): Promise<string> {
+  const id = (await createAgent(built.db, {
+      workspaceId, userId, handle, displayName: handle, kind: 'api', brainType: 'mock', brainConfig, permissionLevel: 4,
+    })).id;
+  (await addMember(built.db, roomId, id, 'member', true));
   return id;
 }
 
@@ -52,8 +52,8 @@ async function connectWs() {
   const events: Record<string, unknown>[] = [];
   ws.on('message', (raw) => events.push(JSON.parse(String(raw))));
   await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-  await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+  (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+  await (await expect.poll(() => events.some((e) => e.type === 'presence'))).toBe(true);
   await new Promise((r) => setTimeout(r, 120));
   events.length = 0;
   return events;
@@ -65,31 +65,29 @@ async function postText(text: string): Promise<string> {
   return (res.json() as { message: { id: string } }).message.id;
 }
 
-function agentReplies(agentId: string) {
-  return built.db
-    .prepare("SELECT * FROM messages WHERE room_id = ? AND sender_id = ? AND kind = 'chat'")
-    .all(roomId, agentId) as Record<string, unknown>[];
+async function agentReplies(agentId: string) {
+  return (await built.db.all("SELECT * FROM messages WHERE room_id = ? AND sender_id = ? AND kind = 'chat'", [roomId, agentId])) as Record<string, unknown>[];
 }
 
-describe('B12 — jeda agen per ruang', () => {
+describe('B12 — jeda agen per ruang', async () => {
   it('agen dijeda tidak dipilih router; dilanjutkan kembali dipilih; event member.paused terkirim', async () => {
-    const a = mkAgent('agenjeda', { defaultReply: 'dari A' });
+    const a = (await mkAgent('agenjeda', { defaultReply: 'dari A' }));
     const events = await connectWs();
 
     const paused = await api('POST', `/api/rooms/${roomId}/members/${a}/pause`, { paused: true });
     expect(paused.statusCode).toBe(200);
-    expect(getMember(built.db, roomId, a)!.paused).toBe(true);
-    await expect.poll(() => events.some((e) => e.type === 'member.paused' && e.paused === true)).toBe(true);
+    expect((await getMember(built.db, roomId, a))!.paused).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'member.paused' && e.paused === true))).toBe(true);
 
     await postText('@agenjeda halo');
     await built.hub.whenIdle(roomId);
-    expect(agentReplies(a)).toHaveLength(0);
+    expect((await agentReplies(a))).toHaveLength(0);
 
     const resumed = await api('POST', `/api/rooms/${roomId}/members/${a}/pause`, { paused: false });
     expect(resumed.statusCode).toBe(200);
     await postText('@agenjeda halo lagi');
     await built.hub.whenIdle(roomId);
-    expect(agentReplies(a)).toHaveLength(1);
+    expect((await agentReplies(a))).toHaveLength(1);
   });
 
   it('pause dengan body tidak valid ditolak 400; anggota asing 404', async () => {
@@ -100,9 +98,9 @@ describe('B12 — jeda agen per ruang', () => {
   });
 });
 
-describe('F02 — handoff terstruktur dari pesan', () => {
+describe('F02 — handoff terstruktur dari pesan', async () => {
   it('handoff ask dari pesan sumber: tercatat, target menjawab, roll-up tepat sekali, status completed', async () => {
-    const target = mkAgent('targeth', { defaultReply: 'hasil kerja target' });
+    const target = (await mkAgent('targeth', { defaultReply: 'hasil kerja target' }));
     const events = await connectWs();
     const sourceId = await postText('tolong riset topik X');
     await built.hub.whenIdle(roomId);
@@ -119,26 +117,24 @@ describe('F02 — handoff terstruktur dari pesan', () => {
     expect(handoff.sourceMessageId).toBe(sourceId);
 
     await built.hub.whenIdle(roomId);
-    const done = getHandoff(built.db, handoff.id)!;
+    const done = (await getHandoff(built.db, handoff.id))!;
     expect(done.status).toBe('completed');
     expect(done.resultMessageId).toBeTruthy();
 
-    const handoffMsg = built.db.prepare('SELECT * FROM messages WHERE id = ?').get(handoff.messageId) as Record<string, unknown>;
+    const handoffMsg = (await built.db.get('SELECT * FROM messages WHERE id = ?', [handoff.messageId])) as Record<string, unknown>;
     expect(handoffMsg.reply_to).toBe(sourceId);
 
-    const rollups = built.db
-      .prepare("SELECT * FROM messages WHERE room_id = ? AND kind = 'handoff' AND meta LIKE '%\"rollup\":true%'")
-      .all(roomId);
+    const rollups = (await built.db.all("SELECT * FROM messages WHERE room_id = ? AND kind = 'handoff' AND meta LIKE '%\"rollup\":true%'", [roomId]));
     expect(rollups).toHaveLength(1);
-    await expect
-      .poll(() => events.some((e) => e.type === 'handoff.updated' && (e.handoff as { status?: string }).status === 'completed'))
+    await (await expect
+          .poll(() => events.some((e) => e.type === 'handoff.updated' && (e.handoff as { status?: string }).status === 'completed')))
       .toBe(true);
   });
 
   it('pesan sumber dari ruang lain ditolak 404', async () => {
-    const target = mkAgent('targetx', { defaultReply: 'ok' });
-    const otherRoom = createRoom(built.db, { workspaceId, name: 'Lain', createdBy: ownerAgentId }).id;
-    addMember(built.db, otherRoom, ownerAgentId, 'lead', false);
+    const target = (await mkAgent('targetx', { defaultReply: 'ok' }));
+    const otherRoom = (await createRoom(built.db, { workspaceId, name: 'Lain', createdBy: ownerAgentId })).id;
+    (await addMember(built.db, otherRoom, ownerAgentId, 'lead', false));
     const foreign = await api('POST', `/api/rooms/${otherRoom}/messages`, { text: 'pesan ruang lain' });
     const foreignId = (foreign.json() as { message: { id: string } }).message.id;
     await built.hub.whenIdle(otherRoom);
@@ -151,12 +147,12 @@ describe('F02 — handoff terstruktur dari pesan', () => {
       sourceMessageId: foreignId,
     });
     expect(res.statusCode).toBe(404);
-    expect(listHandoffs(built.db, workspaceId, roomId)).toHaveLength(0);
+    expect((await listHandoffs(built.db, workspaceId, roomId))).toHaveLength(0);
   });
 
   it('intent queue saat ruang sibuk menunggu lalu selesai; saat diam langsung delivered', async () => {
-    const slow = mkAgent('lambat', { defaultReply: 'lambat selesai', delayMs: 500 });
-    const target = mkAgent('antre', { defaultReply: 'antrean selesai' });
+    const slow = (await mkAgent('lambat', { defaultReply: 'lambat selesai', delayMs: 500 }));
+    const target = (await mkAgent('antre', { defaultReply: 'antrean selesai' }));
 
     await postText('@lambat kerjakan');
     await new Promise((r) => setTimeout(r, 100)); // rantai sedang berjalan
@@ -170,15 +166,15 @@ describe('F02 — handoff terstruktur dari pesan', () => {
     expect(res.statusCode).toBe(201);
     const queued = (res.json() as { handoff: { id: string; status: string } }).handoff;
     expect(queued.status).toBe('stored');
-    expect(agentReplies(target)).toHaveLength(0);
+    expect((await agentReplies(target))).toHaveLength(0);
 
     await built.hub.whenIdle(roomId);
-    await expect.poll(() => getHandoff(built.db, queued.id)!.status).toBe('completed');
-    const done = getHandoff(built.db, queued.id)!;
-    const resultMsg = built.db.prepare('SELECT * FROM messages WHERE id = ?').get(done.resultMessageId) as Record<string, unknown>;
+    await (await expect.poll(async () => (await getHandoff(built.db, queued.id))!.status)).toBe('completed');
+    const done = (await getHandoff(built.db, queued.id))!;
+    const resultMsg = (await built.db.get('SELECT * FROM messages WHERE id = ?', [done.resultMessageId])) as Record<string, unknown>;
     expect(resultMsg.sender_id).toBe(target);
     // Hasil antrean datang setelah balasan agen lambat (urutan seq).
-    const slowReply = agentReplies(slow)[0] as Record<string, unknown>;
+    const slowReply = (await agentReplies(slow))[0] as Record<string, unknown>;
     expect(Number(resultMsg.seq)).toBeGreaterThan(Number(slowReply.seq));
 
     // Ruang diam: queue langsung delivered.

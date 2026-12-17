@@ -51,7 +51,7 @@ async function mkRoom(name: string, memberIds: string[], hopLimit?: number): Pro
 }
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
   ownerToken = (await api<{ token: string }>('POST', '/api/auth/login', undefined, { passphrase: 'uji-pass' })).json.token;
@@ -82,7 +82,7 @@ afterAll(async () => {
   await built.close();
 });
 
-describe('rem rantai [PASS]', () => {
+describe('rem rantai [PASS]', async () => {
   it('dua [PASS] beruntun mengakhiri stretch; agent ketiga tidak dipanggil', async () => {
     const roomId = await mkRoom('Ruang Pass', [alphaId, betaId, gammaId]);
     await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: 'passaja ya semua' });
@@ -109,7 +109,7 @@ describe('rem rantai [PASS]', () => {
   });
 });
 
-describe('batas giliran agent', () => {
+describe('batas giliran agent', async () => {
   it('default 3: pertukaran substantif 3 hop berjalan, hop ke-4 tidak dipanggil', async () => {
     const roomId = await mkRoom('Ruang Tiga Hop', [alphaId, betaId]);
     await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@alpha mulai' });

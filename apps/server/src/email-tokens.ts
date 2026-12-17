@@ -20,22 +20,11 @@ function hashToken(token: string): string {
  * purpose is invalidated, so only the newest emailed link works.
  * Returns the plaintext token for the email link.
  */
-export function createEmailToken(db: Db, userId: string, purpose: EmailTokenPurpose): string {
+export async function createEmailToken(db: Db, userId: string, purpose: EmailTokenPurpose): Promise<string> {
   const token = randomBytes(32).toString('base64url');
   const now = new Date();
-  db.prepare(
-    'UPDATE email_tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL',
-  ).run(now.toISOString(), userId, purpose);
-  db.prepare(
-    'INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)',
-  ).run(
-    uuidv7(),
-    userId,
-    purpose,
-    hashToken(token),
-    new Date(now.getTime() + TTL_MS[purpose]).toISOString(),
-    now.toISOString(),
-  );
+  (await db.run('UPDATE email_tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL', [now.toISOString(), userId, purpose]));
+  (await db.run('INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)', [uuidv7(), userId, purpose, hashToken(token), new Date(now.getTime() + TTL_MS[purpose]).toISOString(), now.toISOString()]));
   return token;
 }
 
@@ -44,29 +33,25 @@ export type ConsumeResult =
   | { ok: false; reason: 'invalid' | 'expired' | 'used' };
 
 /** Validate + burn a token. Exactly-once: a second use reports 'used'. */
-export function consumeEmailToken(db: Db, token: string, purpose: EmailTokenPurpose): ConsumeResult {
-  const row = db
-    .prepare('SELECT id, user_id, expires_at, used_at FROM email_tokens WHERE token_hash = ? AND purpose = ?')
-    .get(hashToken(token), purpose) as
+export async function consumeEmailToken(db: Db, token: string, purpose: EmailTokenPurpose): Promise<ConsumeResult> {
+  const row = (await db.get('SELECT id, user_id, expires_at, used_at FROM email_tokens WHERE token_hash = ? AND purpose = ?', [hashToken(token), purpose])) as
     | { id: string; user_id: string; expires_at: string; used_at: string | null }
     | undefined;
   if (!row) return { ok: false, reason: 'invalid' };
   if (row.used_at) return { ok: false, reason: 'used' };
   if (new Date(row.expires_at).getTime() <= Date.now()) return { ok: false, reason: 'expired' };
-  db.prepare('UPDATE email_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL').run(nowIso(), row.id);
+  (await db.run('UPDATE email_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL', [nowIso(), row.id]));
   return { ok: true, userId: String(row.user_id) };
 }
 
 /** Tokens issued for (user, purpose) within the window — resend rate limit. */
-export function countRecentEmailTokens(
+export async function countRecentEmailTokens(
   db: Db,
   userId: string,
   purpose: EmailTokenPurpose,
   windowMs: number,
-): number {
+): Promise<number> {
   const since = new Date(Date.now() - windowMs).toISOString();
-  const row = db
-    .prepare('SELECT COUNT(*) AS c FROM email_tokens WHERE user_id = ? AND purpose = ? AND created_at >= ?')
-    .get(userId, purpose, since) as { c: number };
+  const row = (await db.get('SELECT COUNT(*) AS c FROM email_tokens WHERE user_id = ? AND purpose = ? AND created_at >= ?', [userId, purpose, since])) as { c: number };
   return Number(row.c);
 }

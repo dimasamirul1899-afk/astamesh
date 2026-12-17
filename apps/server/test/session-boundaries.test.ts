@@ -15,15 +15,15 @@ let roomId: string;
 const sockets: WebSocket[] = [];
 
 beforeEach(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'boundary-test' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'boundary-test' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
-  const user = createUser(built.db, { email: 'boundary@example.com', password: 'test-password', displayName: 'Boundary' });
+  const user = (await createUser(built.db, { email: 'boundary@example.com', password: 'test-password', displayName: 'Boundary' }));
   userId = user.id;
-  workspaceId = createWorkspace(built.db, { name: 'Boundary', ownerUserId: userId }).id;
-  token = createSession(built.db, userId, workspaceId).token;
-  agentId = authenticate(built.db, token)!.agentId;
-  roomId = createRoom(built.db, { workspaceId, name: 'Room', createdBy: agentId }).id;
+  workspaceId = (await createWorkspace(built.db, { name: 'Boundary', ownerUserId: userId })).id;
+  token = (await createSession(built.db, userId, workspaceId)).token;
+  agentId = (await authenticate(built.db, token))!.agentId;
+  roomId = (await createRoom(built.db, { workspaceId, name: 'Room', createdBy: agentId })).id;
 });
 
 afterEach(async () => {
@@ -41,7 +41,7 @@ async function connect(credential = token) {
     ws.once('open', resolve);
     ws.once('error', reject);
   });
-  await expect.poll(() => events.some(e => e.type === 'presence')).toBe(true);
+  await (await expect.poll(() => events.some(e => e.type === 'presence'))).toBe(true);
   events.length = 0;
   return { ws, events };
 }
@@ -53,48 +53,48 @@ async function post(text: string, replyTo?: string) {
   });
 }
 
-describe('live WebSocket authorization', () => {
+describe('live WebSocket authorization', async () => {
   it('allows a valid session to send messages', async () => {
     const { ws } = await connect();
-    ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'allowed' }));
-    await expect.poll(() => listMessages(built.db, roomId).length).toBe(1);
-    expect(listMessages(built.db, roomId)[0].parts).toEqual([{ type: 'text', text: 'allowed' }]);
+    (await ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'allowed' })));
+    await (await expect.poll(async () => (await listMessages(built.db, roomId)).length)).toBe(1);
+    expect((await listMessages(built.db, roomId))[0].parts).toEqual([{ type: 'text', text: 'allowed' }]);
   });
 
   it('rejects sending on a connection opened before logout', async () => {
     const { ws } = await connect();
     const logout = await built.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { authorization: `Bearer ${token}` } });
     expect(logout.statusCode).toBe(200);
-    ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'after logout' }));
-    await expect.poll(() => ws.readyState === WebSocket.CLOSED || listMessages(built.db, roomId).length > 0).toBe(true);
-    expect(listMessages(built.db, roomId)).toHaveLength(0);
-    await expect.poll(() => ws.readyState).toBe(WebSocket.CLOSED);
+    (await ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'after logout' })));
+    await (await expect.poll(async () => ws.readyState === WebSocket.CLOSED || (await listMessages(built.db, roomId)).length > 0)).toBe(true);
+    expect((await listMessages(built.db, roomId))).toHaveLength(0);
+    await (await expect.poll(() => ws.readyState)).toBe(WebSocket.CLOSED);
   });
 
   it.each(['expired', 'password reset', 'API token revoked', 'workspace switched', 'membership removed'])(
     'stops outgoing workspace events when %s', async reason => {
-      const credential = reason === 'API token revoked' ? issueToken(built.db, agentId, ['*']) : token;
+      const credential = reason === 'API token revoked' ? (await issueToken(built.db, agentId, ['*'])) : token;
       const { ws, events } = await connect(credential);
-      if (reason === 'expired') built.db.prepare("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token_hash = ?").run(hashToken(token));
-      if (reason === 'password reset') deleteAllSessions(built.db, userId);
-      if (reason === 'API token revoked') revokeAgentTokens(built.db, agentId);
+      if (reason === 'expired') (await built.db.run("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token_hash = ?", [hashToken(token)]));
+      if (reason === 'password reset') (await deleteAllSessions(built.db, userId));
+      if (reason === 'API token revoked') (await revokeAgentTokens(built.db, agentId));
       if (reason === 'workspace switched') {
-        const next = createWorkspace(built.db, { name: 'Next', ownerUserId: userId });
-        setSessionWorkspace(built.db, authenticate(built.db, token)!.sessionId!, next.id);
+        const next = (await createWorkspace(built.db, { name: 'Next', ownerUserId: userId }));
+        (await setSessionWorkspace(built.db, (await authenticate(built.db, token))!.sessionId!, next.id));
       }
-      if (reason === 'membership removed') built.db.prepare('DELETE FROM workspace_members WHERE user_id = ?').run(userId);
-      built.ws.broadcast({ type: 'agent.status', agentId, status: 'busy' });
-      await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0).toBe(true);
+      if (reason === 'membership removed') (await built.db.run('DELETE FROM workspace_members WHERE user_id = ?', [userId]));
+      (await built.ws.broadcast({ type: 'agent.status', agentId, status: 'busy' }));
+      await (await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0)).toBe(true);
       expect(events).toHaveLength(0);
-      await expect.poll(() => ws.readyState).toBe(WebSocket.CLOSED);
+      await (await expect.poll(() => ws.readyState)).toBe(WebSocket.CLOSED);
     },
   );
 
   it('does not deliver device events to a revoked user session', async () => {
     const { ws, events } = await connect();
-    deleteAllSessions(built.db, userId);
-    built.ws.sendToUser(userId, { type: 'device.presence', deviceId: 'test-device', online: true, lastSeenAt: null });
-    await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0).toBe(true);
+    (await deleteAllSessions(built.db, userId));
+    (await built.ws.sendToUser(userId, { type: 'device.presence', deviceId: 'test-device', online: true, lastSeenAt: null }));
+    await (await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0)).toBe(true);
     expect(events).toHaveLength(0);
   });
 
@@ -102,33 +102,33 @@ describe('live WebSocket authorization', () => {
     // Ruang pribadi agent lain: owner lolos lewat bypass peran, member
     // yang diturunkan perannya harus ditolak — membuktikan peran segar
     // dibaca ulang, bukan peran lama saat koneksi dibuka.
-    const other = createAgent(built.db, { workspaceId, handle: 'lain', displayName: 'Lain', avatarHue: 10, brainType: 'mock' });
-    built.db.prepare('UPDATE rooms SET private_agent_id = ? WHERE id = ?').run(other.id, roomId);
+    const other = (await createAgent(built.db, { workspaceId, handle: 'lain', displayName: 'Lain', avatarHue: 10, brainType: 'mock' }));
+    (await built.db.run('UPDATE rooms SET private_agent_id = ? WHERE id = ?', [other.id, roomId]));
     const { ws, events } = await connect();
-    built.db.prepare("UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?").run(workspaceId, userId);
-    ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'old owner privileges' }));
-    await expect.poll(() => events.some(e => e.type === 'error') || listMessages(built.db, roomId).length > 0).toBe(true);
-    expect(listMessages(built.db, roomId)).toHaveLength(0);
+    (await built.db.run("UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?", [workspaceId, userId]));
+    (await ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'old owner privileges' })));
+    await (await expect.poll(async () => events.some(e => e.type === 'error') || (await listMessages(built.db, roomId)).length > 0)).toBe(true);
+    expect((await listMessages(built.db, roomId))).toHaveLength(0);
     expect(events.some(e => e.type === 'error')).toBe(true);
   });
 
   it('drops old room subscriptions when the session switches workspace', async () => {
     const { ws, events } = await connect();
-    ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-    ws.send(JSON.stringify({ type: 'room.typing', roomId, typing: true }));
-    await expect.poll(() => events.some(e => e.type === 'room.typing')).toBe(true);
+    (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+    (await ws.send(JSON.stringify({ type: 'room.typing', roomId, typing: true })));
+    await (await expect.poll(() => events.some(e => e.type === 'room.typing'))).toBe(true);
     events.length = 0;
-    const next = createWorkspace(built.db, { name: 'Next', ownerUserId: userId });
-    setSessionWorkspace(built.db, authenticate(built.db, token)!.sessionId!, next.id);
-    built.ws.broadcast({ type: 'room.typing', roomId, agentId, typing: true });
-    await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0).toBe(true);
+    const next = (await createWorkspace(built.db, { name: 'Next', ownerUserId: userId }));
+    (await setSessionWorkspace(built.db, (await authenticate(built.db, token))!.sessionId!, next.id));
+    (await built.ws.broadcast({ type: 'room.typing', roomId, agentId, typing: true }));
+    await (await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0)).toBe(true);
     expect(events).toHaveLength(0);
   });
 });
 
-describe('message reply boundaries', () => {
+describe('message reply boundaries', async () => {
   it('accepts a reply to a message in the same room', async () => {
-    const parent = insertMessage(built.db, { roomId, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'parent' }] });
+    const parent = (await insertMessage(built.db, { roomId, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'parent' }] }));
     const response = await post('reply', parent.id);
     expect(response.statusCode).toBe(201);
     expect(response.json().message.replyTo).toBe(parent.id);
@@ -139,30 +139,30 @@ describe('message reply boundaries', () => {
     let parentId = target === 'empty ID' ? '' : 'missing-parent';
     if (target === 'another room' || target === 'another workspace') {
       const parentWorkspace = target === 'another workspace'
-        ? createWorkspace(built.db, { name: 'Other', ownerUserId: userId }).id : workspaceId;
-      const otherRoom = createRoom(built.db, { workspaceId: parentWorkspace, name: 'Other room', createdBy: agentId });
-      parentId = insertMessage(built.db, { roomId: otherRoom.id, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'private parent' }] }).id;
+        ? (await createWorkspace(built.db, { name: 'Other', ownerUserId: userId })).id : workspaceId;
+      const otherRoom = (await createRoom(built.db, { workspaceId: parentWorkspace, name: 'Other room', createdBy: agentId }));
+      parentId = (await insertMessage(built.db, { roomId: otherRoom.id, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'private parent' }] })).id;
     }
     const response = await post('invalid reply', parentId);
     expect(response.statusCode).toBe(404);
-    expect(listMessages(built.db, roomId)).toHaveLength(0);
+    expect((await listMessages(built.db, roomId))).toHaveLength(0);
   });
 
   it('also rejects cross-room replies sent through WebSocket', async () => {
-    const other = createRoom(built.db, { workspaceId, name: 'Other', createdBy: agentId });
-    const parent = insertMessage(built.db, { roomId: other.id, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'parent' }] });
+    const other = (await createRoom(built.db, { workspaceId, name: 'Other', createdBy: agentId }));
+    const parent = (await insertMessage(built.db, { roomId: other.id, senderId: agentId, kind: 'chat', parts: [{ type: 'text', text: 'parent' }] }));
     const { ws, events } = await connect();
-    ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'invalid reply', replyTo: parent.id }));
-    await expect.poll(() => events.some(e => e.type === 'error') || listMessages(built.db, roomId).length > 0).toBe(true);
-    expect(listMessages(built.db, roomId)).toHaveLength(0);
+    (await ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'invalid reply', replyTo: parent.id })));
+    await (await expect.poll(async () => events.some(e => e.type === 'error') || (await listMessages(built.db, roomId)).length > 0)).toBe(true);
+    expect((await listMessages(built.db, roomId))).toHaveLength(0);
     expect(events.some(e => e.type === 'error')).toBe(true);
   });
 
   it('rejects an empty reply ID through WebSocket', async () => {
     const { ws, events } = await connect();
-    ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'invalid reply', replyTo: '' }));
-    await expect.poll(() => events.some(e => e.type === 'error') || listMessages(built.db, roomId).length > 0).toBe(true);
-    expect(listMessages(built.db, roomId)).toHaveLength(0);
+    (await ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'invalid reply', replyTo: '' })));
+    await (await expect.poll(async () => events.some(e => e.type === 'error') || (await listMessages(built.db, roomId)).length > 0)).toBe(true);
+    expect((await listMessages(built.db, roomId))).toHaveLength(0);
     expect(events.some(e => e.type === 'error')).toBe(true);
   });
 });

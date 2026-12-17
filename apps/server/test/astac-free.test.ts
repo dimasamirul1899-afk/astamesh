@@ -29,29 +29,29 @@ interface BotState {
   notifyCalls: string[];
 }
 
-function startBotStub(state: BotState): Promise<{ server: Server; base: string }> {
-  const server = createServer((req, res) => {
+async function startBotStub(state: BotState): Promise<{ server: Server; base: string }> {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.headers['x-asta-secret'] !== SECRET) return send(401, { error: 'unauthorized' });
+    if (req.headers['x-asta-secret'] !== SECRET) return (await send(401, { error: 'unauthorized' }));
     if (url.pathname === '/internal/astac/balance') {
-      if (state.balanceStatus !== 200) return send(state.balanceStatus, { error: 'bot sibuk' });
-      return send(200, {
-        linked: state.linked,
-        status: state.status,
-        balance: state.balance,
-        today_tokens: state.todayTokens,
-        cap: 200000,
-        min_charge_astac: 1500,
-        tokens_per_astac: 4,
-      });
+      if (state.balanceStatus !== 200) return (await send(state.balanceStatus, { error: 'bot sibuk' }));
+      return (await send(200, {
+              linked: state.linked,
+              status: state.status,
+              balance: state.balance,
+              today_tokens: state.todayTokens,
+              cap: 200000,
+              min_charge_astac: 1500,
+              tokens_per_astac: 4,
+            }));
     }
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const json = body ? (JSON.parse(body) as Record<string, unknown>) : {};
       if (url.pathname === '/internal/astac/debit') {
         const requestId = String(json.request_id);
@@ -59,7 +59,7 @@ function startBotStub(state: BotState): Promise<{ server: Server; base: string }
         state.debitCalls.push({ requestId, totalTokens });
         if (state.debitFailures > 0) {
           state.debitFailures--;
-          return send(500, { error: 'sementara gagal' });
+          return (await send(500, { error: 'sementara gagal' }));
         }
         if (!state.debited.has(requestId)) {
           const debited = Math.max(1500, Math.ceil(totalTokens / 4));
@@ -67,24 +67,24 @@ function startBotStub(state: BotState): Promise<{ server: Server; base: string }
           state.balance -= debited;
           state.todayTokens += totalTokens;
         }
-        return send(200, {
-          ok: true,
-          debited_astac: state.debited.get(requestId),
-          balance_after: state.balance,
-          today_tokens: state.todayTokens,
-          capped: false,
-          shortfall_astac: 0,
-        });
+        return (await send(200, {
+                  ok: true,
+                  debited_astac: (await state.debited.get(requestId)),
+                  balance_after: state.balance,
+                  today_tokens: state.todayTokens,
+                  capped: false,
+                  shortfall_astac: 0,
+                }));
       }
       if (url.pathname === '/internal/link/unlink') {
         state.unlinkCalls.push(String(json.tg));
-        return send(200, { ok: true });
+        return (await send(200, { ok: true }));
       }
       if (url.pathname === '/internal/notify-admin') {
         state.notifyCalls.push(String(json.text));
-        return send(200, { ok: true });
+        return (await send(200, { ok: true }));
       }
-      return send(404, { error: 'not_found' });
+      return (await send(404, { error: 'not_found' }));
     });
   });
   return new Promise((resolve) => {
@@ -228,7 +228,7 @@ async function sendAndWaitReply(text: string): Promise<string> {
       'GET', `/api/rooms/${privateRoomId}/messages?limit=50`, ani.token,
     );
     const reply = list.json.messages.find((m) => m.senderId === freeAgentId && m.replyTo === triggerId);
-    if (reply) return reply.parts.map((p) => p.text ?? '').join('');
+    if (reply) return (await reply.parts.map((p) => p.text ?? '').join(''));
     await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error('balasan agent tidak tiba');
@@ -240,20 +240,20 @@ beforeAll(async () => {
   const dsStub = await startDeepSeekStub(ds);
   dsServer = dsStub.server;
   dsBase = dsStub.base;
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-astac-'));
-  const secretFile = join(tmp, 'link-secret');
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-astac-')));
+  const secretFile = (await join(tmp, 'link-secret'));
   writeFileSync(secretFile, SECRET, { mode: 0o600 });
-  built = buildApp({
-    dbPath: join(tmp, 'test.db'),
-    passphrase: 'uji-pass',
-    astac: {
-      botBaseUrl: botStub.base,
-      secretFile,
-      operatorKey: 'kunci-operator-uji',
-      deepseekBaseUrl: dsStub.base,
-      intervals: false,
-    },
-  });
+  built = (await buildApp({
+      dbPath: (await join(tmp, 'test.db')),
+      passphrase: 'uji-pass',
+      astac: {
+        botBaseUrl: botStub.base,
+        secretFile,
+        operatorKey: 'kunci-operator-uji',
+        deepseekBaseUrl: dsStub.base,
+        intervals: false,
+      },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
 
@@ -271,12 +271,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built.close();
-  botServer.close();
-  dsServer.close();
+  (await botServer.close());
+  (await dsServer.close());
   rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('tautan Telegram', () => {
+describe('tautan Telegram', async () => {
   let code: string;
 
   it('issue menerbitkan kode + deep link; status awal not_linked', async () => {
@@ -325,20 +325,18 @@ describe('tautan Telegram', () => {
 
   it('kode kedaluwarsa → expired; pengguna tertaut → already_linked', async () => {
     const issued = await api<{ code: string }>('POST', '/api/link/telegram/issue', budi.token, {});
-    built.db.prepare('UPDATE astac_link_codes SET expires_at = ? WHERE code_hash = ?')
-      .run(new Date(Date.now() - 1000).toISOString(), hashLinkCode(issued.json.code));
+    (await built.db.run('UPDATE astac_link_codes SET expires_at = ? WHERE code_hash = ?', [new Date(Date.now() - 1000).toISOString(), hashLinkCode(issued.json.code)]));
     const expired = await internal<{ error: string }>('/api/internal/link/verify', { code: issued.json.code, telegram_id: '333' });
     expect(expired.json.error).toBe('expired');
 
     // Kode baru untuk Ani (sudah tertaut) disisipkan manual → already_linked.
-    built.db.prepare('INSERT INTO astac_link_codes (id, user_id, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run('kode-manual-1', ani.user.id, hashLinkCode('MANUAL01'), new Date(Date.now() + 600_000).toISOString(), new Date().toISOString());
+    (await built.db.run('INSERT INTO astac_link_codes (id, user_id, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)', ['kode-manual-1', ani.user.id, hashLinkCode('MANUAL01'), new Date(Date.now() + 600_000).toISOString(), new Date().toISOString()]));
     const dup = await internal<{ error: string }>('/api/internal/link/verify', { code: 'MANUAL01', telegram_id: '444' });
     expect(dup.json.error).toBe('already_linked');
   });
 });
 
-describe('provision ASTA Free', () => {
+describe('provision ASTA Free', async () => {
   it('provision menyiarkan agent.created + room.created ke klien workspace', async () => {
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + ani.token);
     const events: Record<string, unknown>[] = [];
@@ -348,15 +346,15 @@ describe('provision ASTA Free', () => {
         ws.once('open', resolve);
         ws.once('error', reject);
       });
-      await expect.poll(() => events.some((e) => e.type === 'presence')).toBe(true);
+      await (await expect.poll(() => events.some((e) => e.type === 'presence'))).toBe(true);
       events.length = 0;
 
       const res = await internal<{ agent_id: string }>(
         '/api/internal/free-agent/provision', { mesh_user_id: ani.user.id, telegram_id: '111' },
       );
       expect(res.status).toBe(200);
-      await expect.poll(() => events.some((e) => e.type === 'agent.created' && e.agentId === res.json.agent_id)).toBe(true);
-      await expect.poll(() => events.some((e) => e.type === 'room.created')).toBe(true);
+      await (await expect.poll(() => events.some((e) => e.type === 'agent.created' && e.agentId === res.json.agent_id))).toBe(true);
+      await (await expect.poll(() => events.some((e) => e.type === 'room.created'))).toBe(true);
     } finally {
       ws.terminate();
     }
@@ -403,14 +401,14 @@ describe('provision ASTA Free', () => {
   });
 
   it('tanpa kunci operator provision → 503 operator_key_missing', async () => {
-    const tmp2 = mkdtempSync(join(tmpdir(), 'astamesh-astac-nokey-'));
-    const secretFile = join(tmp2, 'link-secret');
+    const tmp2 = mkdtempSync((await join(tmpdir(), 'astamesh-astac-nokey-')));
+    const secretFile = (await join(tmp2, 'link-secret'));
     writeFileSync(secretFile, SECRET, { mode: 0o600 });
-    const noKey = buildApp({
-      dbPath: join(tmp2, 'test.db'),
-      passphrase: 'uji-pass',
-      astac: { secretFile, operatorKey: '', intervals: false },
-    });
+    const noKey = (await buildApp({
+          dbPath: (await join(tmp2, 'test.db')),
+          passphrase: 'uji-pass',
+          astac: { secretFile, operatorKey: '', intervals: false },
+        }));
     await noKey.app.listen({ port: 0, host: '127.0.0.1' });
     const base2 = `http://127.0.0.1:${(noKey.app.server.address() as { port: number }).port}`;
     try {
@@ -428,7 +426,7 @@ describe('provision ASTA Free', () => {
   }, 60_000);
 });
 
-describe('eksekusi agent gratis', () => {
+describe('eksekusi agent gratis', async () => {
   it('sukses: DeepSeek dipanggil terkunci, debit terkirim dengan usage riil', async () => {
     const reply = await sendAndWaitReply('Halo ASTA Free');
     expect(reply).toContain('Halo dari DeepSeek stub');
@@ -440,7 +438,7 @@ describe('eksekusi agent gratis', () => {
     expect(body.tools).toBeUndefined();
     expect(bot.debitCalls).toHaveLength(1);
     expect(bot.debitCalls[0].totalTokens).toBe(150);
-    expect(bot.debited.get(bot.debitCalls[0].requestId)).toBe(1500);
+    expect((await bot.debited.get(bot.debitCalls[0].requestId))).toBe(1500);
 
     const status = await api<{ meter: { balance: number; today_tokens: number; last_debit_astac: number } }>(
       'GET', '/api/link/telegram/status', ani.token,
@@ -484,19 +482,18 @@ describe('eksekusi agent gratis', () => {
     const callsBefore = bot.debitCalls.length;
     const reply = await sendAndWaitReply('Debit gagal dulu');
     expect(reply).toContain('Halo dari DeepSeek stub');
-    const pending = built.db.prepare("SELECT request_id, status FROM astac_debit_outbox WHERE status = 'pending'").all() as { request_id: string }[];
+    const pending = (await built.db.all("SELECT request_id, status FROM astac_debit_outbox WHERE status = 'pending'")) as { request_id: string }[];
     expect(pending).toHaveLength(1);
     const requestId = pending[0].request_id;
 
-    built.db.prepare("UPDATE astac_debit_outbox SET next_retry_at = ? WHERE request_id = ?")
-      .run(new Date(Date.now() - 1000).toISOString(), requestId);
+    (await built.db.run("UPDATE astac_debit_outbox SET next_retry_at = ? WHERE request_id = ?", [new Date(Date.now() - 1000).toISOString(), requestId]));
     const done = await built.astac.retryOutboxOnce();
     expect(done).toBe(1);
-    const row = built.db.prepare('SELECT status FROM astac_debit_outbox WHERE request_id = ?').get(requestId) as { status: string };
+    const row = (await built.db.get('SELECT status FROM astac_debit_outbox WHERE request_id = ?', [requestId])) as { status: string };
     expect(row.status).toBe('done');
     const sameId = bot.debitCalls.slice(callsBefore).filter((c) => c.requestId === requestId);
     expect(sameId).toHaveLength(2); // percobaan awal + retry, request_id sama
-    expect(bot.debited.get(requestId)).toBe(1500); // terdebit tepat sekali
+    expect((await bot.debited.get(requestId))).toBe(1500); // terdebit tepat sekali
   }, 60_000);
 
   it('disable memblokir eksekusi; provision mengaktifkan lagi agent yang sama', async () => {
@@ -516,7 +513,7 @@ describe('eksekusi agent gratis', () => {
   }, 90_000);
 });
 
-describe('kunci edit + putuskan + peringatan saldo', () => {
+describe('kunci edit + putuskan + peringatan saldo', async () => {
   it('PATCH nama/otak ASTA Free ditolak; persona (card) boleh', async () => {
     const rename = await api<{ error: string }>('PATCH', `/api/agents/${freeAgentId}`, ani.token, { displayName: 'Nama Baru' });
     expect(rename.status).toBe(400);

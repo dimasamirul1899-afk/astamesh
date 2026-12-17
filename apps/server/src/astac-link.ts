@@ -149,9 +149,9 @@ export class AstacService {
     return this.now().toISOString();
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.opts.intervals === false) return;
-    const outboxTimer = setInterval(() => {
+    const outboxTimer = setInterval(async () => {
       void this.retryOutboxOnce().catch((err) => this.opts.log?.(`astac outbox: ${String(err)}`));
     }, this.opts.outboxIntervalMs ?? 60_000);
     outboxTimer.unref?.();
@@ -171,13 +171,13 @@ export class AstacService {
 
   // ---------- tautan ----------
 
-  getLink(userId: string): AstacLinkRow | null {
-    const row = this.db.prepare('SELECT * FROM astac_links WHERE user_id = ?').get(userId) as Row | undefined;
+  async getLink(userId: string): Promise<AstacLinkRow | null> {
+    const row = (await this.db.get('SELECT * FROM astac_links WHERE user_id = ?', [userId])) as Row | undefined;
     return row ? rowToLink(row) : null;
   }
 
-  private getLinkByTelegram(telegramId: string): AstacLinkRow | null {
-    const row = this.db.prepare('SELECT * FROM astac_links WHERE telegram_id = ?').get(telegramId) as Row | undefined;
+  private async getLinkByTelegram(telegramId: string): Promise<AstacLinkRow | null> {
+    const row = (await this.db.get('SELECT * FROM astac_links WHERE telegram_id = ?', [telegramId])) as Row | undefined;
     return row ? rowToLink(row) : null;
   }
 
@@ -185,20 +185,19 @@ export class AstacService {
    * Terbitkan kode tautan baru (menonaktifkan kode aktif sebelumnya).
    * Pengguna yang sudah tertaut menerima status tautan, bukan kode baru.
    */
-  issueCode(userId: string): { linked: true; status: AstacLinkStatus; telegramUsername: string | null } | { linked: false; code: string; deepLink: string; expiresAt: string } {
-    const link = this.getLink(userId);
+  async issueCode(userId: string): Promise<{ linked: true; status: AstacLinkStatus; telegramUsername: string | null } | { linked: false; code: string; deepLink: string; expiresAt: string }> {
+    const link = (await this.getLink(userId));
     if (link?.telegramId) {
       return { linked: true, status: link.status, telegramUsername: link.telegramUsername };
     }
     const code = generateLinkCode();
     const now = this.now();
     const expiresAt = new Date(now.getTime() + ASTAC_LINK_CODE_TTL_MS).toISOString();
-    tx(this.db, () => {
-      // Satu kode aktif per pengguna: kode lama yang belum dipakai dimatikan.
-      this.db.prepare('UPDATE astac_link_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(now.toISOString(), userId);
-      this.db.prepare('INSERT INTO astac_link_codes (id, user_id, code_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)')
-        .run(uuidv7(), userId, hashLinkCode(code), expiresAt, now.toISOString());
-    });
+    (await tx(this.db, async () => {
+            // Satu kode aktif per pengguna: kode lama yang belum dipakai dimatikan.
+            (await (await this.db.run('UPDATE astac_link_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL', [now.toISOString(), userId])));
+            (await (await this.db.run('INSERT INTO astac_link_codes (id, user_id, code_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)', [uuidv7(), userId, (await hashLinkCode(code)), expiresAt, now.toISOString()])));
+          }));
     return {
       linked: false,
       code,
@@ -208,51 +207,49 @@ export class AstacService {
   }
 
   /** Verifikasi kode dari bot. Kode hanya terpakai pada keberhasilan. */
-  verifyCode(input: { code: string; telegramId: string; telegramUsername?: string | null }): VerifyResult {
-    const codeHash = hashLinkCode(input.code ?? '');
-    const row = this.db.prepare('SELECT * FROM astac_link_codes WHERE code_hash = ?').get(codeHash) as Row | undefined;
+  async verifyCode(input: { code: string; telegramId: string; telegramUsername?: string | null }): Promise<VerifyResult> {
+    const codeHash = (await hashLinkCode(input.code ?? ''));
+    const row = (await this.db.get('SELECT * FROM astac_link_codes WHERE code_hash = ?', [codeHash])) as Row | undefined;
     if (!row || row.used_at) return { ok: false, error: 'invalid_code' };
     if (new Date(String(row.expires_at)).getTime() <= this.now().getTime()) {
       return { ok: false, error: 'expired' };
     }
     const meshUserId = String(row.user_id);
-    const existing = this.getLink(meshUserId);
+    const existing = (await this.getLink(meshUserId));
     if (existing?.telegramId) return { ok: false, error: 'already_linked' };
-    const taken = this.getLinkByTelegram(input.telegramId);
+    const taken = (await this.getLinkByTelegram(input.telegramId));
     if (taken && taken.userId !== meshUserId) return { ok: false, error: 'telegram_taken' };
-    const user = getUserById(this.db, meshUserId);
+    const user = (await getUserById(this.db, meshUserId));
     if (!user) return { ok: false, error: 'invalid_code' };
     const now = this.nowIso();
-    tx(this.db, () => {
-      this.db.prepare('UPDATE astac_link_codes SET used_at = ? WHERE id = ?').run(now, String(row.id));
-      this.db.prepare(
-        `INSERT INTO astac_links (user_id, telegram_id, telegram_username, status, agent_id, linked_at, updated_at)
+    (await tx(this.db, async () => {
+            (await (await this.db.run('UPDATE astac_link_codes SET used_at = ? WHERE id = ?', [now, String(row.id)])));
+            (await (await this.db.run(`INSERT INTO astac_links (user_id, telegram_id, telegram_username, status, agent_id, linked_at, updated_at)
          VALUES (?, ?, ?, 'pending', NULL, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET telegram_id = excluded.telegram_id,
            telegram_username = excluded.telegram_username, status = 'pending',
-           linked_at = excluded.linked_at, updated_at = excluded.updated_at`,
-      ).run(meshUserId, input.telegramId, input.telegramUsername ?? null, now, now);
-    });
+           linked_at = excluded.linked_at, updated_at = excluded.updated_at`, [meshUserId, input.telegramId, input.telegramUsername ?? null, now, now])));
+          }));
     return { ok: true, meshUserId, meshName: user.displayName };
   }
 
   // ---------- provision / disable ----------
 
-  provision(input: { meshUserId: string; telegramId: string }): ProvisionResult {
+  async provision(input: { meshUserId: string; telegramId: string }): Promise<ProvisionResult> {
     if (!this.bot.operatorKey) {
       return { ok: false, status: 503, error: 'operator_key_missing' };
     }
-    const user = getUserById(this.db, input.meshUserId);
+    const user = (await getUserById(this.db, input.meshUserId));
     if (!user) return { ok: false, status: 404, error: 'user_not_found' };
-    const link = this.getLink(input.meshUserId);
+    const link = (await this.getLink(input.meshUserId));
     if (!link?.telegramId) return { ok: false, status: 409, error: 'not_linked' };
     if (link.telegramId !== input.telegramId) return { ok: false, status: 409, error: 'telegram_mismatch' };
 
-    const existing = link.agentId ? getAgent(this.db, link.agentId) : null;
+    const existing = link.agentId ? (await getAgent(this.db, link.agentId)) : null;
     if (existing && existing.source === ASTAC_FREE_SOURCE) {
-      this.setLinkStatus(input.meshUserId, 'active');
+      (await this.setLinkStatus(input.meshUserId, 'active'));
       void this.checkDeepSeekBalanceOnce().catch(() => {});
-      const roomRow = this.db.prepare('SELECT id FROM rooms WHERE private_agent_id = ? ORDER BY created_at LIMIT 1').get(existing.id) as Row | undefined;
+      const roomRow = (await this.db.get('SELECT id FROM rooms WHERE private_agent_id = ? ORDER BY created_at LIMIT 1', [existing.id])) as Row | undefined;
       return {
         ok: true,
         agentId: existing.id,
@@ -262,53 +259,52 @@ export class AstacService {
       };
     }
 
-    const workspaces = listWorkspacesForUser(this.db, input.meshUserId);
+    const workspaces = (await listWorkspacesForUser(this.db, input.meshUserId));
     const workspace = workspaces.find((w) => w.role === 'owner') ?? workspaces[0];
     if (!workspace) return { ok: false, status: 409, error: 'no_workspace' };
 
-    const provisioned = tx(this.db, () => {
-      let handle = 'asta-free';
-      let n = 2;
-      while (getAgentByHandle(this.db, workspace.id, handle)) handle = `asta-free-${n++}`;
-      const created = createAgent(this.db, {
-        workspaceId: workspace.id,
-        userId: input.meshUserId,
-        handle,
-        displayName: ASTAC_FREE_AGENT_NAME,
-        avatarHue: 152,
-        kind: 'api',
-        brainType: 'openai-compat',
-        brainConfig: {
-          baseUrl: this.bot.deepseekBaseUrl,
-          model: 'deepseek-flash',
-          maxTokens: 2000,
-          astacFree: true,
-        },
-        source: ASTAC_FREE_SOURCE,
-        card: {
-          description: 'Agent gratis berbahan ASTAC — DeepSeek Flash, chat polos tanpa tools. Pemakaian token didebit dari saldo ASTAC.',
-          capabilities: { streaming: true, tools: false, handoff: true, memory: true },
-          tags: ['astac', 'gratis'],
-        },
-        permissionLevel: 1,
-      });
-      // Ruang pribadi agar pengguna bisa langsung mengobrol.
-      const human = ensureHumanAgent(this.db, user, workspace.id, workspace.role);
-      const room = createRoom(this.db, {
-        workspaceId: workspace.id,
-        name: `Ruang @${handle}`,
-        topic: 'Agent gratis ASTAC — saldo ASTAC dipotong per pemakaian token',
-        mode: 'open',
-        groupMode: 'relay',
-        createdBy: human.id,
-        privateAgentId: created.id,
-      });
-      if (!getMember(this.db, room.id, human.id)) addMember(this.db, room.id, human.id, 'lead', false);
-      addMember(this.db, room.id, created.id, 'member', true);
-      this.db.prepare('UPDATE astac_links SET status = ?, agent_id = ?, updated_at = ? WHERE user_id = ?')
-        .run('active', created.id, this.nowIso(), input.meshUserId);
-      return { agent: created, roomId: room.id };
-    });
+    const provisioned = (await tx(this.db, async () => {
+          let handle = 'asta-free';
+          let n = 2;
+          while ((await getAgentByHandle(this.db, workspace.id, handle))) handle = `asta-free-${n++}`;
+          const created = (await createAgent(this.db, {
+                      workspaceId: workspace.id,
+                      userId: input.meshUserId,
+                      handle,
+                      displayName: ASTAC_FREE_AGENT_NAME,
+                      avatarHue: 152,
+                      kind: 'api',
+                      brainType: 'openai-compat',
+                      brainConfig: {
+                        baseUrl: this.bot.deepseekBaseUrl,
+                        model: 'deepseek-flash',
+                        maxTokens: 2000,
+                        astacFree: true,
+                      },
+                      source: ASTAC_FREE_SOURCE,
+                      card: {
+                        description: 'Agent gratis berbahan ASTAC — DeepSeek Flash, chat polos tanpa tools. Pemakaian token didebit dari saldo ASTAC.',
+                        capabilities: { streaming: true, tools: false, handoff: true, memory: true },
+                        tags: ['astac', 'gratis'],
+                      },
+                      permissionLevel: 1,
+                    }));
+          // Ruang pribadi agar pengguna bisa langsung mengobrol.
+          const human = (await ensureHumanAgent(this.db, user, workspace.id, workspace.role));
+          const room = (await createRoom(this.db, {
+                      workspaceId: workspace.id,
+                      name: `Ruang @${handle}`,
+                      topic: 'Agent gratis ASTAC — saldo ASTAC dipotong per pemakaian token',
+                      mode: 'open',
+                      groupMode: 'relay',
+                      createdBy: human.id,
+                      privateAgentId: created.id,
+                    }));
+          if (!(await getMember(this.db, room.id, human.id))) (await addMember(this.db, room.id, human.id, 'lead', false));
+          (await addMember(this.db, room.id, created.id, 'member', true));
+          (await (await this.db.run('UPDATE astac_links SET status = ?, agent_id = ?, updated_at = ? WHERE user_id = ?', ['active', created.id, this.nowIso(), input.meshUserId])));
+          return { agent: created, roomId: room.id };
+        }));
     void this.checkDeepSeekBalanceOnce().catch(() => {});
     return {
       ok: true,
@@ -319,12 +315,12 @@ export class AstacService {
     };
   }
 
-  disable(meshUserId: string): void {
-    if (this.getLink(meshUserId)) this.setLinkStatus(meshUserId, 'disabled');
+  async disable(meshUserId: string): Promise<void> {
+    if ((await this.getLink(meshUserId))) (await this.setLinkStatus(meshUserId, 'disabled'));
   }
 
-  private setLinkStatus(userId: string, status: AstacLinkRow['status']): void {
-    this.db.prepare('UPDATE astac_links SET status = ?, updated_at = ? WHERE user_id = ?').run(status, this.nowIso(), userId);
+  private async setLinkStatus(userId: string, status: AstacLinkRow['status']): Promise<void> {
+    (await this.db.run('UPDATE astac_links SET status = ?, updated_at = ? WHERE user_id = ?', [status, this.nowIso(), userId]));
   }
 
   /**
@@ -333,7 +329,7 @@ export class AstacService {
    * ditautkan ulang. Kegagalan bot tidak menghalangi pemutusan lokal.
    */
   async unlink(userId: string): Promise<{ botNotified: boolean }> {
-    const link = this.getLink(userId);
+    const link = (await this.getLink(userId));
     let botNotified = false;
     if (link?.telegramId) {
       try {
@@ -344,10 +340,8 @@ export class AstacService {
       }
     }
     if (link) {
-      this.db.prepare(
-        `UPDATE astac_links SET status = 'disconnected', telegram_id = NULL, telegram_username = NULL,
-           last_balance = NULL, last_today_tokens = NULL, updated_at = ? WHERE user_id = ?`,
-      ).run(this.nowIso(), userId);
+      (await this.db.run(`UPDATE astac_links SET status = 'disconnected', telegram_id = NULL, telegram_username = NULL,
+           last_balance = NULL, last_today_tokens = NULL, updated_at = ? WHERE user_id = ?`, [this.nowIso(), userId]));
     }
     return { botNotified };
   }
@@ -366,9 +360,9 @@ export class AstacService {
   }
 
   /** Meter untuk serialisasi agent ASTA Free (null untuk agent lain). */
-  meterForAgent(agent: Agent): AstacMeter | null {
+  async meterForAgent(agent: Agent): Promise<AstacMeter | null> {
     if (agent.source !== ASTAC_FREE_SOURCE || !agent.userId) return null;
-    const link = this.getLink(agent.userId);
+    const link = (await this.getLink(agent.userId));
     return link ? this.meterOf(link) : null;
   }
 
@@ -379,7 +373,7 @@ export class AstacService {
       capTokens: ASTAC_DAILY_CAP_TOKENS,
       bonusAstac: 500,
     };
-    let link = this.getLink(userId);
+    let link = (await this.getLink(userId));
     if (!link) {
       return { status: 'not_linked', telegramUsername: null, agentId: null, agentName: null, meter: null, tariff };
     }
@@ -389,14 +383,14 @@ export class AstacService {
       if (this.now().getTime() - checkedAt > 60_000) {
         try {
           const balance = await this.bot.getBalance(link.telegramId);
-          this.cacheBalance(userId, balance.balance, balance.todayTokens);
-          link = this.getLink(userId) ?? link;
+          (await this.cacheBalance(userId, balance.balance, balance.todayTokens));
+          link = (await this.getLink(userId)) ?? link;
         } catch {
           // meter lama tetap ditampilkan
         }
       }
     }
-    const agent = link.agentId ? getAgent(this.db, link.agentId) : null;
+    const agent = link.agentId ? (await getAgent(this.db, link.agentId)) : null;
     return {
       status: link.status,
       telegramUsername: link.telegramUsername,
@@ -407,9 +401,8 @@ export class AstacService {
     };
   }
 
-  private cacheBalance(userId: string, balance: number, todayTokens: number): void {
-    this.db.prepare('UPDATE astac_links SET last_balance = ?, last_today_tokens = ?, balance_checked_at = ?, updated_at = ? WHERE user_id = ?')
-      .run(balance, todayTokens, this.nowIso(), this.nowIso(), userId);
+  private async cacheBalance(userId: string, balance: number, todayTokens: number): Promise<void> {
+    (await this.db.run('UPDATE astac_links SET last_balance = ?, last_today_tokens = ?, balance_checked_at = ?, updated_at = ? WHERE user_id = ?', [balance, todayTokens, this.nowIso(), this.nowIso(), userId]));
   }
 
   // ---------- eksekusi (dipanggil brain) ----------
@@ -418,7 +411,7 @@ export class AstacService {
   async preflight(agent: Agent): Promise<PreflightResult> {
     const userId = agent.userId;
     if (!userId) return { ok: false, message: ASTAC_MESSAGES.notLinked };
-    const link = this.getLink(userId);
+    const link = (await this.getLink(userId));
     if (!link?.telegramId || link.status === 'disconnected') {
       return { ok: false, message: ASTAC_MESSAGES.notLinked };
     }
@@ -432,7 +425,7 @@ export class AstacService {
     } catch {
       return { ok: false, message: ASTAC_MESSAGES.botDown };
     }
-    this.cacheBalance(userId, balance.balance, balance.todayTokens);
+    (await this.cacheBalance(userId, balance.balance, balance.todayTokens));
     if (!balance.linked || balance.status !== 'active') {
       return { ok: false, message: ASTAC_MESSAGES.notLinked };
     }
@@ -460,16 +453,14 @@ export class AstacService {
     const totalTokens = input.promptTokens + input.completionTokens;
     if (totalTokens <= 0 || !input.agent.userId) return;
     const now = this.nowIso();
-    this.db.prepare(
-      `INSERT INTO astac_debit_outbox (request_id, user_id, telegram_id, total_tokens, prompt_tokens, completion_tokens, status, attempts, next_retry_at, created_at, updated_at)
+    (await this.db.run(`INSERT INTO astac_debit_outbox (request_id, user_id, telegram_id, total_tokens, prompt_tokens, completion_tokens, status, attempts, next_retry_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-       ON CONFLICT(request_id) DO NOTHING`,
-    ).run(input.requestId, input.agent.userId, input.telegramId, totalTokens, input.promptTokens, input.completionTokens, now, now, now);
+       ON CONFLICT(request_id) DO NOTHING`, [input.requestId, input.agent.userId, input.telegramId, totalTokens, input.promptTokens, input.completionTokens, now, now, now]));
     await this.attemptDebit(input.requestId);
   }
 
   private async attemptDebit(requestId: string): Promise<boolean> {
-    const row = this.db.prepare('SELECT * FROM astac_debit_outbox WHERE request_id = ?').get(requestId) as Row | undefined;
+    const row = (await this.db.get('SELECT * FROM astac_debit_outbox WHERE request_id = ?', [requestId])) as Row | undefined;
     if (!row || row.status === 'done') return true;
     try {
       const result = await this.bot.debit({
@@ -480,14 +471,11 @@ export class AstacService {
         completionTokens: Number(row.completion_tokens),
       });
       const now = this.nowIso();
-      tx(this.db, () => {
-        this.db.prepare("UPDATE astac_debit_outbox SET status = 'done', debited_astac = ?, last_error = NULL, updated_at = ? WHERE request_id = ?")
-          .run(result.debitedAstac, now, requestId);
-        this.db.prepare(
-          `UPDATE astac_links SET last_balance = ?, last_today_tokens = ?, last_debit_astac = ?,
-             last_debit_at = ?, balance_checked_at = ?, updated_at = ? WHERE user_id = ?`,
-        ).run(result.balanceAfter, result.todayTokens, result.debitedAstac, now, now, now, String(row.user_id));
-      });
+      (await tx(this.db, async () => {
+                (await (await this.db.run("UPDATE astac_debit_outbox SET status = 'done', debited_astac = ?, last_error = NULL, updated_at = ? WHERE request_id = ?", [result.debitedAstac, now, requestId])));
+                (await (await this.db.run(`UPDATE astac_links SET last_balance = ?, last_today_tokens = ?, last_debit_astac = ?,
+             last_debit_at = ?, balance_checked_at = ?, updated_at = ? WHERE user_id = ?`, [result.balanceAfter, result.todayTokens, result.debitedAstac, now, now, now, String(row.user_id)])));
+              }));
       return true;
     } catch (err) {
       const attempts = Number(row.attempts) + 1;
@@ -495,8 +483,7 @@ export class AstacService {
       const giveUp = !retryable || attempts >= 20;
       const backoffMs = Math.min(30 * 60_000, 30_000 * 2 ** Math.min(attempts, 6));
       const nextRetry = new Date(this.now().getTime() + backoffMs).toISOString();
-      this.db.prepare('UPDATE astac_debit_outbox SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE request_id = ?')
-        .run(giveUp ? 'failed' : 'pending', attempts, nextRetry, String(err).slice(0, 300), this.nowIso(), requestId);
+      (await this.db.run('UPDATE astac_debit_outbox SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE request_id = ?', [giveUp ? 'failed' : 'pending', attempts, nextRetry, String(err).slice(0, 300), this.nowIso(), requestId]));
       if (giveUp) this.opts.log?.(`astac debit ${requestId} menyerah: ${String(err)}`);
       return false;
     }
@@ -504,9 +491,7 @@ export class AstacService {
 
   /** Satu putaran percobaan ulang outbox (interval + tes). */
   async retryOutboxOnce(): Promise<number> {
-    const rows = this.db.prepare(
-      "SELECT request_id FROM astac_debit_outbox WHERE status = 'pending' AND next_retry_at <= ? ORDER BY created_at LIMIT 20",
-    ).all(this.nowIso()) as Row[];
+    const rows = (await this.db.all("SELECT request_id FROM astac_debit_outbox WHERE status = 'pending' AND next_retry_at <= ? ORDER BY created_at LIMIT 20", [this.nowIso()])) as Row[];
     let done = 0;
     for (const r of rows) {
       if (await this.attemptDebit(String(r.request_id))) done++;

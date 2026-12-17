@@ -34,7 +34,7 @@ export interface MuseSessionConfig {
  * account owner's personal conversation), selected room history, and the
  * triggering message.
  */
-export function buildMusePrompt(ctx: BrainContext): string {
+export async function buildMusePrompt(ctx: BrainContext): Promise<string> {
   const lines: string[] = [
     '[Instruksi sistem AstaMesh]',
     systemPrompt(ctx),
@@ -60,7 +60,7 @@ export function buildMusePrompt(ctx: BrainContext): string {
     }
   }
   lines.push('', '[Pesan pemicu]', messageText(ctx.trigger), '', `Balas sekarang sebagai @${ctx.agent.handle}:`);
-  return lines.join('\n');
+  return (await lines.join('\n'));
 }
 
 export class MuseSessionBrain implements Brain {
@@ -98,7 +98,7 @@ export class MuseSessionBrain implements Brain {
     try {
       const info = await this.manager.quickCheck(accountId);
       if (info.status === 'quota_exhausted') {
-        recordQuota(this.db, ctx.agent.id, 0, null, 'muse-session');
+        (await recordQuota(this.db, ctx.agent.id, 0, null, 'muse-session'));
         yield { type: 'brain.error', message: `[quota_exhausted] ${museErrorMessage('quota_exhausted')}` };
         return;
       }
@@ -122,7 +122,7 @@ export class MuseSessionBrain implements Brain {
       };
     }
 
-    const prompt = buildMusePrompt(ctx);
+    const prompt = (await buildMusePrompt(ctx));
     const selectors = mergeSelectors(this.cfg.selectors);
     const queue: BrainEvent[] = [];
     let notify: (() => void) | null = null;
@@ -142,7 +142,7 @@ export class MuseSessionBrain implements Brain {
         onDelta: (delta) => push({ type: 'brain.delta', text: delta }),
         onTrace: (text) => push({ type: 'brain.tool_trace', text }),
       })
-      .then((text) => {
+      .then(async (text) => {
         const trimmed = text.trim();
         if (/^\[PASS\]$/i.test(trimmed)) {
           // Pass tetap eksekusi yang dapat diatribusikan ke agen ini:
@@ -163,14 +163,14 @@ export class MuseSessionBrain implements Brain {
           },
         });
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (ctx.signal.aborted || (err instanceof MuseBrainError && err.code === 'aborted')) {
           push({ type: 'brain.pass', reason: 'run dihentikan' });
           return;
         }
         const code = err instanceof MuseBrainError ? err.code : 'unknown';
         if (code === 'quota_exhausted') {
-          recordQuota(this.db, ctx.agent.id, 0, null, 'muse-session');
+          (await recordQuota(this.db, ctx.agent.id, 0, null, 'muse-session'));
         }
         push({
           type: 'brain.error',

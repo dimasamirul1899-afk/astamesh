@@ -165,8 +165,8 @@ export interface ToolHost {
     action: 'start' | 'submit' | 'verify' | 'cancel',
     actorId: string,
     opts?: { decision?: 'approve' | 'reject'; note?: string },
-  ): Task;
-  announceTask(task: Task, text: string, actorId: string): void;
+  ): Promise<Task>;
+  announceTask(task: Task, text: string, actorId: string): Promise<void>;
   createHandoff(input: {
     roomId: string;
     fromAgent: string;
@@ -202,7 +202,7 @@ export class ToolGateway {
     args: Record<string, unknown>,
   ): Promise<ToolCallResult> {
     // Scope check against DB on every call: membership + permission + whitelist.
-    const member = getMember(this.db, room.id, agent.id);
+    const member = (await getMember(this.db, room.id, agent.id));
     if (!member) return { ok: false, error: 'agent bukan member room ini' };
     const min = MIN_LEVEL[name];
     if (min === undefined) return { ok: false, error: `tool tidak dikenal: ${name}` };
@@ -219,16 +219,16 @@ export class ToolGateway {
     try {
       switch (name) {
         case 'memory.search':
-          return { ok: true, result: this.memorySearch(agent, room, args) };
+          return { ok: true, result: (await this.memorySearch(agent, room, args)) };
         case 'memory.write':
-          return this.memoryWrite(agent, room, args);
+          return (await this.memoryWrite(agent, room, args));
         case 'task.create':
-          return { ok: true, result: this.taskCreate(agent, room, args) };
+          return { ok: true, result: (await this.taskCreate(agent, room, args)) };
         case 'task.start':
         case 'task.submit':
         case 'task.verify':
         case 'task.evidence':
-          return { ok: true, result: this.taskAction(agent, room, name, args) };
+          return { ok: true, result: (await this.taskAction(agent, room, name, args)) };
         case 'handoff.ask':
         case 'handoff.tell':
           return await this.handoff(agent, room, name === 'handoff.ask' ? 'ask' : 'tell', args);
@@ -247,14 +247,14 @@ export class ToolGateway {
     }
   }
 
-  private memorySearch(agent: Agent, room: Room, args: Record<string, unknown>) {
+  private async memorySearch(agent: Agent, room: Room, args: Record<string, unknown>) {
     const q = String(args.q ?? '');
     const requested = typeof args.scope === 'string' ? args.scope : null;
     // Private rooms are sealed to their own room scope.
-    const allowed = memoryScopesFor(this.db, agent.id, room.id);
+    const allowed = (await memoryScopesFor(this.db, agent.id, room.id));
     const scopes = requested ? (allowed.includes(requested) ? [requested] : []) : allowed;
     if (scopes.length === 0) throw new DomainError('scope di luar izin agent');
-    return searchMemory(this.db, { workspaceId: room.workspaceId, q, scopes, limit: 5 }).map((s) => ({
+    return (await searchMemory(this.db, { workspaceId: room.workspaceId, q, scopes, limit: 5 })).map((s) => ({
       id: s.item.id,
       scope: s.item.scope,
       kind: s.item.kind,
@@ -263,19 +263,19 @@ export class ToolGateway {
     }));
   }
 
-  private memoryWrite(agent: Agent, room: Room, args: Record<string, unknown>): ToolCallResult {
+  private async memoryWrite(agent: Agent, room: Room, args: Record<string, unknown>): Promise<ToolCallResult> {
     const text = String(args.text ?? '');
     if (!text) return { ok: false, error: 'text kosong' };
     // Writes from a private room are forced into that room's scope so
     // private content can never leak into shared-room context through
     // the agent or global scopes.
-    const privateRoom = isPrivateRoom(this.db, room.id);
+    const privateRoom = (await isPrivateRoom(this.db, room.id));
     const scope = privateRoom
       ? `/room/${room.id}`
       : typeof args.scope === 'string'
         ? args.scope
         : `/room/${room.id}`;
-    const allowed = memoryScopesFor(this.db, agent.id, room.id);
+    const allowed = (await memoryScopesFor(this.db, agent.id, room.id));
     if (!allowed.includes(scope)) return { ok: false, error: 'scope di luar izin agent' };
     const input = {
       workspaceId: room.workspaceId,
@@ -287,64 +287,64 @@ export class ToolGateway {
       supersedesId: typeof args.supersedesId === 'string' ? args.supersedesId : null,
     };
     if (scope === '/global' && agent.permissionLevel < 5) {
-      const approval = requestApproval(this.db, {
-        workspaceId: room.workspaceId,
-        roomId: room.id,
-        requestedBy: agent.id,
-        action: {
-          type: 'memory.write',
-          summary: `${agent.displayName} ingin menulis memori global: "${text.slice(0, 120)}"`,
-          params: { agentId: agent.id, roomId: room.id, ...input },
-        },
-      });
-      this.emit({ type: 'approval.requested', roomId: room.id, approval });
+      const approval = (await requestApproval(this.db, {
+              workspaceId: room.workspaceId,
+              roomId: room.id,
+              requestedBy: agent.id,
+              action: {
+                type: 'memory.write',
+                summary: `${agent.displayName} ingin menulis memori global: "${text.slice(0, 120)}"`,
+                params: { agentId: agent.id, roomId: room.id, ...input },
+              },
+            }));
+      (await this.emit({ type: 'approval.requested', roomId: room.id, approval }));
       return { ok: false, approvalPending: approval.id, error: 'menunggu approval owner untuk memori global' };
     }
-    const item = writeContextItem(this.db, input);
-    this.emit({ type: 'memory.written', item });
+    const item = (await writeContextItem(this.db, input));
+    (await this.emit({ type: 'memory.written', item }));
     return { ok: true, result: { id: item.id, scope: item.scope } };
   }
 
-  private taskCreate(agent: Agent, room: Room, args: Record<string, unknown>) {
+  private async taskCreate(agent: Agent, room: Room, args: Record<string, unknown>) {
     const title = String(args.title ?? '');
     if (!title) throw new DomainError('title kosong');
     for (const key of ['ownerAgentId', 'verifierAgentId'] as const) {
       const id = args[key];
-      if (typeof id === 'string' && id && !getAgentInWorkspace(this.db, room.workspaceId, id)) {
+      if (typeof id === 'string' && id && !(await getAgentInWorkspace(this.db, room.workspaceId, id))) {
         throw new DomainError('agent tidak ditemukan');
       }
     }
-    const task = createTask(this.db, {
-      workspaceId: room.workspaceId,
-      roomId: room.id,
-      title,
-      contract: {
-        expectedOutputs: Array.isArray(args.expectedOutputs) ? args.expectedOutputs.map(String) : [],
-        acceptanceCriteria: Array.isArray(args.acceptanceCriteria) ? args.acceptanceCriteria.map(String) : [],
-      },
-      ownerAgent: typeof args.ownerAgentId === 'string' ? args.ownerAgentId : agent.id,
-      verifierAgent: typeof args.verifierAgentId === 'string' ? args.verifierAgentId : null,
-    });
-    this.emit({ type: 'task.updated', roomId: room.id, task });
-    const note = insertMessage(this.db, {
-      roomId: room.id,
-      senderId: agent.id,
-      kind: 'task_update',
-      parts: [
-        { type: 'text', text: `Tugas dibuat: ${title}` },
-        { type: 'data', data: { taskId: task.id, status: task.status } },
-      ],
-      taskId: task.id,
-      audience: [],
-    });
-    this.emit({ type: 'message.created', roomId: room.id, message: note });
+    const task = (await createTask(this.db, {
+          workspaceId: room.workspaceId,
+          roomId: room.id,
+          title,
+          contract: {
+            expectedOutputs: Array.isArray(args.expectedOutputs) ? args.expectedOutputs.map(String) : [],
+            acceptanceCriteria: Array.isArray(args.acceptanceCriteria) ? args.acceptanceCriteria.map(String) : [],
+          },
+          ownerAgent: typeof args.ownerAgentId === 'string' ? args.ownerAgentId : agent.id,
+          verifierAgent: typeof args.verifierAgentId === 'string' ? args.verifierAgentId : null,
+        }));
+    (await this.emit({ type: 'task.updated', roomId: room.id, task }));
+    const note = (await insertMessage(this.db, {
+          roomId: room.id,
+          senderId: agent.id,
+          kind: 'task_update',
+          parts: [
+            { type: 'text', text: `Tugas dibuat: ${title}` },
+            { type: 'data', data: { taskId: task.id, status: task.status } },
+          ],
+          taskId: task.id,
+          audience: [],
+        }));
+    (await this.emit({ type: 'message.created', roomId: room.id, message: note }));
     return { taskId: task.id, status: task.status };
   }
 
   /** F01: aksi tugas agen lewat jalur transisi yang sama dengan REST. */
-  private taskAction(agent: Agent, room: Room, name: string, args: Record<string, unknown>) {
+  private async taskAction(agent: Agent, room: Room, name: string, args: Record<string, unknown>) {
     const taskId = String(args.taskId ?? '');
-    const task = getTask(this.db, taskId);
+    const task = (await getTask(this.db, taskId));
     if (!task || task.workspaceId !== room.workspaceId) throw new DomainError('tugas tidak ditemukan', 404);
     if (name === 'task.evidence') {
       const payload = String(args.payload ?? '');
@@ -352,15 +352,15 @@ export class ToolGateway {
       const kind = (['note', 'run_output', 'checks', 'file_listing', 'excerpt'].includes(String(args.kind))
         ? String(args.kind)
         : 'note') as TaskEvidence['kind'];
-      const evidence = addEvidence(this.db, taskId, agent.id, kind, payload);
-      this.host.announceTask(getTask(this.db, taskId)!, `Bukti ditambahkan pada tugas: ${task.title}`, agent.id);
+      const evidence = (await addEvidence(this.db, taskId, agent.id, kind, payload));
+      (await this.host.announceTask((await getTask(this.db, taskId))!, `Bukti ditambahkan pada tugas: ${task.title}`, agent.id));
       return { taskId, evidenceId: evidence.id, status: task.status };
     }
     const action = name === 'task.start' ? 'start' : name === 'task.submit' ? 'submit' : 'verify';
-    const updated = this.host.transitionTask(taskId, action, agent.id, {
-      decision: args.decision === 'reject' ? 'reject' : 'approve',
-      note: typeof args.note === 'string' ? args.note : undefined,
-    });
+    const updated = (await this.host.transitionTask(taskId, action, agent.id, {
+          decision: args.decision === 'reject' ? 'reject' : 'approve',
+          note: typeof args.note === 'string' ? args.note : undefined,
+        }));
     return { taskId, status: updated.status };
   }
 
@@ -374,7 +374,7 @@ export class ToolGateway {
     if (!text) return { ok: false, error: 'text kosong' };
     let toAgent = typeof args.toAgentId === 'string' ? args.toAgentId : null;
     if (!toAgent && typeof args.toHandle === 'string') {
-      toAgent = getAgentByHandle(this.db, room.workspaceId, args.toHandle.replace(/^@/, ''))?.id ?? null;
+      toAgent = (await getAgentByHandle(this.db, room.workspaceId, args.toHandle.replace(/^@/, '')))?.id ?? null;
     }
     if (!toAgent) return { ok: false, error: 'agent tujuan tidak ditemukan' };
     const res = await this.host.createHandoff({

@@ -122,7 +122,7 @@ export class Hub implements ToolHost {
     this.tools = new ToolGateway(db, emit, this);
   }
 
-  private rt(roomId: string): RoomRuntime {
+  private async rt(roomId: string): Promise<RoomRuntime> {
     let r = this.runtime.get(roomId);
     if (!r) {
       r = { consecutiveErrors: 0, consecutivePasses: 0, passEndedStretchId: null, hopCapStretchId: null, paused: false, stretchRuns: 0, stretchId: null, stopRequested: false, activeController: null, activeAgentId: null, queuedHandoffs: [], processing: false };
@@ -131,10 +131,12 @@ export class Hub implements ToolHost {
     return r;
   }
 
-  private enqueue(roomId: string, fn: () => Promise<void>): void {
+  private async enqueue(roomId: string, fn: () => Promise<void>): Promise<void> {
+    // Jangan await prev di sini: fn yang sedang berjalan dapat
+    // mengantrekan pesan balasan ke ruang yang sama (deadlock).
     const prev = this.queues.get(roomId) ?? Promise.resolve();
-    const next = prev.then(fn, fn).catch((err) => {
-      this.emit({ type: 'error', roomId, message: `hub: ${String(err)}` });
+    const next = prev.then(fn, fn).catch(async (err) => {
+      (await this.emit({ type: 'error', roomId, message: `hub: ${String(err)}` }));
     });
     this.queues.set(roomId, next);
   }
@@ -157,13 +159,13 @@ export class Hub implements ToolHost {
   // ---------- message intake ----------
 
   /** Stop the room's active agent chain: abort the running brain, skip queued speakers. */
-  stopRoom(roomId: string): void {
-    const r = this.rt(roomId);
+  async stopRoom(roomId: string): Promise<void> {
+    const r = (await this.rt(roomId));
     r.stopRequested = true;
     r.activeController?.abort();
     r.stretchRuns = 0;
-    this.postSystem(roomId, 'Rantai agent dihentikan oleh pengguna.', 'system');
-    this.emit({ type: 'error', roomId, message: 'rantai agent dihentikan' });
+    (await this.postSystem(roomId, 'Rantai agent dihentikan oleh pengguna.', 'system'));
+    (await this.emit({ type: 'error', roomId, message: 'rantai agent dihentikan' }));
   }
 
   /**
@@ -185,29 +187,29 @@ export class Hub implements ToolHost {
   }
 
   /** Post a system note (e.g. task canceled because its agent was deleted). */
-  postSystemNote(roomId: string, text: string): void {
-    this.postSystem(roomId, text, 'system');
+  async postSystemNote(roomId: string, text: string): Promise<void> {
+    (await this.postSystem(roomId, text, 'system'));
   }
 
-  announceAgentDeleted(agentId: string, privateRoomIds: string[], workspaceId: string): void {
-    this.emit({ type: 'agent.deleted', agentId, privateRoomIds }, workspaceId);
+  async announceAgentDeleted(agentId: string, privateRoomIds: string[], workspaceId: string): Promise<void> {
+    (await this.emit({ type: 'agent.deleted', agentId, privateRoomIds }, workspaceId));
   }
 
   /** Agent baru (termasuk provision ASTA Free dari bot) — klien memuat ulang state. */
-  announceAgentCreated(agentId: string, workspaceId: string): void {
-    this.emit({ type: 'agent.created', agentId }, workspaceId);
+  async announceAgentCreated(agentId: string, workspaceId: string): Promise<void> {
+    (await this.emit({ type: 'agent.created', agentId }, workspaceId));
   }
 
-  announceAgentUpdated(agentId: string, workspaceId: string): void {
-    this.emit({ type: 'agent.updated', agentId }, workspaceId);
+  async announceAgentUpdated(agentId: string, workspaceId: string): Promise<void> {
+    (await this.emit({ type: 'agent.updated', agentId }, workspaceId));
   }
 
-  announceRoomCreated(roomId: string, workspaceId: string): void {
-    this.emit({ type: 'room.created', roomId }, workspaceId);
+  async announceRoomCreated(roomId: string, workspaceId: string): Promise<void> {
+    (await this.emit({ type: 'room.created', roomId }, workspaceId));
   }
 
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
-    const room = getRoom(this.db, roomId);
+    const room = (await getRoom(this.db, roomId));
     if (!room) throw new Error('room tidak ditemukan');
     const parts: Part[] =
       input.parts && input.parts.length > 0
@@ -216,9 +218,9 @@ export class Hub implements ToolHost {
     // B08: retry dengan clientMessageId yang sama mengembalikan pesan
     // semula tanpa routing ulang; isi berbeda dengan ID sama ditolak.
     if (input.clientMessageId) {
-      const existing = getMessageByClientId(this.db, roomId, senderId, input.clientMessageId);
+      const existing = (await getMessageByClientId(this.db, roomId, senderId, input.clientMessageId));
       if (existing) {
-        const sameText = messageText(existing) === parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
+        const sameText = messageText(existing) === (await parts.map((p) => (p.type === 'text' ? p.text : '')).join(''));
         if (!sameText) throw new DomainError('clientMessageId sudah dipakai untuk isi berbeda', 409);
         return existing;
       }
@@ -227,7 +229,7 @@ export class Hub implements ToolHost {
     let stretchId: string | undefined;
     let causationId: string | null = null;
     if (input.replyTo !== undefined && input.replyTo !== null) {
-      const parent = getMessage(this.db, input.replyTo);
+      const parent = (await getMessage(this.db, input.replyTo));
       if (!parent || parent.roomId !== roomId) {
         throw new DomainError('pesan balasan tidak ditemukan di room ini', 404);
       }
@@ -235,25 +237,25 @@ export class Hub implements ToolHost {
       stretchId = parent.stretchId ?? parent.id;
       causationId = parent.id;
     }
-    const msg = insertMessage(this.db, {
-      roomId,
-      senderId,
-      kind: input.kind ?? 'chat',
-      parts,
-      replyTo: input.replyTo ?? null,
-      taskId: input.taskId ?? null,
-      hop,
-      stretchId,
-      audience: input.audience ?? null,
-      causationId,
-      meta: input.meta ?? {},
-      clientMessageId: input.clientMessageId ?? null,
-    });
-    this.emit({ type: 'message.created', roomId, message: msg });
+    const msg = (await insertMessage(this.db, {
+          roomId,
+          senderId,
+          kind: input.kind ?? 'chat',
+          parts,
+          replyTo: input.replyTo ?? null,
+          taskId: input.taskId ?? null,
+          hop,
+          stretchId,
+          audience: input.audience ?? null,
+          causationId,
+          meta: input.meta ?? {},
+          clientMessageId: input.clientMessageId ?? null,
+        }));
+    (await this.emit({ type: 'message.created', roomId, message: msg }));
 
-    const sender = getAgent(this.db, senderId);
+    const sender = (await getAgent(this.db, senderId));
     if (sender?.kind === 'human') {
-      const r = this.rt(roomId);
+      const r = (await this.rt(roomId));
       r.stretchRuns = 0;
       r.stretchId = msg.stretchId;
       r.stopRequested = false;
@@ -262,81 +264,81 @@ export class Hub implements ToolHost {
       r.consecutivePasses = 0;
       r.passEndedStretchId = null;
     }
-    this.maybeProcess(msg);
+    (await this.maybeProcess(msg));
     return msg;
   }
 
   async postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message> {
-    return this.postMessage(roomId, agentId, { kind: 'chat', text });
+    return (await this.postMessage(roomId, agentId, { kind: 'chat', text }));
   }
 
-  private maybeProcess(msg: Message): void {
+  private async maybeProcess(msg: Message): Promise<void> {
     if (msg.audience !== null && msg.audience.length === 0) return; // state-only
     if (['tool_trace', 'error', 'approval_request', 'approval_result', 'system'].includes(msg.kind)) return;
-    this.enqueue(msg.roomId, () => this.processMessage(msg));
+    (await this.enqueue(msg.roomId, async () => (await this.processMessage(msg))));
   }
 
-  private postSystem(roomId: string, text: string, kind: MessageKind = 'system', meta: Record<string, unknown> = {}): Message {
-    const msg = insertMessage(this.db, {
-      roomId,
-      senderId: 'system',
-      kind,
-      parts: [{ type: 'text', text }],
-      audience: [],
-      meta,
-    });
-    this.emit({ type: 'message.created', roomId, message: msg });
+  private async postSystem(roomId: string, text: string, kind: MessageKind = 'system', meta: Record<string, unknown> = {}): Promise<Message> {
+    const msg = (await insertMessage(this.db, {
+          roomId,
+          senderId: 'system',
+          kind,
+          parts: [{ type: 'text', text }],
+          audience: [],
+          meta,
+        }));
+    (await this.emit({ type: 'message.created', roomId, message: msg }));
     return msg;
   }
 
   // ---------- routing + runs ----------
 
   private async processMessage(msg: Message): Promise<void> {
-    const r = this.rt(msg.roomId);
+    const r = (await this.rt(msg.roomId));
     r.processing = true;
     try {
       await this.processMessageInner(msg);
     } finally {
       r.processing = false;
-      this.flushQueuedHandoffs(msg.roomId);
+      (await this.flushQueuedHandoffs(msg.roomId));
     }
   }
 
   /** F02: kirim handoff antrean berikutnya setelah rantai ruang selesai. */
-  private flushQueuedHandoffs(roomId: string): void {
-    const r = this.rt(roomId);
+  private async flushQueuedHandoffs(roomId: string): Promise<void> {
+    const r = (await this.rt(roomId));
     if (r.processing || r.activeAgentId) return;
     const next = r.queuedHandoffs.shift();
     if (!next) return;
-    const handoff = getHandoffByMessage(this.db, next.id);
+    const handoff = (await getHandoffByMessage(this.db, next.id));
     if (handoff && handoff.status === 'stored') {
-      setHandoffStatus(this.db, handoff.id, 'delivered');
-      this.announceHandoff(handoff.id, roomId);
+      (await setHandoffStatus(this.db, handoff.id, 'delivered'));
+      (await this.announceHandoff(handoff.id, roomId));
     }
-    this.maybeProcess(next);
+    (await this.maybeProcess(next));
   }
 
   /** Event perubahan handoff untuk klien (daftar handoff langsung segar). */
-  announceHandoff(handoffId: string, roomId: string): void {
-    const handoff = getHandoff(this.db, handoffId);
-    if (handoff) this.emit({ type: 'handoff.updated', roomId, handoff });
+  async announceHandoff(handoffId: string, roomId: string): Promise<void> {
+    const handoff = (await getHandoff(this.db, handoffId));
+    if (handoff) (await this.emit({ type: 'handoff.updated', roomId, handoff }));
   }
 
   /** B12: umumkan jeda/lanjut agen ke klien ruang. */
-  announceMemberPaused(roomId: string, agentId: string, paused: boolean): void {
-    this.emit({ type: 'member.paused', roomId, agentId, paused });
+  async announceMemberPaused(roomId: string, agentId: string, paused: boolean): Promise<void> {
+    (await this.emit({ type: 'member.paused', roomId, agentId, paused }));
   }
 
   private async processMessageInner(msg: Message): Promise<void> {
-    const room = getRoom(this.db, msg.roomId);
+    const room = (await getRoom(this.db, msg.roomId));
     if (!room) return;
-    const r = this.rt(msg.roomId);
+    const r = (await this.rt(msg.roomId));
 
     // Pass brake: a stretch ended by two consecutive passes routes no
     // further agent messages until a human speaks again.
     if (r.passEndedStretchId && msg.stretchId === r.passEndedStretchId) {
-      recordRouting(this.db, msg.id, [], [], 'pass-brake', []);
-      this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] });
+      (await recordRouting(this.db, msg.id, [], [], 'pass-brake', []));
+      (await this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] }));
       return;
     }
     // Per-room agent-turn brake for chat stretches. Handoff messages are
@@ -345,41 +347,41 @@ export class Hub implements ToolHost {
     const hopLimit = room.hopLimit ?? DEFAULT_HOP_LIMIT;
     const isTaskTraffic = msg.kind === 'handoff';
     if (!isTaskTraffic && msg.hop >= hopLimit) {
-      recordRouting(this.db, msg.id, [], [], 'hop-cap', []);
-      this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] });
+      (await recordRouting(this.db, msg.id, [], [], 'hop-cap', []));
+      (await this.emit({ type: 'routing.decided', roomId: msg.roomId, messageId: msg.id, candidates: [], chosen: [] }));
       if (r.hopCapStretchId !== msg.stretchId) {
         r.hopCapStretchId = msg.stretchId;
-        this.postSystem(
-          msg.roomId,
-          `Rantai berhenti: batas ${hopLimit} giliran agent tercapai. Naikkan "Batas giliran agent" di pengaturan ruang bila perlu.`,
-        );
+        (await this.postSystem(
+                    msg.roomId,
+                    `Rantai berhenti: batas ${hopLimit} giliran agent tercapai. Naikkan "Batas giliran agent" di pengaturan ruang bila perlu.`,
+                  ));
       }
       return;
     }
     if (r.paused) return;
     if (r.stretchRuns >= STRETCH_MAX_RUNS) {
-      const approval = requestApproval(this.db, {
-        workspaceId: room.workspaceId,
-        roomId: msg.roomId,
-        requestedBy: 'system',
-        action: {
-          type: 'continue-stretch',
-          summary: `Room "${room.name}" mencapai ${STRETCH_MAX_RUNS} run otonom. Lanjutkan?`,
-          params: { roomId: msg.roomId, messageId: msg.id },
-        },
-      });
-      this.emit({ type: 'approval.requested', roomId: msg.roomId, approval });
-      this.postSystem(msg.roomId, 'Batas run otonom tercapai — menunggu persetujuan untuk melanjutkan.', 'approval_request', {
-        approvalId: approval.id,
-      });
+      const approval = (await requestApproval(this.db, {
+              workspaceId: room.workspaceId,
+              roomId: msg.roomId,
+              requestedBy: 'system',
+              action: {
+                type: 'continue-stretch',
+                summary: `Room "${room.name}" mencapai ${STRETCH_MAX_RUNS} run otonom. Lanjutkan?`,
+                params: { roomId: msg.roomId, messageId: msg.id },
+              },
+            }));
+      (await this.emit({ type: 'approval.requested', roomId: msg.roomId, approval }));
+      (await this.postSystem(msg.roomId, 'Batas run otonom tercapai — menunggu persetujuan untuk melanjutkan.', 'approval_request', {
+                approvalId: approval.id,
+              }));
       return;
     }
 
-    const members = listMembers(this.db, msg.roomId);
-    const routerMembers = members
+    const members = (await listMembers(this.db, msg.roomId));
+    const routerMembers = (await Promise.all(members
       .filter((m) => !m.paused) // B12: agen dijeda tidak dipilih router
-      .map((m) => {
-        const agent = getAgent(this.db, m.agentId);
+      .map(async (m) => {
+        const agent = (await getAgent(this.db, m.agentId));
         if (!agent) return null;
         return {
           agentId: agent.id,
@@ -391,7 +393,7 @@ export class Hub implements ToolHost {
           watchKinds: agent.card.watch?.kinds,
           watchSkills: agent.card.watch?.skills,
         };
-      })
+      })))
       .filter((m): m is NonNullable<typeof m> => m !== null);
 
     // Directed audience restricts who may be routed.
@@ -401,13 +403,13 @@ export class Hub implements ToolHost {
         ? routerMembers.filter((m) => audience.includes(m.agentId) || m.agentId === msg.senderId)
         : routerMembers;
 
-    const replyToSenderId = msg.replyTo ? (getMessage(this.db, msg.replyTo)?.senderId ?? null) : null;
+    const replyToSenderId = msg.replyTo ? ((await getMessage(this.db, msg.replyTo))?.senderId ?? null) : null;
     const out = selectSpeakers({
       message: msg,
       members: scopedMembers,
       replyToSenderId,
-      activeHandoffTargets: activeHandoffTargets(this.db, msg.roomId),
-      threadParticipants: threadParticipants(this.db, msg.stretchId),
+      activeHandoffTargets: (await activeHandoffTargets(this.db, msg.roomId)),
+      threadParticipants: (await threadParticipants(this.db, msg.stretchId)),
       groupMode: room.groupMode,
       maxSpeakers: MAX_SPEAKERS,
       defaultSpeakers: 1,
@@ -420,14 +422,14 @@ export class Hub implements ToolHost {
       if (lead && !mentioned && msg.senderId !== lead.agentId) chosen = [lead.agentId];
     }
 
-    recordRouting(this.db, msg.id, out.candidates, chosen, out.policyVersion, out.admissions);
-    this.emit({
-      type: 'routing.decided',
-      roomId: msg.roomId,
-      messageId: msg.id,
-      candidates: out.candidates,
-      chosen,
-    });
+    (await recordRouting(this.db, msg.id, out.candidates, chosen, out.policyVersion, out.admissions));
+    (await this.emit({
+            type: 'routing.decided',
+            roomId: msg.roomId,
+            messageId: msg.id,
+            candidates: out.candidates,
+            chosen,
+          }));
 
     // Run chosen agents; on pass/error/quota, fall through to next candidates.
     const queue = [...chosen, ...out.candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
@@ -435,10 +437,10 @@ export class Hub implements ToolHost {
     for (const agentId of queue) {
       if (r.stopRequested) break;
       if (runs >= MAX_SPEAKERS) break;
-      const agent = getAgent(this.db, agentId);
+      const agent = (await getAgent(this.db, agentId));
       if (!agent || agent.kind === 'human') continue;
-      if (quotaExhausted(this.db, agentId)) {
-        updateAdmission(this.db, msg.id, agentId, 'skip', 'quota_exhausted');
+      if ((await quotaExhausted(this.db, agentId))) {
+        (await updateAdmission(this.db, msg.id, agentId, 'skip', 'quota_exhausted'));
         continue;
       }
       const outcome = await this.runAgent(room, agent, msg);
@@ -451,7 +453,7 @@ export class Hub implements ToolHost {
         // parallel/review keep running more speakers for this trigger.
         if (room.groupMode === 'relay' && room.mode !== 'moderator') break;
       } else if (outcome === 'pass') {
-        updateAdmission(this.db, msg.id, agentId, 'pass', 'agent_pass');
+        (await updateAdmission(this.db, msg.id, agentId, 'pass', 'agent_pass'));
         r.stretchRuns++;
         r.consecutivePasses++;
         // Two passes in a row end the stretch: no further agent is called
@@ -462,25 +464,25 @@ export class Hub implements ToolHost {
         }
       } else if (outcome === 'stopped') {
         // B06: Stop pengguna mengakhiri rantai tanpa hukuman error/pass.
-        updateAdmission(this.db, msg.id, agentId, 'skip', 'stopped');
+        (await updateAdmission(this.db, msg.id, agentId, 'skip', 'stopped'));
         break;
       } else if (outcome === 'error') {
-        updateAdmission(this.db, msg.id, agentId, 'skip', 'brain_error');
+        (await updateAdmission(this.db, msg.id, agentId, 'skip', 'brain_error'));
         r.consecutiveErrors++;
         r.stretchRuns++;
         if (r.consecutiveErrors >= CIRCUIT_BREAKER_ERRORS) {
           r.paused = true;
-          this.postSystem(
-            msg.roomId,
-            `Circuit breaker: ${CIRCUIT_BREAKER_ERRORS} error beruntun — room dijeda. Kirim pesan untuk melanjutkan.`,
-            'error',
-          );
-          this.emit({ type: 'error', roomId: msg.roomId, message: 'circuit breaker aktif: room dijeda' });
+          (await this.postSystem(
+                        msg.roomId,
+                        `Circuit breaker: ${CIRCUIT_BREAKER_ERRORS} error beruntun — room dijeda. Kirim pesan untuk melanjutkan.`,
+                        'error',
+                      ));
+          (await this.emit({ type: 'error', roomId: msg.roomId, message: 'circuit breaker aktif: room dijeda' }));
           break;
         }
       } else {
         // skipped (approval gate etc.)
-        updateAdmission(this.db, msg.id, agentId, 'skip', outcome);
+        (await updateAdmission(this.db, msg.id, agentId, 'skip', outcome));
       }
     }
   }
@@ -490,20 +492,20 @@ export class Hub implements ToolHost {
     agent: Agent,
     trigger: Message,
   ): Promise<'replied' | 'pass' | 'error' | string> {
-    const handoff = getHandoffByMessage(this.db, trigger.id);
+    const handoff = (await getHandoffByMessage(this.db, trigger.id));
     const isHandoffTarget = handoff && handoff.toAgent === agent.id;
     if (isHandoffTarget && (handoff.status === 'stored' || handoff.status === 'delivered')) {
-      setHandoffStatus(this.db, handoff.id, 'acknowledged');
+      (await setHandoffStatus(this.db, handoff.id, 'acknowledged'));
     }
 
     // CLI brains are risky: require a standing approval for agent+command.
     // Kebijakan kemampuan host didahulukan: brain cli non-owner gagal
     // tertutup di factory, jadi persetujuan workspace tidak pernah
     // diminta (dan tidak dapat mengesampingkan batas pemilik engine).
-    if (agent.brainType === 'cli' && !brainConfigPolicyError(this.db, agent.userId, agent.brainType, agent.brainConfig ?? {})) {
+    if (agent.brainType === 'cli' && !(await brainConfigPolicyError(this.db, agent.userId, agent.brainType, agent.brainConfig ?? {}))) {
       const action = {
         type: 'cli.run',
-        summary: `Izinkan ${agent.displayName} menjalankan CLI: ${String(agent.brainConfig.command ?? '')} ${(Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : []).join(' ')}`,
+        summary: `Izinkan ${agent.displayName} menjalankan CLI: ${String(agent.brainConfig.command ?? '')} ${(await (Array.isArray(agent.brainConfig.args) ? agent.brainConfig.args.map(String) : []).join(' '))}`,
         params: {
           agentId: agent.id,
           triggerMessageId: trigger.id,
@@ -513,40 +515,40 @@ export class Hub implements ToolHost {
       };
       // B04: izin CLI per permintaan — persetujuan lama tidak dipakai
       // ulang sebagai persetujuan baru untuk pemicu berikutnya.
-      const approval = requestApproval(this.db, {
-        workspaceId: room.workspaceId,
-        roomId: room.id,
-        requestedBy: agent.id,
-        action,
-      });
-      this.emit({ type: 'approval.requested', roomId: room.id, approval });
-      this.postSystem(room.id, `${agent.displayName} menunggu approval untuk menjalankan CLI.`, 'approval_request', {
-        approvalId: approval.id,
-      });
+      const approval = (await requestApproval(this.db, {
+              workspaceId: room.workspaceId,
+              roomId: room.id,
+              requestedBy: agent.id,
+              action,
+            }));
+      (await this.emit({ type: 'approval.requested', roomId: room.id, approval }));
+      (await this.postSystem(room.id, `${agent.displayName} menunggu approval untuk menjalankan CLI.`, 'approval_request', {
+                approvalId: approval.id,
+              }));
       return 'approval_pending';
     }
 
-    const history = roomHistory(this.db, room.id, 30);
+    const history = (await roomHistory(this.db, room.id, 30));
     // Scope-isolated memory: private rooms see only their own room
     // scope; approved Knowledge is shared with every room.
-    const memory = buildBrainMemory(this.db, {
-      workspaceId: room.workspaceId,
-      agentId: agent.id,
-      roomId: room.id,
-      q: messageText(trigger),
-      limit: 5,
-    });
+    const memory = (await buildBrainMemory(this.db, {
+          workspaceId: room.workspaceId,
+          agentId: agent.id,
+          roomId: room.id,
+          q: messageText(trigger),
+          limit: 5,
+        }));
 
-    const estIn = estimateTokens(history.map((m) => messageText(m)).join('\n'));
-    const reserveId = reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024);
+    const estIn = estimateTokens((await history.map((m) => messageText(m)).join('\n')));
+    const reserveId = (await reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024));
 
-    setAgentStatus(this.db, agent.id, 'busy');
-    this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' });
+    (await setAgentStatus(this.db, agent.id, 'busy'));
+    (await this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' }));
 
     const provisionalId = uuidv7();
-    const brain = createBrain(agent, { db: this.db, vault: this.vault, muse: this.muse, geminiCli: this.geminiCli, geminiAccounts: this.geminiAccounts, astac: this.astac });
+    const brain = (await createBrain(agent, { db: this.db, vault: this.vault, muse: this.muse, geminiCli: this.geminiCli, geminiAccounts: this.geminiAccounts, astac: this.astac }));
     const controller = new AbortController();
-    const rtRoom = this.rt(room.id);
+    const rtRoom = (await this.rt(room.id));
     rtRoom.activeController = controller;
     rtRoom.activeAgentId = agent.id;
     let text = '';
@@ -556,26 +558,26 @@ export class Hub implements ToolHost {
     let errorMessage = '';
     let stopped = false;
     // B06: satu event terminal per run, setelah hasil final tersimpan.
-    const emitDone = (doneOutcome: 'completed' | 'passed' | 'stopped' | 'failed', finalMessageId?: string) => {
-      this.emit({ type: 'message.done', roomId: room.id, agentId: agent.id, messageId: provisionalId, outcome: doneOutcome, finalMessageId });
+    const emitDone = async (doneOutcome: 'completed' | 'passed' | 'stopped' | 'failed', finalMessageId?: string) => {
+      (await this.emit({ type: 'message.done', roomId: room.id, agentId: agent.id, messageId: provisionalId, outcome: doneOutcome, finalMessageId }));
     };
 
     try {
-      const members = listMembers(this.db, room.id)
-        .map((mm) => getAgent(this.db, mm.agentId))
+      const members = (await Promise.all((await listMembers(this.db, room.id))
+        .map(async (mm) => (await getAgent(this.db, mm.agentId)))))
         .filter((a): a is Agent => !!a)
         .map((a) => ({ handle: a.handle, displayName: a.displayName, kind: a.kind, id: a.id }));
-      const stream = brain.run({
-        agent,
-        room,
-        members,
-        trigger,
-        history,
-        memory,
-        tools: this.tools.specsFor(agent),
-        callTool: (name, args) => this.tools.execute(agent, room, name, args),
-        signal: controller.signal,
-      });
+      const stream = (await brain.run({
+              agent,
+              room,
+              members,
+              trigger,
+              history,
+              memory,
+              tools: this.tools.specsFor(agent),
+              callTool: async (name, args) => (await this.tools.execute(agent, room, name, args)),
+              signal: controller.signal,
+            }));
       for await (const ev of stream) {
         if (rtRoom.stopRequested) {
           stopped = true;
@@ -584,13 +586,13 @@ export class Hub implements ToolHost {
         }
         if (ev.type === 'brain.delta') {
           text += ev.text;
-          this.emit({
-            type: 'message.delta',
-            roomId: room.id,
-            messageId: provisionalId,
-            agentId: agent.id,
-            delta: ev.text,
-          });
+          (await this.emit({
+                        type: 'message.delta',
+                        roomId: room.id,
+                        messageId: provisionalId,
+                        agentId: agent.id,
+                        delta: ev.text,
+                      }));
         } else if (ev.type === 'brain.tool_trace') {
           traces.push(ev.text);
         } else if (ev.type === 'brain.tool_call') {
@@ -616,27 +618,27 @@ export class Hub implements ToolHost {
 
     rtRoom.activeController = null;
     rtRoom.activeAgentId = null;
-    setAgentStatus(this.db, agent.id, 'online');
-    this.emit({ type: 'agent.status', agentId: agent.id, status: 'online' });
+    (await setAgentStatus(this.db, agent.id, 'online'));
+    (await this.emit({ type: 'agent.status', agentId: agent.id, status: 'online' }));
 
     if (outcome === 'error') {
-      release(this.db, reserveId, agent.id, room.id);
+      (await release(this.db, reserveId, agent.id, room.id));
       // A run canceled for agent deletion ends quietly — the deletion
       // flow posts its own system notes.
       if (stopped || rtRoom.stopRequested) {
         // B06: Stop oleh pengguna bukan error — tidak menambah penghitung
         // error dan tidak memasang pesan sistem kegagalan.
-        emitDone('stopped');
+        (await emitDone('stopped'));
         return 'stopped';
       }
       if (!this.canceledAgents.has(agent.id)) {
-        this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id });
+        (await this.postSystem(room.id, `${agent.displayName} gagal: ${errorMessage}`, 'error', { agentId: agent.id }));
       }
       if (isHandoffTarget) {
-        failHandoff(this.db, handoff.id);
-        this.announceHandoff(handoff.id, room.id);
+        (await failHandoff(this.db, handoff.id));
+        (await this.announceHandoff(handoff.id, room.id));
       }
-      emitDone('failed');
+      (await emitDone('failed'));
       return 'error';
     }
     // Token accounting: measured provider counts replace the chars/4
@@ -646,110 +648,110 @@ export class Hub implements ToolHost {
     // keeps account-level attempts in muse_usage_daily, which is never
     // copied into agent stats.
     const split = splitUsage(usage, estIn, estimateTokens(text));
-    const recordUsage = () => {
-      recordAgentUsage(this.db, agent.id, split);
+    const recordUsage = async () => {
+      (await recordAgentUsage(this.db, agent.id, split));
     };
 
     if (outcome === 'pass') {
       if (usage) {
         // The provider still burned tokens for this run: settle + record.
-        settle(this.db, reserveId, agent.id, room.id, trigger.taskId, split.tokensIn + split.estTokensIn, split.tokensOut + split.estTokensOut);
-        recordUsage();
+        (await settle(this.db, reserveId, agent.id, room.id, trigger.taskId, split.tokensIn + split.estTokensIn, split.tokensOut + split.estTokensOut));
+        (await recordUsage());
       } else {
-        release(this.db, reserveId, agent.id, room.id);
+        (await release(this.db, reserveId, agent.id, room.id));
       }
       // Audit record, rendered compactly by clients; audience [] keeps it
       // out of routing so a pass never triggers the next agent by itself.
-      const passMsg = insertMessage(this.db, {
-        roomId: room.id,
-        senderId: agent.id,
-        kind: 'chat',
-        parts: [{ type: 'text', text: '[PASS]' }],
-        replyTo: trigger.id,
-        taskId: trigger.taskId,
-        hop: trigger.hop + 1,
-        stretchId: trigger.stretchId ?? trigger.id,
-        audience: [],
-        causationId: trigger.id,
-        meta: { pass: true },
-      });
-      this.emit({ type: 'message.created', roomId: room.id, message: passMsg });
+      const passMsg = (await insertMessage(this.db, {
+              roomId: room.id,
+              senderId: agent.id,
+              kind: 'chat',
+              parts: [{ type: 'text', text: '[PASS]' }],
+              replyTo: trigger.id,
+              taskId: trigger.taskId,
+              hop: trigger.hop + 1,
+              stretchId: trigger.stretchId ?? trigger.id,
+              audience: [],
+              causationId: trigger.id,
+              meta: { pass: true },
+            }));
+      (await this.emit({ type: 'message.created', roomId: room.id, message: passMsg }));
       if (isHandoffTarget && handoff.intent === 'tell') {
-        completeHandoff(this.db, handoff.id, trigger.id);
-        this.announceHandoff(handoff.id, room.id);
+        (await completeHandoff(this.db, handoff.id, trigger.id));
+        (await this.announceHandoff(handoff.id, room.id));
       }
-      emitDone('passed', passMsg.id);
+      (await emitDone('passed', passMsg.id));
       return 'pass';
     }
 
-    settle(
-      this.db,
-      reserveId,
-      agent.id,
-      room.id,
-      trigger.taskId,
-      split.tokensIn + split.estTokensIn,
-      split.tokensOut + split.estTokensOut,
-    );
-    recordUsage();
+    (await settle(
+            this.db,
+            reserveId,
+            agent.id,
+            room.id,
+            trigger.taskId,
+            split.tokensIn + split.estTokensIn,
+            split.tokensOut + split.estTokensOut,
+          ));
+    (await recordUsage());
 
-    const reply = insertMessage(this.db, {
-      roomId: room.id,
-      senderId: agent.id,
-      kind: 'chat',
-      parts: [{ type: 'text', text: text.trim() }],
-      replyTo: trigger.id,
-      taskId: trigger.taskId,
-      hop: trigger.hop + 1,
-      stretchId: trigger.stretchId ?? trigger.id,
-      causationId: trigger.id,
-      meta: isHandoffTarget ? { handoffId: handoff.id } : {},
-    });
-    this.emit({ type: 'message.created', roomId: room.id, message: reply });
+    const reply = (await insertMessage(this.db, {
+          roomId: room.id,
+          senderId: agent.id,
+          kind: 'chat',
+          parts: [{ type: 'text', text: text.trim() }],
+          replyTo: trigger.id,
+          taskId: trigger.taskId,
+          hop: trigger.hop + 1,
+          stretchId: trigger.stretchId ?? trigger.id,
+          causationId: trigger.id,
+          meta: isHandoffTarget ? { handoffId: handoff.id } : {},
+        }));
+    (await this.emit({ type: 'message.created', roomId: room.id, message: reply }));
 
     if (traces.length > 0) {
-      const traceMsg = insertMessage(this.db, {
-        roomId: room.id,
-        senderId: agent.id,
-        kind: 'tool_trace',
-        parts: [{ type: 'text', text: traces.join('\n') }],
-        replyTo: reply.id,
-        hop: reply.hop,
-        stretchId: reply.stretchId,
-        audience: [],
-        causationId: reply.id,
-      });
-      this.emit({ type: 'message.created', roomId: room.id, message: traceMsg });
+      const traceMsg = (await insertMessage(this.db, {
+              roomId: room.id,
+              senderId: agent.id,
+              kind: 'tool_trace',
+              parts: [{ type: 'text', text: (await traces.join('\n')) }],
+              replyTo: reply.id,
+              hop: reply.hop,
+              stretchId: reply.stretchId,
+              audience: [],
+              causationId: reply.id,
+            }));
+      (await this.emit({ type: 'message.created', roomId: room.id, message: traceMsg }));
     }
 
     if (isHandoffTarget) {
-      const first = completeHandoff(this.db, handoff.id, reply.id);
-      if (first) this.announceHandoff(handoff.id, room.id);
+      const first = (await completeHandoff(this.db, handoff.id, reply.id));
+      if (first) (await this.announceHandoff(handoff.id, room.id));
       if (first && handoff.intent !== 'tell') {
         // Roll-up exactly once: directed result back to the requester.
-        const rollup = insertMessage(this.db, {
-          roomId: room.id,
-          senderId: agent.id,
-          kind: 'handoff',
-          parts: [
-            { type: 'text', text: `Hasil handoff: ${text.trim().slice(0, 300)}` },
-            { type: 'data', data: { rollupOf: handoff.id, resultMessageId: reply.id } },
-          ],
-          replyTo: reply.id,
-          taskId: handoff.taskId,
-          hop: reply.hop + 1,
-          stretchId: reply.stretchId,
-          audience: [handoff.fromAgent],
-          causationId: reply.id,
-          meta: { rollup: true, handoffId: handoff.id },
-        });
-        this.emit({ type: 'message.created', roomId: room.id, message: rollup });
-        this.maybeProcess(rollup);
+        const rollup = (await insertMessage(this.db, {
+                  roomId: room.id,
+                  senderId: agent.id,
+                  kind: 'handoff',
+                  parts: [
+                    { type: 'text', text: `Hasil handoff: ${text.trim().slice(0, 300)}` },
+                    { type: 'data', data: { rollupOf: handoff.id, resultMessageId: reply.id } },
+                  ],
+                  replyTo: reply.id,
+                  taskId: handoff.taskId,
+                  hop: reply.hop + 1,
+                  stretchId: reply.stretchId,
+                  audience: [handoff.fromAgent],
+                  causationId: reply.id,
+                  meta: { rollup: true, handoffId: handoff.id },
+                }));
+        (await this.emit({ type: 'message.created', roomId: room.id, message: rollup }));
+        (await this.maybeProcess(rollup));
       }
     }
 
-    emitDone('completed', reply.id);
-    this.maybeProcess(reply);
+    (await emitDone('completed', reply.id));
+    (await this.maybeProcess(reply));
     return 'replied';
   }
 
@@ -764,46 +766,46 @@ export class Hub implements ToolHost {
     text: string;
     sourceMessageId?: string | null;
   }): Promise<{ handoff?: Handoff; approval?: Approval }> {
-    const room = getRoom(this.db, input.roomId);
-    const target = getAgent(this.db, input.toAgent);
+    const room = (await getRoom(this.db, input.roomId));
+    const target = (await getAgent(this.db, input.toAgent));
     if (!room || !target || target.workspaceId !== room.workspaceId) {
       throw new DomainError('agent tujuan tidak ditemukan', 404);
     }
     if (input.sourceMessageId) {
-      const source = getMessage(this.db, input.sourceMessageId);
+      const source = (await getMessage(this.db, input.sourceMessageId));
       if (!source || source.roomId !== input.roomId) {
         throw new DomainError('pesan sumber tidak ditemukan di ruang ini', 404);
       }
     }
-    if (input.taskId && countHandoffsForTask(this.db, input.taskId) >= MAX_HANDOFFS_PER_TASK) {
-      const approval = requestApproval(this.db, {
-        workspaceId: room.workspaceId,
-        roomId: input.roomId,
-        requestedBy: input.fromAgent,
-        action: {
-          type: 'handoff.create',
-          summary: `Handoff tambahan untuk tugas (batas ${MAX_HANDOFFS_PER_TASK} tercapai)`,
-          params: { ...input },
-        },
-      });
-      this.emit({ type: 'approval.requested', roomId: input.roomId, approval });
+    if (input.taskId && (await countHandoffsForTask(this.db, input.taskId)) >= MAX_HANDOFFS_PER_TASK) {
+      const approval = (await requestApproval(this.db, {
+              workspaceId: room.workspaceId,
+              roomId: input.roomId,
+              requestedBy: input.fromAgent,
+              action: {
+                type: 'handoff.create',
+                summary: `Handoff tambahan untuk tugas (batas ${MAX_HANDOFFS_PER_TASK} tercapai)`,
+                params: { ...input },
+              },
+            }));
+      (await this.emit({ type: 'approval.requested', roomId: input.roomId, approval }));
       return { approval };
     }
-    const handoff = tx(this.db, () => this.writeHandoff(room.workspaceId, input));
-    this.emit({ type: 'message.created', roomId: input.roomId, message: handoff.message });
-    this.announceHandoff(handoff.handoff.id, input.roomId);
+    const handoff = (await tx(this.db, async () => (await this.writeHandoff(room.workspaceId, input))));
+    (await this.emit({ type: 'message.created', roomId: input.roomId, message: handoff.message }));
+    (await this.announceHandoff(handoff.handoff.id, input.roomId));
     // F02: intent queue menunggu rantai ruang selesai; ask/tell langsung.
-    const r = this.rt(input.roomId);
+    const r = (await this.rt(input.roomId));
     if (input.intent === 'queue' && (r.processing || r.activeAgentId)) {
       r.queuedHandoffs.push(handoff.message);
     } else {
       if (input.intent === 'queue') {
-        setHandoffStatus(this.db, handoff.handoff.id, 'delivered');
-        this.announceHandoff(handoff.handoff.id, input.roomId);
+        (await setHandoffStatus(this.db, handoff.handoff.id, 'delivered'));
+        (await this.announceHandoff(handoff.handoff.id, input.roomId));
       }
-      this.maybeProcess(handoff.message);
+      (await this.maybeProcess(handoff.message));
     }
-    return { handoff: getHandoff(this.db, handoff.handoff.id) ?? handoff.handoff };
+    return { handoff: (await getHandoff(this.db, handoff.handoff.id)) ?? handoff.handoff };
   }
 
   /**
@@ -811,32 +813,32 @@ export class Hub implements ToolHost {
    * sendiri bila dipanggil dari jalur permintaan baru). Pemeriksaan batas
    * jumlah TIDAK dilakukan di sini — itu milik jalur permintaan (B03).
    */
-  private writeHandoff(
+  private async writeHandoff(
     workspaceId: string,
     input: { roomId: string; fromAgent: string; toAgent: string; intent: Handoff['intent']; taskId?: string | null; text: string; sourceMessageId?: string | null },
-  ): { handoff: Handoff; message: Message } {
-    const msg = insertMessageTx(this.db, {
-      roomId: input.roomId,
-      senderId: input.fromAgent,
-      kind: 'handoff',
-      parts: [
-        { type: 'text', text: input.text },
-        { type: 'data', data: { intent: input.intent, toAgent: input.toAgent, sourceMessageId: input.sourceMessageId ?? null } },
-      ],
-      replyTo: input.sourceMessageId ?? null,
-      taskId: input.taskId ?? null,
-      audience: [input.toAgent],
-    });
-    const handoff = createHandoffRow(this.db, {
-      workspaceId,
-      fromAgent: input.fromAgent,
-      toAgent: input.toAgent,
-      intent: input.intent,
-      taskId: input.taskId ?? null,
-      messageId: msg.id,
-      sourceMessageId: input.sourceMessageId ?? null,
-    });
-    if (input.intent === 'tell') setHandoffStatus(this.db, handoff.id, 'delivered');
+  ): Promise<{ handoff: Handoff; message: Message }> {
+    const msg = (await insertMessageTx(this.db, {
+          roomId: input.roomId,
+          senderId: input.fromAgent,
+          kind: 'handoff',
+          parts: [
+            { type: 'text', text: input.text },
+            { type: 'data', data: { intent: input.intent, toAgent: input.toAgent, sourceMessageId: input.sourceMessageId ?? null } },
+          ],
+          replyTo: input.sourceMessageId ?? null,
+          taskId: input.taskId ?? null,
+          audience: [input.toAgent],
+        }));
+    const handoff = (await createHandoffRow(this.db, {
+          workspaceId,
+          fromAgent: input.fromAgent,
+          toAgent: input.toAgent,
+          intent: input.intent,
+          taskId: input.taskId ?? null,
+          messageId: msg.id,
+          sourceMessageId: input.sourceMessageId ?? null,
+        }));
+    if (input.intent === 'tell') (await setHandoffStatus(this.db, handoff.id, 'delivered'));
     return { handoff: { ...handoff, status: input.intent === 'tell' ? 'delivered' : 'stored' }, message: msg };
   }
 
@@ -848,16 +850,16 @@ export class Hub implements ToolHost {
    * satu transaksi; jalur ini tidak memeriksa ulang batas jumlah (itu
    * milik permintaan baru) dan tidak menerima pembebasan batas dari luar.
    */
-  private executeHandoffApproval(approval: Approval): void {
+  private async executeHandoffApproval(approval: Approval): Promise<void> {
     const params = approval.action.params;
     const roomId = String(params.roomId ?? '');
     const fromAgent = String(params.fromAgent ?? '');
     const toAgent = String(params.toAgent ?? '');
     const taskId = typeof params.taskId === 'string' ? params.taskId : null;
-    const room = getRoom(this.db, roomId);
-    const target = getAgent(this.db, toAgent);
-    const sender = getAgent(this.db, fromAgent);
-    const task = taskId ? getTask(this.db, taskId) : null;
+    const room = (await getRoom(this.db, roomId));
+    const target = (await getAgent(this.db, toAgent));
+    const sender = (await getAgent(this.db, fromAgent));
+    const task = taskId ? (await getTask(this.db, taskId)) : null;
     const valid =
       room !== null &&
       room.workspaceId === approval.workspaceId &&
@@ -870,81 +872,81 @@ export class Hub implements ToolHost {
     if (!valid) {
       // Jangan tandai tereksekusi; beri alasan yang bisa dibaca pengguna.
       if (room && room.workspaceId === approval.workspaceId) {
-        this.postSystem(roomId, 'Handoff tambahan tidak dijalankan: tujuan atau tugas sudah tidak valid.', 'approval_request', {
-          approvalId: approval.id,
-        });
+        (await this.postSystem(roomId, 'Handoff tambahan tidak dijalankan: tujuan atau tugas sudah tidak valid.', 'approval_request', {
+                    approvalId: approval.id,
+                  }));
       }
       return;
     }
-    const written = tx(this.db, () => {
-      if (!markExecuted(this.db, approval.id)) return null;
-      return this.writeHandoff(approval.workspaceId, {
-        roomId,
-        fromAgent,
-        toAgent,
-        intent: (params.intent as Handoff['intent']) ?? 'ask',
-        taskId,
-        text: String(params.text ?? ''),
-      });
-    });
+    const written = (await tx(this.db, async () => {
+          if (!(await markExecuted(this.db, approval.id))) return null;
+          return (await this.writeHandoff(approval.workspaceId, {
+                      roomId,
+                      fromAgent,
+                      toAgent,
+                      intent: (params.intent as Handoff['intent']) ?? 'ask',
+                      taskId,
+                      text: String(params.text ?? ''),
+                    }));
+        }));
     if (!written) return;
-    this.emit({ type: 'message.created', roomId, message: written.message });
-    this.maybeProcess(written.message);
+    (await this.emit({ type: 'message.created', roomId, message: written.message }));
+    (await this.maybeProcess(written.message));
   }
 
   /** B04: satu event keputusan untuk approve maupun reject, setelah tersimpan. */
-  announceApprovalDecided(approval: Approval): void {
-    this.emit({ type: 'approval.decided', roomId: approval.roomId, approval });
+  async announceApprovalDecided(approval: Approval): Promise<void> {
+    (await this.emit({ type: 'approval.decided', roomId: approval.roomId, approval }));
   }
 
   /**
    * F01/B09: satu-satunya jalur transisi tugas — dipakai REST dan tool
    * agen agar event task.updated dan pesan task_update selalu sama.
    */
-  transitionTask(
+  async transitionTask(
     taskId: string,
     action: 'start' | 'submit' | 'verify' | 'cancel',
     actorId: string,
     opts: { decision?: 'approve' | 'reject'; note?: string } = {},
-  ): Task {
+  ): Promise<Task> {
     let task: Task;
     let text: string;
     if (action === 'start') {
-      task = startTask(this.db, taskId, actorId);
+      task = (await startTask(this.db, taskId, actorId));
       text = `Tugas dimulai: ${task.title}`;
     } else if (action === 'submit') {
-      task = submitTask(this.db, taskId, actorId);
+      task = (await submitTask(this.db, taskId, actorId));
       text = `Tugas diajukan untuk verifikasi: ${task.title}`;
     } else if (action === 'verify') {
-      task = verifyTask(this.db, taskId, actorId, opts.decision ?? 'approve', opts.note);
+      task = (await verifyTask(this.db, taskId, actorId, opts.decision ?? 'approve', opts.note));
       text =
         opts.decision === 'reject'
           ? `Verifikasi ditolak, tugas kembali dikerjakan: ${task.title}${opts.note ? ` — ${opts.note}` : ''}`
           : `Tugas terverifikasi selesai: ${task.title}`;
     } else {
-      task = cancelTask(this.db, taskId);
+      task = (await cancelTask(this.db, taskId));
       text = `Tugas dibatalkan: ${task.title}`;
     }
-    this.announceTask(task, text, actorId);
-    if (action === 'submit') this.requestVerification(task);
+    (await this.announceTask(task, text, actorId));
+    if (action === 'submit') (await this.requestVerification(task));
     return task;
   }
 
   /** Event + pesan task_update untuk satu perubahan tugas. */
-  announceTask(task: Task, text: string, actorId: string): void {
-    this.emit({ type: 'task.updated', roomId: task.roomId, task });
-    const note = insertMessage(this.db, {
-      roomId: task.roomId,
-      senderId: actorId,
-      kind: 'task_update',
-      parts: [
-        { type: 'text', text },
-        { type: 'data', data: { taskId: task.id, status: task.status } },
-      ],
-      taskId: task.id,
-      audience: [],
-    });
-    this.emit({ type: 'message.created', roomId: task.roomId, message: note });
+  async announceTask(task: Task, text: string, actorId: string): Promise<void> {
+    (await this.emit({ type: 'task.updated', roomId: task.roomId, task }));
+    const note = (await insertMessage(this.db, {
+          roomId: task.roomId,
+          senderId: actorId,
+          kind: 'task_update',
+          parts: [
+            { type: 'text', text },
+            { type: 'data', data: { taskId: task.id, status: task.status } },
+          ],
+          taskId: task.id,
+          audience: [],
+        }));
+    (await this.emit({ type: 'message.created', roomId: task.roomId, message: note }));
   }
 
   /**
@@ -952,84 +954,84 @@ export class Hub implements ToolHost {
    * verifier agar routing memanggilnya; verifier menjawab lewat tool
    * task.verify (atau manusia lewat UI).
    */
-  private requestVerification(task: Task): void {
+  private async requestVerification(task: Task): Promise<void> {
     if (!task.verifierAgent) return;
-    const verifier = getAgent(this.db, task.verifierAgent);
+    const verifier = (await getAgent(this.db, task.verifierAgent));
     if (!verifier || verifier.kind === 'human') return;
-    const evidence = listEvidence(this.db, task.id);
+    const evidence = (await listEvidence(this.db, task.id));
     const criteria = task.contract.acceptanceCriteria.length
-      ? task.contract.acceptanceCriteria.map((c) => `- ${c}`).join('\n')
+      ? (await task.contract.acceptanceCriteria.map((c) => `- ${c}`).join('\n'))
       : '- (tidak ada kriteria tertulis; nilai bukti terhadap judul tugas)';
     const evidenceText = evidence.length
-      ? evidence.map((e) => `- [${e.kind}] ${e.payload.slice(0, 300)}`).join('\n')
+      ? (await evidence.map((e) => `- [${e.kind}] ${e.payload.slice(0, 300)}`).join('\n'))
       : '- (belum ada bukti)';
-    const msg = insertMessage(this.db, {
-      roomId: task.roomId,
-      senderId: 'system',
-      kind: 'task_update',
-      parts: [
-        {
-          type: 'text',
-          text:
-            `Permintaan verifikasi tugas "${task.title}" (ID ${task.id}).\n` +
-            `Kriteria penerimaan:\n${criteria}\nBukti pengerjaan:\n${evidenceText}\n` +
-            `Periksa bukti terhadap kriteria, lalu putuskan dengan tool task.verify (decision "approve" bila terpenuhi, "reject" bila belum, sertakan note singkat). Jangan hanya membalas chat.`,
-        },
-        { type: 'data', data: { taskId: task.id, status: task.status, verificationRequest: true } },
-      ],
-      taskId: task.id,
-      audience: [task.verifierAgent],
-    });
-    this.emit({ type: 'message.created', roomId: task.roomId, message: msg });
-    this.maybeProcess(msg);
+    const msg = (await insertMessage(this.db, {
+          roomId: task.roomId,
+          senderId: 'system',
+          kind: 'task_update',
+          parts: [
+            {
+              type: 'text',
+              text:
+                `Permintaan verifikasi tugas "${task.title}" (ID ${task.id}).\n` +
+                `Kriteria penerimaan:\n${criteria}\nBukti pengerjaan:\n${evidenceText}\n` +
+                `Periksa bukti terhadap kriteria, lalu putuskan dengan tool task.verify (decision "approve" bila terpenuhi, "reject" bila belum, sertakan note singkat). Jangan hanya membalas chat.`,
+            },
+            { type: 'data', data: { taskId: task.id, status: task.status, verificationRequest: true } },
+          ],
+          taskId: task.id,
+          audience: [task.verifierAgent],
+        }));
+    (await this.emit({ type: 'message.created', roomId: task.roomId, message: msg }));
+    (await this.maybeProcess(msg));
   }
 
   /** Execute an approved action exactly once. Called after decide=approve. */
   async executeApproval(approval: Approval): Promise<void> {
     const { type, params } = approval.action;
     if (type === 'handoff.create') {
-      this.executeHandoffApproval(approval);
+      (await this.executeHandoffApproval(approval));
       return;
     }
-    if (!markExecuted(this.db, approval.id)) return;
+    if (!(await markExecuted(this.db, approval.id))) return;
     if (type === 'memory.write') {
       // Defense in depth: an approved write originating in a private
       // room stays in that room's scope, never global.
       const scope =
-        approval.roomId && isPrivateRoom(this.db, approval.roomId)
+        approval.roomId && (await isPrivateRoom(this.db, approval.roomId))
           ? `/room/${approval.roomId}`
           : String(params.scope ?? '/global');
-      const item = writeContextItem(this.db, {
-        workspaceId: approval.workspaceId,
-        scope,
-        kind: (params.kind as never) ?? 'observation',
-        text: String(params.text ?? ''),
-        importance: typeof params.importance === 'number' ? params.importance : 5,
-        keywords: Array.isArray(params.keywords) ? params.keywords.map(String) : [],
-        supersedesId: typeof params.supersedesId === 'string' ? params.supersedesId : null,
-        evidenceRank: 'agent',
-      });
-      this.emit({ type: 'memory.written', item });
+      const item = (await writeContextItem(this.db, {
+              workspaceId: approval.workspaceId,
+              scope,
+              kind: (params.kind as never) ?? 'observation',
+              text: String(params.text ?? ''),
+              importance: typeof params.importance === 'number' ? params.importance : 5,
+              keywords: Array.isArray(params.keywords) ? params.keywords.map(String) : [],
+              supersedesId: typeof params.supersedesId === 'string' ? params.supersedesId : null,
+              evidenceRank: 'agent',
+            }));
+      (await this.emit({ type: 'memory.written', item }));
       if (approval.roomId) {
-        this.postSystem(approval.roomId, `Memori global ditulis (approval ${approval.id.slice(0, 8)}).`, 'memory_note', {
-          memoryId: item.id,
-        });
+        (await this.postSystem(approval.roomId, `Memori global ditulis (approval ${approval.id.slice(0, 8)}).`, 'memory_note', {
+                    memoryId: item.id,
+                  }));
       }
     } else if (type === 'continue-stretch') {
       const roomId = String(params.roomId);
-      const r = this.rt(roomId);
+      const r = (await this.rt(roomId));
       r.stretchRuns = 0;
       r.paused = false;
-      const msg = getMessage(this.db, String(params.messageId));
-      if (msg) this.enqueue(roomId, () => this.processMessage(msg));
+      const msg = (await getMessage(this.db, String(params.messageId)));
+      if (msg) (await this.enqueue(roomId, async () => (await this.processMessage(msg))));
     } else if (type === 'cli.run') {
       // Standing approval granted: re-queue the trigger message so the agent
       // run that was skipped now executes.
       const roomId = approval.roomId;
       const triggerId = typeof params.triggerMessageId === 'string' ? params.triggerMessageId : null;
       if (roomId && triggerId) {
-        const msg = getMessage(this.db, triggerId);
-        if (msg) this.enqueue(roomId, () => this.processMessage(msg));
+        const msg = (await getMessage(this.db, triggerId));
+        if (msg) (await this.enqueue(roomId, async () => (await this.processMessage(msg))));
       }
     }
   }

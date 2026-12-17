@@ -38,7 +38,7 @@ class UnavailableBrain implements Brain {
   }
 }
 
-export function createBrain(agent: Agent, deps: BrainDeps): Brain {
+export async function createBrain(agent: Agent, deps: BrainDeps): Promise<Brain> {
   const cfg = agent.brainConfig ?? {};
   // Agent gratis ASTAC: brain terkunci dengan gerbang saldo fail-closed;
   // konfigurasi tersimpan tidak pernah membuka parameternya.
@@ -48,7 +48,7 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
   // Kebijakan kemampuan host ditegakkan juga di runtime: konfigurasi
   // legacy non-owner (mis. brain cli) gagal tertutup di sini, bukan
   // hanya saat create/update. Gemini CLI memakai allowlist runtime.
-  const policyError = brainConfigPolicyError(deps.db, agent.userId, agent.brainType, cfg);
+  const policyError = (await brainConfigPolicyError(deps.db, agent.userId, agent.brainType, cfg));
   if (policyError && agent.brainType !== 'gemini-cli') {
     return new UnavailableBrain(String(agent.brainType), policyError);
   }
@@ -56,7 +56,7 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
     case 'mock':
       return new MockBrain(cfg as MockConfig);
     case 'openai-compat': {
-      const apiKey = resolveBrainApiKey(deps.db, deps.vault, agent);
+      const apiKey = (await resolveBrainApiKey(deps.db, deps.vault, agent));
       return new OpenAiCompatBrain({
         baseUrl: String(cfg.baseUrl ?? 'https://api.openai.com/v1'),
         model: String(cfg.model ?? 'gpt-4o-mini'),
@@ -66,7 +66,7 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
       } satisfies OpenAiCompatConfig);
     }
     case 'anthropic': {
-      const apiKey = resolveBrainApiKey(deps.db, deps.vault, agent);
+      const apiKey = (await resolveBrainApiKey(deps.db, deps.vault, agent));
       return new AnthropicBrain({
         model: String(cfg.model ?? 'claude-sonnet-4-5'),
         apiKey,
@@ -75,7 +75,7 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
       } satisfies AnthropicConfig);
     }
     case 'gemini': {
-      const apiKey = resolveBrainApiKey(deps.db, deps.vault, agent);
+      const apiKey = (await resolveBrainApiKey(deps.db, deps.vault, agent));
       return new GeminiBrain({
         model: String(cfg.model ?? 'gemini-2.5-flash'),
         apiKey,
@@ -106,7 +106,7 @@ export function createBrain(agent: Agent, deps: BrainDeps): Brain {
       );
     case 'gemini-cli':
       return new GeminiCliBrain(
-        geminiCliRuntimeConfig(deps.db, agent.userId, cfg) satisfies GeminiCliConfig,
+        (await geminiCliRuntimeConfig(deps.db, agent.userId, cfg)) satisfies GeminiCliConfig,
         deps.geminiCli ?? null,
         deps.db,
         deps.geminiAccounts ?? null,

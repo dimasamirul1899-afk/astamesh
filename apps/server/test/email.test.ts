@@ -39,10 +39,8 @@ async function api<T = Record<string, unknown>>(
   return { status: res.status, json };
 }
 
-function outboxRows(app: BuiltApp, toEmail: string, purpose: string): { body_text: string; sent_at: string | null; error: string | null }[] {
-  return app.db
-    .prepare('SELECT body_text, sent_at, error FROM mail_outbox WHERE to_email = ? AND purpose = ? ORDER BY created_at ASC, rowid ASC')
-    .all(toEmail, purpose) as { body_text: string; sent_at: string | null; error: string | null }[];
+async function outboxRows(app: BuiltApp, toEmail: string, purpose: string): Promise<{ body_text: string; sent_at: string | null; error: string | null }[]> {
+  return (await app.db.all('SELECT body_text, sent_at, error FROM mail_outbox WHERE to_email = ? AND purpose = ? ORDER BY created_at ASC, rowid ASC', [toEmail, purpose])) as { body_text: string; sent_at: string | null; error: string | null }[];
 }
 
 function tokenFromMail(bodyText: string, param: 'verify' | 'reset'): string {
@@ -58,7 +56,7 @@ async function registerUser(email: string, password = 'rahasia-uji-1', name = 'P
 }
 
 beforeAll(async () => {
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -68,7 +66,7 @@ afterAll(async () => {
   await built.close();
 });
 
-describe('verifikasi email', () => {
+describe('verifikasi email', async () => {
   it('register mengirim email verifikasi ke outbox; token memverifikasi; token bekas ditolak', async () => {
     const user = await registerUser('vera@example.com');
     expect(user.user.emailVerified).toBe(false);
@@ -76,7 +74,7 @@ describe('verifikasi email', () => {
     const meBefore = await api<AuthPayload>('GET', '/api/auth/me', user.token);
     expect(meBefore.json.user.emailVerified).toBe(false);
 
-    const mails = outboxRows(built, 'vera@example.com', 'verify');
+    const mails = (await outboxRows(built, 'vera@example.com', 'verify'));
     expect(mails).toHaveLength(1);
     expect(mails[0].body_text).toContain('mesh.astastore.id/?verify=');
     const token = tokenFromMail(mails[0].body_text, 'verify');
@@ -94,10 +92,8 @@ describe('verifikasi email', () => {
 
   it('token kedaluwarsa → 400', async () => {
     const user = await registerUser('kadaluarsa@example.com');
-    const token = tokenFromMail(outboxRows(built, 'kadaluarsa@example.com', 'verify')[0].body_text, 'verify');
-    built.db
-      .prepare("UPDATE email_tokens SET expires_at = ? WHERE user_id = ? AND purpose = 'verify'")
-      .run(new Date(Date.now() - 1000).toISOString(), user.user.id);
+    const token = tokenFromMail((await outboxRows(built, 'kadaluarsa@example.com', 'verify'))[0].body_text, 'verify');
+    (await built.db.run("UPDATE email_tokens SET expires_at = ? WHERE user_id = ? AND purpose = 'verify'", [new Date(Date.now() - 1000).toISOString(), user.user.id]));
     const res = await api<{ error: string }>('POST', '/api/auth/verify', undefined, { token });
     expect(res.status).toBe(400);
     expect(res.json.error).toContain('kedaluwarsa');
@@ -107,12 +103,12 @@ describe('verifikasi email', () => {
 
   it('resend: token lama batal, maks 3 email/jam, setelah verifikasi alreadyVerified', async () => {
     const user = await registerUser('kirimulang@example.com');
-    const firstToken = tokenFromMail(outboxRows(built, 'kirimulang@example.com', 'verify')[0].body_text, 'verify');
+    const firstToken = tokenFromMail((await outboxRows(built, 'kirimulang@example.com', 'verify'))[0].body_text, 'verify');
 
     const resend1 = await api<{ alreadyVerified: boolean }>('POST', '/api/auth/resend-verification', user.token);
     expect(resend1.status).toBe(200);
     expect(resend1.json.alreadyVerified).toBe(false);
-    expect(outboxRows(built, 'kirimulang@example.com', 'verify')).toHaveLength(2);
+    expect((await outboxRows(built, 'kirimulang@example.com', 'verify'))).toHaveLength(2);
 
     // Token lama tidak berlaku lagi.
     expect((await api('POST', '/api/auth/verify', undefined, { token: firstToken })).status).toBe(400);
@@ -122,15 +118,15 @@ describe('verifikasi email', () => {
     // Email ketiga dalam sejam sudah terkirim (register + 2 resend) → berikutnya 429.
     const resend3 = await api<{ error: string }>('POST', '/api/auth/resend-verification', user.token);
     expect(resend3.status).toBe(429);
-    expect(outboxRows(built, 'kirimulang@example.com', 'verify')).toHaveLength(3);
+    expect((await outboxRows(built, 'kirimulang@example.com', 'verify'))).toHaveLength(3);
 
-    const lastToken = tokenFromMail(outboxRows(built, 'kirimulang@example.com', 'verify')[2].body_text, 'verify');
+    const lastToken = tokenFromMail((await outboxRows(built, 'kirimulang@example.com', 'verify'))[2].body_text, 'verify');
     expect((await api('POST', '/api/auth/verify', undefined, { token: lastToken })).status).toBe(200);
 
     const after = await api<{ alreadyVerified: boolean }>('POST', '/api/auth/resend-verification', user.token);
     expect(after.status).toBe(200);
     expect(after.json.alreadyVerified).toBe(true);
-    expect(outboxRows(built, 'kirimulang@example.com', 'verify')).toHaveLength(3);
+    expect((await outboxRows(built, 'kirimulang@example.com', 'verify'))).toHaveLength(3);
   });
 
   it('owner bootstrap terverifikasi; user lama ter-backfill sekali saja', async () => {
@@ -140,10 +136,10 @@ describe('verifikasi email', () => {
   });
 
   it('restart engine tidak memverifikasi user baru secara diam-diam', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'astamesh-email-'));
-    const dbPath = join(dir, 'test.db');
+    const dir = mkdtempSync((await join(tmpdir(), 'astamesh-email-')));
+    const dbPath = (await join(dir, 'test.db'));
     try {
-      const first = buildApp({ dbPath, passphrase: 'uji-pass' });
+      const first = (await buildApp({ dbPath, passphrase: 'uji-pass' }));
       await first.app.listen({ port: 0, host: '127.0.0.1' });
       const b1 = `http://127.0.0.1:${(first.app.server.address() as { port: number }).port}`;
       const reg = await api<AuthPayload>('POST', '/api/auth/register', undefined, {
@@ -154,7 +150,7 @@ describe('verifikasi email', () => {
       expect(reg.json.user.emailVerified).toBe(false);
       await first.close();
 
-      const second = buildApp({ dbPath, passphrase: 'uji-pass' });
+      const second = (await buildApp({ dbPath, passphrase: 'uji-pass' }));
       await second.app.listen({ port: 0, host: '127.0.0.1' });
       const b2 = `http://127.0.0.1:${(second.app.server.address() as { port: number }).port}`;
       const login = await api<AuthPayload>('POST', '/api/auth/login', undefined, {
@@ -170,7 +166,7 @@ describe('verifikasi email', () => {
   });
 });
 
-describe('reset kata sandi', () => {
+describe('reset kata sandi', async () => {
   it('forgot → email reset → reset mengganti kata sandi dan mencabut semua sesi', async () => {
     const user = await registerUser('lupa@example.com', 'kata-sandi-lama-1');
     const secondLogin = await api<AuthPayload>('POST', '/api/auth/login', undefined, {
@@ -183,7 +179,7 @@ describe('reset kata sandi', () => {
     expect(forgot.status).toBe(200);
     expect(forgot.json.ok).toBe(true);
 
-    const mails = outboxRows(built, 'lupa@example.com', 'reset');
+    const mails = (await outboxRows(built, 'lupa@example.com', 'reset'));
     expect(mails).toHaveLength(1);
     const token = tokenFromMail(mails[0].body_text, 'reset');
 
@@ -216,17 +212,17 @@ describe('reset kata sandi', () => {
   });
 
   it('forgot email tidak terdaftar → tetap 200 tanpa email baru', async () => {
-    const before = (built.db.prepare('SELECT COUNT(*) AS c FROM mail_outbox').get() as { c: number }).c;
+    const before = ((await built.db.get('SELECT COUNT(*) AS c FROM mail_outbox')) as { c: number }).c;
     const res = await api<{ ok: boolean }>('POST', '/api/auth/forgot', undefined, { email: 'tidakada@example.com' });
     expect(res.status).toBe(200);
     expect(res.json.ok).toBe(true);
-    const after = (built.db.prepare('SELECT COUNT(*) AS c FROM mail_outbox').get() as { c: number }).c;
+    const after = ((await built.db.get('SELECT COUNT(*) AS c FROM mail_outbox')) as { c: number }).c;
     expect(Number(after)).toBe(Number(before));
-    expect(outboxRows(built, 'tidakada@example.com', 'reset')).toHaveLength(0);
+    expect((await outboxRows(built, 'tidakada@example.com', 'reset'))).toHaveLength(0);
   });
 });
 
-describe('turnstile', () => {
+describe('turnstile', async () => {
   it('tanpa secret: config null dan alur auth berjalan tanpa token', async () => {
     const config = await api<{ turnstileSiteKey: string | null }>('GET', '/api/auth/config');
     expect(config.status).toBe(200);
@@ -237,19 +233,19 @@ describe('turnstile', () => {
     const calls: { secret: string; response: string }[] = [];
     const stubFetch = (async (_url: unknown, init?: { body?: URLSearchParams }) => {
       const params = new URLSearchParams(String(init?.body ?? ''));
-      calls.push({ secret: params.get('secret') ?? '', response: params.get('response') ?? '' });
-      const ok = params.get('response') === 'token-baik';
+      calls.push({ secret: (await params.get('secret')) ?? '', response: (await params.get('response')) ?? '' });
+      const ok = (await params.get('response')) === 'token-baik';
       return new Response(JSON.stringify({ success: ok }), { status: 200, headers: { 'content-type': 'application/json' } });
     }) as typeof fetch;
 
-    const guarded = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      turnstile: createTurnstile({
-        env: { ASTAMESH_TURNSTILE_SECRET: 'secret-uji', ASTAMESH_TURNSTILE_SITE_KEY: 'sitekey-uji' },
-        fetchFn: stubFetch,
-      }),
-    });
+    const guarded = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          turnstile: createTurnstile({
+            env: { ASTAMESH_TURNSTILE_SECRET: 'secret-uji', ASTAMESH_TURNSTILE_SITE_KEY: 'sitekey-uji' },
+            fetchFn: stubFetch,
+          }),
+        }));
     await guarded.app.listen({ port: 0, host: '127.0.0.1' });
     const gbase = `http://127.0.0.1:${(guarded.app.server.address() as { port: number }).port}`;
     try {
@@ -316,14 +312,14 @@ describe('turnstile', () => {
     const failingFetch = (async () => {
       throw new Error('network down');
     }) as typeof fetch;
-    const guarded = buildApp({
-      dbPath: ':memory:',
-      passphrase: 'uji-pass',
-      turnstile: createTurnstile({
-        env: { ASTAMESH_TURNSTILE_SECRET: 'secret-uji', ASTAMESH_TURNSTILE_SITE_KEY: 'sitekey-uji' },
-        fetchFn: failingFetch,
-      }),
-    });
+    const guarded = (await buildApp({
+          dbPath: ':memory:',
+          passphrase: 'uji-pass',
+          turnstile: createTurnstile({
+            env: { ASTAMESH_TURNSTILE_SECRET: 'secret-uji', ASTAMESH_TURNSTILE_SITE_KEY: 'sitekey-uji' },
+            fetchFn: failingFetch,
+          }),
+        }));
     await guarded.app.listen({ port: 0, host: '127.0.0.1' });
     const gbase = `http://127.0.0.1:${(guarded.app.server.address() as { port: number }).port}`;
     try {
@@ -339,7 +335,7 @@ describe('turnstile', () => {
   });
 });
 
-describe('transport relay Resend', () => {
+describe('transport relay Resend', async () => {
   async function fakeRelay(status: number, body: unknown) {
     const seen: { token: string | undefined; payload: Record<string, unknown> }[] = [];
     const server = createServer((req, res) => {
@@ -353,17 +349,17 @@ describe('transport relay Resend', () => {
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as { port: number }).port;
-    return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((r) => server.close(() => r())) };
+    return { url: `http://127.0.0.1:${port}`, seen, close: async () => new Promise<void>(async (r) => (await server.close(() => r()))) };
   }
 
   it('relay 200 → email terkirim (sent_at terisi, token relay diteruskan)', async () => {
     const relay = await fakeRelay(200, { ok: true, id: 'email-1' });
-    const db = openDb(':memory:', { ownerPassphrase: 'uji-pass' });
+    const db = (await openDb(':memory:', { ownerPassphrase: 'uji-pass' }));
     try {
-      const mailer = createMailer(db, {
-        env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
-        log: () => {},
-      });
+      const mailer = (await createMailer(db, {
+              env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
+              log: () => {},
+            }));
       expect(mailer.smtpConfigured).toBe(true);
       await mailer.sendVerificationEmail(
         { id: 'u1', email: 'relay@example.com', displayName: 'Relay Uji', createdAt: '', emailVerifiedAt: null } as never,
@@ -373,32 +369,32 @@ describe('transport relay Resend', () => {
       expect(relay.seen[0].token).toBe('token-relay-uji');
       expect(relay.seen[0].payload.to).toBe('relay@example.com');
       expect(String(relay.seen[0].payload.text)).toContain('?verify=token-verifikasi');
-      const row = db.prepare('SELECT sent_at, error FROM mail_outbox').get() as { sent_at: string | null; error: string | null };
+      const row = (await db.get('SELECT sent_at, error FROM mail_outbox')) as { sent_at: string | null; error: string | null };
       expect(row.sent_at).not.toBeNull();
       expect(row.error).toBeNull();
     } finally {
-      db.close();
+      (await db.close());
       await relay.close();
     }
   });
 
   it('relay gagal → error tercatat di outbox, tidak melempar', async () => {
     const relay = await fakeRelay(502, { ok: false, error: 'resend 403: domain belum terverifikasi' });
-    const db = openDb(':memory:', { ownerPassphrase: 'uji-pass' });
+    const db = (await openDb(':memory:', { ownerPassphrase: 'uji-pass' }));
     try {
-      const mailer = createMailer(db, {
-        env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
-        log: () => {},
-      });
+      const mailer = (await createMailer(db, {
+              env: { ASTAMESH_MAIL_RELAY_URL: relay.url, ASTAMESH_MAIL_RELAY_TOKEN: 'token-relay-uji' },
+              log: () => {},
+            }));
       await mailer.sendResetEmail(
         { id: 'u2', email: 'gagal@example.com', displayName: 'Gagal Uji', createdAt: '', emailVerifiedAt: null } as never,
         'token-reset',
       );
-      const row = db.prepare('SELECT sent_at, error FROM mail_outbox').get() as { sent_at: string | null; error: string | null };
+      const row = (await db.get('SELECT sent_at, error FROM mail_outbox')) as { sent_at: string | null; error: string | null };
       expect(row.sent_at).toBeNull();
       expect(row.error).toContain('403');
     } finally {
-      db.close();
+      (await db.close());
       await relay.close();
     }
   });

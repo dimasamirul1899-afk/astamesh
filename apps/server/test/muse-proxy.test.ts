@@ -112,15 +112,15 @@ interface Socks5Fixture {
   expectedPass: string;
 }
 
-function startSocks5(expectedUser: string, expectedPass: string): Promise<Socks5Fixture> {
+async function startSocks5(expectedUser: string, expectedPass: string): Promise<Socks5Fixture> {
   const fixture: Socks5Fixture = {
     server: null as unknown as NetServer, port: 0, auths: [], connects: [], expectedUser, expectedPass,
   };
-  const server = createNetServer((client: Socket) => {
+  const server = createNetServer(async (client: Socket) => {
     client.on('error', () => {});
     let stage: 'greeting' | 'auth' | 'request' | 'pipe' = 'greeting';
     let buffer = Buffer.alloc(0);
-    client.on('data', (chunk: Buffer) => {
+    client.on('data', async (chunk: Buffer) => {
       if (stage === 'pipe') return;
       buffer = Buffer.concat([buffer, chunk]);
       if (stage === 'greeting') {
@@ -156,7 +156,7 @@ function startSocks5(expectedUser: string, expectedPass: string): Promise<Socks5
         let offset = 4;
         if (atyp === 1) {
           if (buffer.length < 10) return;
-          host = [...buffer.subarray(4, 8)].join('.');
+          host = (await [...buffer.subarray(4, 8)].join('.'));
           offset = 8;
         } else if (atyp === 3) {
           const len = buffer[4];
@@ -250,12 +250,12 @@ beforeAll(async () => {
   const chrome = findChromiumPath();
   if (chrome) process.env.ASTAMESH_MUSE_BROWSER_PATH = chrome;
 
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-muse-proxy-'));
-  built = buildApp({
-    dbPath: ':memory:',
-    passphrase: 'uji-pass',
-    muse: { profileRoot: join(tmp, 'profiles'), headless: true, baseUrl: `http://muse.test:${musePort}` },
-  });
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-muse-proxy-')));
+  built = (await buildApp({
+      dbPath: ':memory:',
+      passphrase: 'uji-pass',
+      muse: { profileRoot: (await join(tmp, 'profiles')), headless: true, baseUrl: `http://muse.test:${musePort}` },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
 
@@ -273,10 +273,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built.close();
-  httpProxy.server.close();
-  socksProxy.server.close();
-  echoServer.close();
-  museServer.close();
+  (await httpProxy.server.close());
+  (await socksProxy.server.close());
+  (await echoServer.close());
+  (await museServer.close());
   delete process.env.ASTAMESH_ENGINE_OWNER_EMAILS;
   delete process.env.ASTAMESH_MUSE_EGRESS_URL;
   delete process.env.ASTAMESH_DEFAULT_PROXY;
@@ -403,7 +403,7 @@ describe('profil proxy per pengguna', () => {
   });
 });
 
-describe('fail-closed + browser lewat proxy', () => {
+describe('fail-closed + browser lewat proxy', async () => {
   it('auth gagal → proxy_auth_failed dan browser tidak pernah menyentuh target langsung', async () => {
     const bad = await api<{ profile: { id: string } }>('POST', '/api/proxy-profiles', ani.token, {
       name: 'Password Salah', protocol: 'http', host: '127.0.0.1', port: httpProxy.port,
@@ -422,7 +422,7 @@ describe('fail-closed + browser lewat proxy', () => {
 
     // Verifikasi akun menandai status error terbaca dengan kode proxy.
     const verified = await built.muse.verify(aniAccountId, ani.user.id).catch((e: Error) => e);
-    const account = built.muse.getAccount(aniAccountId, ani.user.id);
+    const account = (await built.muse.getAccount(aniAccountId, ani.user.id));
     expect(account?.status).toBe('error');
     expect(account?.lastError).toContain('proxy_auth_failed');
     void verified;
@@ -499,7 +499,7 @@ describe('fail-closed + browser lewat proxy', () => {
   });
 });
 
-describe('proxy bawaan env + native', () => {
+describe('proxy bawaan env + native', async () => {
   it('config mengekspos proxy bawaan ter-mask hanya untuk pemilik engine', async () => {
     const aniConfig = await api<Record<string, unknown>>('GET', '/api/muse-accounts/config', ani.token);
     expect(aniConfig.json.hasDefaultProxy).toBe(true);
@@ -514,7 +514,7 @@ describe('proxy bawaan env + native', () => {
     httpProxy.expectedUser = 'envuser';
     httpProxy.expectedPass = 'rahasia-env-1';
     expect((await api('DELETE', `/api/proxy-profiles/${defaultProfileId}`, ani.token)).status).toBe(200);
-    const account = built.muse.getAccount(aniAccountId, ani.user.id);
+    const account = (await built.muse.getAccount(aniAccountId, ani.user.id));
     // Akun menunjuk profil terhapus → profileId dibersihkan, sumber env.
     expect(account?.network.proxy.source).toBe('env');
     const test = await api<{ mode: string; egressIp: string }>(
@@ -554,7 +554,7 @@ describe('proxy bawaan env + native', () => {
   });
 });
 
-describe('proxy server Muse terkelola', () => {
+describe('proxy server Muse terkelola', async () => {
   const SERVER_USER = 'serveruser';
   const SERVER_PASS = 'rahasia-server-1';
   let managedAccountId: string;

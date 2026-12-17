@@ -172,30 +172,30 @@ const SKIP_DIRS = new Set(['Cache', 'Code Cache', 'GPUCache', 'Crashpad', 'Shade
 const SKIP_FILES = new Set(['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile']);
 
 /** Arsipkan direktori profil Chromium nyata menjadi tar.gz. */
-function archiveProfileDir(profileDir: string): Buffer {
+async function archiveProfileDir(profileDir: string): Promise<Buffer> {
   const entries: Array<{ name: string; data?: Buffer }> = [];
-  const walk = (dir: string) => {
+  const walk = async (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
       if (entry.isFile() && SKIP_FILES.has(entry.name)) continue;
-      const full = join(dir, entry.name);
-      const rel = relative(profileDir, full).split(sep).join('/');
+      const full = (await join(dir, entry.name));
+      const rel = (await relative(profileDir, full).split(sep).join('/'));
       if (entry.isDirectory()) {
         entries.push({ name: rel });
-        walk(full);
+        (await walk(full));
       } else if (entry.isFile()) {
         entries.push({ name: rel, data: readFileSync(full) });
       }
     }
   };
-  walk(profileDir);
+  (await walk(profileDir));
   return makeTarGz(entries);
 }
 
 /** Buat profil Chromium yang sudah login fixture (seperti browser user). */
 async function makeLoggedInProfile(): Promise<string> {
   const { chromium } = await import('playwright-core');
-  const profileDir = join(tmp, `user-profile-${Math.random().toString(36).slice(2)}`);
+  const profileDir = (await join(tmp, `user-profile-${Math.random().toString(36).slice(2)}`));
   const executablePath = findChromiumPath();
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
@@ -230,17 +230,17 @@ beforeAll(async () => {
   const fixturePort = (fixture.address() as { port: number }).port;
   fixtureBase = `http://127.0.0.1:${fixturePort}`;
 
-  tmp = mkdtempSync(join(tmpdir(), 'astamesh-session-import-'));
-  built = buildApp({
-    dbPath: join(tmp, 'test.db'),
-    passphrase: 'uji-pass',
-    muse: {
-      profileRoot: join(tmp, 'profiles'),
-      baseUrl: fixtureBase,
-      headless: true,
-      pollMs: 120,
-    },
-  });
+  tmp = mkdtempSync((await join(tmpdir(), 'astamesh-session-import-')));
+  built = (await buildApp({
+      dbPath: (await join(tmp, 'test.db')),
+      passphrase: 'uji-pass',
+      muse: {
+        profileRoot: (await join(tmp, 'profiles')),
+        baseUrl: fixtureBase,
+        headless: true,
+        pollMs: 120,
+      },
+    }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
   base = `http://127.0.0.1:${addr.port}`;
@@ -252,11 +252,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built?.close();
-  await new Promise<void>((resolve) => fixture?.close(() => resolve()));
+  await new Promise<void>(async (resolve) => (await fixture?.close(() => resolve())));
   if (tmp) rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('impor sesi dari aplikasi (mode cookie)', () => {
+describe('impor sesi dari aplikasi (mode cookie)', async () => {
   it('cookie valid → connected, mode cookie, kirim efemeral berhasil tanpa profil persisten', async () => {
     const accountId = await createBrainAccount(ownerToken, 'Impor Utama');
     const imported = await importSession(ownerToken, accountId, [
@@ -273,9 +273,9 @@ describe('impor sesi dari aplikasi (mode cookie)', () => {
     expect(reply).toContain('OK');
 
     // Mode cookie tidak membuat profil Chromium persisten di engine.
-    const profileDir = join(tmp, 'profiles', accountId);
-    expect(existsSync(join(profileDir, 'Default'))).toBe(false);
-    expect(existsSync(join(profileDir, 'Local State'))).toBe(false);
+    const profileDir = (await join(tmp, 'profiles', accountId));
+    expect(existsSync((await join(profileDir, 'Default')))).toBe(false);
+    expect(existsSync((await join(profileDir, 'Local State')))).toBe(false);
 
     await api('DELETE', `/api/muse-accounts/${accountId}`, ownerToken);
   }, 120_000);
@@ -301,11 +301,11 @@ describe('impor sesi dari aplikasi (mode cookie)', () => {
   }, 60_000);
 });
 
-describe('sinkron profil dari aplikasi (mode profile)', () => {
+describe('sinkron profil dari aplikasi (mode profile)', async () => {
   it('profil Chromium login fixture → connected, mode profile', async () => {
     const accountId = await createBrainAccount(ownerToken, 'Sinkron Utama');
     const userProfile = await makeLoggedInProfile();
-    const archive = archiveProfileDir(userProfile);
+    const archive = (await archiveProfileDir(userProfile));
     const synced = await syncProfile(ownerToken, accountId, archive);
     expect(synced.status).toBe(200);
     expect(synced.json.account?.status).toBe('connected');
@@ -324,8 +324,8 @@ describe('sinkron profil dari aplikasi (mode profile)', () => {
     ]);
     const synced = await syncProfile(ownerToken, accountId, evil);
     expect(synced.status).toBe(400);
-    expect(existsSync(join(tmp, 'profiles', 'evil.txt'))).toBe(false);
-    expect(existsSync(join(tmp, 'evil.txt'))).toBe(false);
+    expect(existsSync((await join(tmp, 'profiles', 'evil.txt')))).toBe(false);
+    expect(existsSync((await join(tmp, 'evil.txt')))).toBe(false);
     await api('DELETE', `/api/muse-accounts/${accountId}`, ownerToken);
   }, 60_000);
 
@@ -338,7 +338,7 @@ describe('sinkron profil dari aplikasi (mode profile)', () => {
   }, 60_000);
 });
 
-describe('gerbang impor sesi & sinkron profil', () => {
+describe('gerbang impor sesi & sinkron profil', async () => {
   it('asing 404, manual 410 untuk kedua endpoint', async () => {
     const otherToken = await registerUser('Orang Lain', 'lain-sesi@example.com');
     const mineId = await createBrainAccount(ownerToken, 'Gerbang Sesi');

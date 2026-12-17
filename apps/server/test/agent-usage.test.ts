@@ -120,7 +120,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => fixture.listen(0, '127.0.0.1', r));
   fixtureBase = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
 
-  built = buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' });
+  built = (await buildApp({ dbPath: ':memory:', passphrase: 'uji-pass' }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
   ownerToken = (await api<{ token: string }>('POST', '/api/auth/login', undefined, { passphrase: 'uji-pass' })).json.token;
@@ -148,10 +148,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await built.close();
-  await new Promise<void>((r) => fixture.close(() => r()));
+  await new Promise<void>(async (r) => (await fixture.close(() => r())));
 });
 
-describe('penghitung token otak API', () => {
+describe('penghitung token otak API', async () => {
   it('OpenAI-compat dengan usage chunk (gaya DeepSeek) tercatat persis', async () => {
     await api('POST', `/api/rooms/${roomIds.terukur}/messages`, ownerToken, { text: '@terukur halo' });
     expect(await waitReply(roomIds.terukur, agentIds.terukur, 'Jawaban fixture openai.')).toBe(true);

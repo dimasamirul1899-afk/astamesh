@@ -83,11 +83,11 @@ export class OpenAiCompatBrain implements Brain {
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
     const nameMap = buildToolNameMap(ctx.tools);
     const providerToolNames = ctx.tools.map((t) => nameMap.toProvider.get(t.name) ?? t.name);
-    const messages: Record<string, unknown>[] = historyToChat(ctx, 30, providerToolNames).map(
+    const messages: Record<string, unknown>[] = (await historyToChat(ctx, 30, providerToolNames)).map(
       (m: ChatMessage) => ({ role: m.role, content: m.content }),
     );
-    const tools = openAiTools(ctx.tools, nameMap);
-    const url = chatCompletionsUrl(this.cfg.baseUrl);
+    const tools = (await openAiTools(ctx.tools, nameMap));
+    const url = (await chatCompletionsUrl(this.cfg.baseUrl));
     // Measured provider usage vs chars/4 fallback, tracked per iteration:
     // an iteration whose stream carries no usage chunk is estimated.
     let tokensIn = 0;
@@ -226,7 +226,7 @@ export class OpenAiCompatBrain implements Brain {
         } catch {
           args = {};
         }
-        const originalName = nameMap.fromProvider.get(call.name) ?? call.name;
+        const originalName = (await nameMap.fromProvider.get(call.name)) ?? call.name;
         yield { type: 'brain.tool_call', callId: call.id, name: originalName, args };
         const result = await ctx.callTool(originalName, args);
         messages.push({

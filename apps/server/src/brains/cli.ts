@@ -33,7 +33,7 @@ export class CliBrain implements Brain {
   }
 
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
-    const prompt = flatPrompt(ctx);
+    const prompt = (await flatPrompt(ctx));
     const args = [...(this.cfg.args ?? [])];
     if (this.cfg.inputMode === 'arg') args.push(prompt);
     const timeoutMs = this.cfg.timeoutMs ?? 120_000;

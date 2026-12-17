@@ -46,10 +46,10 @@ const EMPTY: DownloadsInfo = { version: null, files: [] };
  * kosong. Entri yang file-nya tidak ada di disk dilewati; ukuran
  * selalu dari filesystem (manifest hanya cadangan bila stat gagal).
  */
-export function readDownloads(dir: string): DownloadsInfo {
+export async function readDownloads(dir: string): Promise<DownloadsInfo> {
   let parsed: z.infer<typeof manifestSchema>;
   try {
-    parsed = manifestSchema.parse(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')));
+    parsed = manifestSchema.parse(JSON.parse(readFileSync((await join(dir, 'manifest.json')), 'utf8')));
   } catch {
     return EMPTY;
   }
@@ -57,7 +57,7 @@ export function readDownloads(dir: string): DownloadsInfo {
   for (const entry of parsed.files) {
     let size = entry.size ?? 0;
     try {
-      const st = statSync(join(dir, entry.file));
+      const st = statSync((await join(dir, entry.file)));
       if (!st.isFile()) continue;
       size = st.size;
     } catch {
@@ -100,44 +100,44 @@ function parseRange(header: string, size: number): { start: number; end: number 
   return { start, end };
 }
 
-export function registerDownloadRoutes(app: FastifyInstance, downloadsDir: string): void {
+export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir: string): Promise<void> {
   // Publik: halaman login juga menampilkan tombol unduh.
-  app.get('/api/downloads', async (_req, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    return readDownloads(downloadsDir);
-  });
+  (await app.get('/api/downloads', async (_req, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        return (await readDownloads(downloadsDir));
+      }));
 
-  app.get('/downloads/:file', async (req, reply) => {
-    const { file } = req.params as { file: string };
-    // Whitelist ketat: hanya nama persis dari manifest. Nama hasil
-    // decode Fastify yang mengandung "/" atau ".." tidak akan cocok.
-    const entry = fileNamePattern.test(file) && !file.includes('..')
-      ? readDownloads(downloadsDir).files.find((f) => f.file === file)
-      : undefined;
-    if (!entry) return reply.code(404).send({ error: 'not_found' });
+  (await app.get('/downloads/:file', async (req, reply) => {
+        const { file } = req.params as { file: string };
+        // Whitelist ketat: hanya nama persis dari manifest. Nama hasil
+        // decode Fastify yang mengandung "/" atau ".." tidak akan cocok.
+        const entry = (await fileNamePattern.test(file)) && !file.includes('..')
+          ? (await readDownloads(downloadsDir)).files.find((f) => f.file === file)
+          : undefined;
+        if (!entry) return (await reply.code(404).send({ error: 'not_found' }));
 
-    const path = join(downloadsDir, entry.file);
-    if (!existsSync(path)) return reply.code(404).send({ error: 'not_found' });
-    const size = statSync(path).size;
+        const path = (await join(downloadsDir, entry.file));
+        if (!existsSync(path)) return (await reply.code(404).send({ error: 'not_found' }));
+        const size = statSync(path).size;
 
-    reply
-      .header('Content-Type', CONTENT_TYPES[extname(entry.file).toLowerCase()] ?? 'application/octet-stream')
-      .header('Content-Disposition', `attachment; filename="${entry.file}"`)
-      .header('Accept-Ranges', 'bytes')
-      .header('Cache-Control', 'public, max-age=3600');
+        reply
+          .header('Content-Type', CONTENT_TYPES[extname(entry.file).toLowerCase()] ?? 'application/octet-stream')
+          .header('Content-Disposition', `attachment; filename="${entry.file}"`)
+          .header('Accept-Ranges', 'bytes')
+          .header('Cache-Control', 'public, max-age=3600');
 
-    const rangeHeader = req.headers.range;
-    if (rangeHeader) {
-      const range = parseRange(rangeHeader, size);
-      if (!range) {
-        return reply.code(416).header('Content-Range', `bytes */${size}`).send();
-      }
-      return reply
-        .code(206)
-        .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
-        .header('Content-Length', String(range.end - range.start + 1))
-        .send(createReadStream(path, { start: range.start, end: range.end }));
-    }
-    return reply.header('Content-Length', String(size)).send(createReadStream(path));
-  });
+        const rangeHeader = req.headers.range;
+        if (rangeHeader) {
+          const range = parseRange(rangeHeader, size);
+          if (!range) {
+            return (await reply.code(416).header('Content-Range', `bytes */${size}`).send());
+          }
+          return (await reply
+                  .code(206)
+                  .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+                  .header('Content-Length', String(range.end - range.start + 1))
+                  .send(createReadStream(path, { start: range.start, end: range.end })));
+        }
+        return (await reply.header('Content-Length', String(size)).send(createReadStream(path)));
+      }));
 }
