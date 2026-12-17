@@ -87,6 +87,26 @@ describe('unduhan aplikasi', async () => {
     expect(Buffer.from(await res.arrayBuffer())).toEqual(EXE_BODY.subarray(2, 6));
   });
 
+  it('Range + Accept-Encoding br → 206 tanpa Content-Encoding (resume CDN utuh)', async () => {
+    // Permintaan mentah: fetch undici mendekompresi otomatis dan bisa
+    // menyembunyikan header Content-Encoding dari server.
+    const { request } = await import('node:http');
+    const { status, headers, body } = await new Promise<{ status: number; headers: Record<string, unknown>; body: Buffer }>((resolve, reject) => {
+      const req = request(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`, {
+        headers: { range: 'bytes=2-5', 'accept-encoding': 'br' },
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(206);
+    expect(headers['content-encoding']).toBeUndefined();
+    expect(body).toEqual(EXE_BODY.subarray(2, 6));
+  });
+
   it('Range di luar ukuran → 416', async () => {
     const res = await fetch(`${base}/downloads/AstaMesh-0.7.0-tauri-setup.exe`, {
       headers: { range: `bytes=${EXE_BODY.length + 10}-` },

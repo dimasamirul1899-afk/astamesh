@@ -35,5 +35,5 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "type": "module",
-  "version": "0.17.0"
+  "version": "0.17.1"
 }

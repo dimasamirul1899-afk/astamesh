@@ -205,7 +205,9 @@ export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir:
     return { available, version: info.version, url: apk.url, size: apk.size };
   });
 
-  app.get('/downloads/:file', async (req, reply) => {
+  // compress:false — artefak biner tidak boleh terkompresi: irisan Range
+  // ber-Content-Encoding membuat CDN menyajikan berkas utuh (resume gagal).
+  app.get('/downloads/:file', { config: { compress: false } }, async (req, reply) => {
         const { file } = req.params as { file: string };
         // Whitelist ketat: hanya nama persis dari manifest. Nama hasil
         // decode Fastify yang mengandung "/" atau ".." tidak akan cocok.
