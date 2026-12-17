@@ -116,6 +116,10 @@ describe('multi-agent conversation over WS', async () => {
     });
     ws.on('message', (data) => events.push(JSON.parse(String(data)) as ClientEvent));
     (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId })));
+    // Tunggu ack langganan agar event ruang tidak terlewat balapan.
+    await expect
+      .poll(() => events.some((e) => e.type === 'room.subscribed'), { timeout: 10000 })
+      .toBe(true);
 
     const posted = await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, {
       text: '@alpha mulai',

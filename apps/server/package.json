@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@astamesh/core": "*",
+    "@fastify/compress": "^8.3.1",
     "cross-spawn": "7.1.2",
     "fastify": "^5.2.0",
     "ioredis": "^5.11.1",

@@ -1,5 +1,6 @@
 // App assembly: Fastify + Hub + WS. Used by main.ts and by tests.
 import Fastify, { type FastifyInstance } from 'fastify';
+import compress from '@fastify/compress';
 import type { ClientEvent } from '@astamesh/core';
 import { bootstrapOwnerId, openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
@@ -15,6 +16,7 @@ import { ensureUserAgent } from './store.js';
 import { AstacService, type AstacServiceOptions } from './astac-link.js';
 import { DeviceHub } from './devices.js';
 import { createEventBus, type EventBus } from './event-bus.js';
+import { RateLimiters, type RateLimitOptions } from './rate-limit.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -44,9 +46,13 @@ async function registerStatic(app: FastifyInstance): Promise<void> {
         const rel = normalize(url).replace(/^([/\\])+/, '');
         const file = (await join(dist, rel));
         if (rel && file.startsWith(dist) && existsSync(file) && extname(file)) {
-          return (await reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').send(readFileSync(file)));
+          // Aset Vite ber-hash di /assets: immutable selamanya.
+          const cache = rel.startsWith('assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=3600';
+          return (await reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').header('cache-control', cache).send(readFileSync(file)));
         }
-        return (await reply.header('content-type', MIME['.html']).send(readFileSync((await join(dist, 'index.html')))));
+        return (await reply.header('content-type', MIME['.html']).header('cache-control', 'no-cache').send(readFileSync((await join(dist, 'index.html')))));
       });
 }
 
@@ -56,6 +62,8 @@ export interface AppOptions {
   dbUrl?: string;
   /** redis:// URL → bus event antar-instance; tanpa ini bus lokal. */
   redisUrl?: string;
+  /** Batas laju auth & kirim pesan (uji dapat mengecilkan). */
+  rateLimit?: RateLimitOptions;
   passphrase: string;
   logger?: boolean;
   /** Test seams; defaults read the process env. */
@@ -110,10 +118,20 @@ export interface BuiltApp {
 export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase, dbUrl: opts.dbUrl }));
   const bus = await createEventBus(opts.redisUrl);
+  const rateLimiters = new RateLimiters(opts.rateLimit);
   const vault = (await Vault.open(db, opts.passphrase));
   (await ensureUserAgent(db));
 
   const app = Fastify({ logger: opts.logger ?? false });
+  // Kompresi HTTP (brotli/gzip) untuk jaringan lemot; ambang 1KB.
+  // Hanya tipe teks/JSON: artefak unduhan biner tidak dikompresi ulang
+  // (Content-Length & Range harus utuh).
+  await app.register(compress, {
+    encodings: ['br', 'gzip'],
+    threshold: 1024,
+    customTypes: (contentType: string) =>
+      /^(text\/|application\/(json|javascript|xml)|image\/svg)/.test(contentType),
+  });
   // CORS: token-authenticated local-first engine; allow browser/Electron/Capacitor
   // origins to call the API. Authorization header still required for everything.
   app.addHook('onRequest', async (req, reply) => {
@@ -200,8 +218,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     (opts.dbPath === ':memory:'
       ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads'))
       : (await join(dirname(opts.dbPath), 'downloads')));
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac }));
-  ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus);
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac, rateLimiters }));
+  ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
     app,
@@ -224,6 +242,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       await ws?.close();
       await muse.closeAll();
       await app.close();
+      rateLimiters.close();
       await bus.close();
       (await db.close());
     },

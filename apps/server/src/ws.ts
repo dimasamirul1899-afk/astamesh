@@ -11,6 +11,7 @@ import type { DeviceHub } from './devices.js';
 import type { EventBus } from './event-bus.js';
 import type { Hub } from './hub.js';
 import type { RemoteLoginManager } from './muse-remote-login.js';
+import type { RateLimiters } from './rate-limit.js';
 import { ensureRoomAccess, getAgent, getRoom, listAgents } from './store.js';
 
 interface Client {
@@ -36,6 +37,7 @@ export class WsHub {
     private devices?: DeviceHub,
     private remoteLogin?: RemoteLoginManager,
     private bus?: EventBus,
+    private rateLimiters?: RateLimiters,
   ) {
     // Event dari instance lain (Redis) diantar ke klien lokal di sini;
     // event asal instance ini juga melewati handler yang sama.
@@ -43,7 +45,8 @@ export class WsHub {
       if (env.kind === 'broadcast') await this.deliverLocal(env.ev, env.scopeWorkspaceId);
       else if (env.kind === 'user' && env.userId) await this.deliverToUserLocal(env.userId, env.ev);
     });
-    this.wss = new WebSocketServer({ noServer: true });
+    // permessage-deflate: frame teks besar (delta agent) terkompresi.
+    this.wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
     server.on('upgrade', async (req: IncomingMessage, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/ws/device') {
@@ -102,10 +105,8 @@ export class WsHub {
     const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), chain: Promise.resolve() };
     this.clients.add(client);
     void this.bus?.presenceUp(client.connId, { userId: auth.userId, workspaceId: auth.workspaceId });
-    (await this.send(ws, {
-            type: 'presence',
-            agents: (await listAgents(this.db, auth.workspaceId)).map((a) => ({ agentId: a.id, status: a.status })),
-          }));
+    // Handler dipasang sebelum await pertama: frame yang tiba selama
+    // presence dikirim tidak boleh hilang (EventEmitter tanpa listener).
     ws.on('message', (data) => {
       client.chain = client.chain.then(() => this.onClientMessage(client, String(data))).catch(() => {});
     });
@@ -115,6 +116,10 @@ export class WsHub {
     };
     ws.on('close', drop);
     ws.on('error', drop);
+    (await this.send(ws, {
+            type: 'presence',
+            agents: (await listAgents(this.db, auth.workspaceId)).map((a) => ({ agentId: a.id, status: a.status })),
+          }));
   }
 
   /** A socket must never outlive its credentials or retain another workspace's subscriptions. */
@@ -149,6 +154,7 @@ export class WsHub {
         return;
       }
       client.rooms.add(msg.roomId);
+      (await this.send(client.ws, { type: 'room.subscribed', roomId: msg.roomId }));
     } else if (type === 'room.unsubscribe' && typeof msg.roomId === 'string') {
       (await client.rooms.delete(msg.roomId));
     } else if (type === 'room.typing' && typeof msg.roomId === 'string') {
@@ -160,6 +166,10 @@ export class WsHub {
                 typing: msg.typing === true,
               }));
     } else if (type === 'message.send' && typeof msg.roomId === 'string' && typeof msg.text === 'string') {
+      if (this.rateLimiters && !this.rateLimiters.message.allow(client.auth.userId)) {
+        (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'terlalu banyak pesan. Coba lagi sebentar lagi.' }));
+        return;
+      }
       const room = (await getRoom(this.db, msg.roomId));
       if (!room || room.workspaceId !== client.auth.workspaceId) {
         (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));

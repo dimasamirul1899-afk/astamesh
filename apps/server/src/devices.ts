@@ -329,11 +329,15 @@ export class DeviceHub {
     }
     const conn: DeviceConn = { ws, device, lastHeartbeatAt: Date.now() };
     this.conns.set(device.id, conn);
+    // Handler sebelum await pertama agar hello awal tidak hilang.
+    let chain = Promise.resolve();
+    ws.on('message', (data) => {
+      chain = chain.then(() => this.onDeviceMessage(conn, String(data))).catch(() => {});
+    });
     (await this.store.touchDevice(device.id));
     (await this.send(ws, { type: 'welcome', deviceId: device.id, heartbeatMs: 20_000 }));
     (await this.emitPresence(device));
 
-    ws.on('message', async (data) => (await this.onDeviceMessage(conn, String(data))));
     const drop = async () => {
       if (this.conns.get(device.id) !== conn) return;
       this.conns.delete(device.id);

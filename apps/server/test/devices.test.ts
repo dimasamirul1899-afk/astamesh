@@ -157,10 +157,17 @@ describe('relay exec', async () => {
   });
 
   it('perangkat tampil online setelah hello', async () => {
-    const list = await api<{ devices: { id: string; online: boolean; capabilities: string[] }[] }>('GET', '/api/devices', ani.token);
-    const dev = list.json.devices.find((d) => d.id === deviceId)!;
-    expect(dev.online).toBe(true);
-    expect(dev.capabilities).toContain('exec');
+    // Hello diproses async: tunggu sampai capabilities tercatat.
+    await expect
+      .poll(
+        async () => {
+          const list = await api<{ devices: { id: string; online: boolean; capabilities: string[] }[] }>('GET', '/api/devices', ani.token);
+          const dev = list.json.devices.find((d) => d.id === deviceId);
+          return dev?.online === true && dev.capabilities.includes('exec');
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true);
   });
 
   it('exec biasa mengalir end-to-end dan tercatat di audit', async () => {

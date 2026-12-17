@@ -76,6 +76,8 @@ export type StreamEvent =
       data: string;
     }
   | { type: 'room.typing'; roomId: string; agentId: string; typing: boolean }
+  /** Ack langganan ruang: setelah ini event ruang dijamin mengalir. */
+  | { type: 'room.subscribed'; roomId: string }
   | { type: 'error'; roomId: string | null; message: string }
   // --- brain-facing events (brain → hub) ---
   | { type: 'brain.delta'; text: string }

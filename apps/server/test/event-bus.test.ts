@@ -160,9 +160,7 @@ describe.skipIf(!REDIS_URL)('dua engine satu basis data + Redis', () => {
       ws!.once('error', reject);
     });
     ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-    await waitFor(() => events.some((e) => e.type === 'presence'), 30_000);
-    // Beri waktu subscribe terproses sebelum pesan dikirim via engine A.
-    await new Promise((r) => setTimeout(r, 500));
+    await waitFor(() => events.some((e) => e.type === 'room.subscribed'), 30_000);
 
     const sent = await api(baseA, 'POST', `/api/rooms/${roomId}/messages`, token, { text: '@busbot halo lintas engine' });
     expect(sent.status).toBe(201);

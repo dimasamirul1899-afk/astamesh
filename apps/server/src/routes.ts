@@ -145,6 +145,7 @@ import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError, isInternalSecretName } from './brain-policy.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
 import { ASTAC_FREE_SOURCE, type AstacService } from './astac-link.js';
+import type { RateLimiters } from './rate-limit.js';
 import { isLoopbackIp, secretMatches } from './astac-bot.js';
 import { RemoteLoginBusyError, type RemoteLoginManager } from './muse-remote-login.js';
 import { rowToDevice, type DeviceHub } from './devices.js';
@@ -168,6 +169,7 @@ export interface RouteDeps {
   devices: DeviceHub;
   downloadsDir: string;
   astac: AstacService;
+  rateLimiters: RateLimiters;
 }
 
 declare module 'fastify' {
@@ -185,7 +187,14 @@ async function zodFail(reply: FastifyReply, issues: { path: (string | number)[];
 }
 
 export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Promise<void> {
-  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, astac } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, astac, rateLimiters } = deps;
+
+  /** Batas laju permintaan auth per IP (di atas lockout kegagalan). */
+  const authRateGuard = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!rateLimiters.auth.allow(req.ip)) {
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi sebentar lagi.'));
+    }
+  };
 
   app.setErrorHandler(async (err: Error, _req, reply) => {
     if (err instanceof DomainError) return (await fail(reply, err.statusCode, err.message));
@@ -335,7 +344,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return false;
   };
 
-  app.post('/api/auth/register', async (req, reply) => {
+  app.post('/api/auth/register', { preHandler: authRateGuard }, async (req, reply) => {
     const body = (req.body ?? {}) as { email?: unknown };
     const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
     if ((await rateLimitExceeded(rateKey))) {
@@ -359,7 +368,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await startSession(reply, user, 201));
   });
 
-  app.post('/api/auth/login', async (req, reply) => {
+  app.post('/api/auth/login', { preHandler: authRateGuard }, async (req, reply) => {
     const body = (req.body ?? {}) as { email?: unknown; passphrase?: unknown };
 
     // Legacy clients: { passphrase } → bootstrap owner session.
@@ -1609,6 +1618,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   app.post('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
+    if (!rateLimiters.message.allow(req.auth!.userId)) {
+      return (await fail(reply, 429, 'terlalu banyak pesan. Coba lagi sebentar lagi.'));
+    }
     const parsed = postMessageSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
     const roomId = (req.params as { id: string }).id;
