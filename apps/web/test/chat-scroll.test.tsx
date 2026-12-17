@@ -3,7 +3,7 @@
 // "Ke pesan terbaru" tersembunyi saat sudah di bawah.
 import { describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { isNearBottom, shouldFollowToBottom } from '../src/lib/scroll';
+import { computeWindow, isNearBottom, shouldFollowToBottom } from '../src/lib/scroll';
 
 const agent = {
   id: 'a1', handle: '@sinta', displayName: 'Sinta', hue: 200, kind: 'api',
@@ -68,6 +68,37 @@ describe('shouldFollowToBottom', () => {
   it('sesudahnya mengikuti hanya bila menempel di bawah', () => {
     expect(shouldFollowToBottom({ stick: true, roomChanged: false })).toBe(true);
     expect(shouldFollowToBottom({ stick: false, roomChanged: false })).toBe(false);
+  });
+});
+
+describe('computeWindow (virtualisasi)', () => {
+  const heights = Array.from({ length: 100 }, () => 100); // total 10.000
+
+  it('stick: jendela dijangkar ke bawah, pesan terbaru selalu terender', () => {
+    const w = computeWindow({ heights, scrollTop: 0, viewportHeight: 500, stick: true, overscanPx: 200 });
+    expect(w.end).toBe(100);
+    expect(w.bottomSpacer).toBe(0);
+    expect(w.start).toBeGreaterThan(80);
+    expect(w.topSpacer).toBe(w.start * 100);
+  });
+
+  it('tidak stick: jendela mengikuti scrollTop dengan overscan', () => {
+    const w = computeWindow({ heights, scrollTop: 2000, viewportHeight: 500, stick: false, overscanPx: 200 });
+    expect(w.start).toBe(18);
+    expect(w.end).toBe(27);
+    expect(w.topSpacer).toBe(1800);
+    expect(w.bottomSpacer).toBe(10000 - 1800 - 900);
+  });
+
+  it('daftar pendek terender seluruhnya', () => {
+    const w = computeWindow({ heights: [100, 100], scrollTop: 0, viewportHeight: 500, stick: true });
+    expect(w).toMatchObject({ start: 0, end: 2, topSpacer: 0, bottomSpacer: 0 });
+  });
+
+  it('kosong aman', () => {
+    expect(computeWindow({ heights: [], scrollTop: 0, viewportHeight: 500, stick: true })).toMatchObject({
+      start: 0, end: 0, totalHeight: 0,
+    });
   });
 });
 

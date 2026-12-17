@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Loader2, MessagesSquare } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { isNearBottom, shouldFollowToBottom } from '../lib/scroll';
+import { computeWindow, isNearBottom, shouldFollowToBottom } from '../lib/scroll';
 import { MessageItem, PassGroupLine, TraceGroup, isPassMessage } from './MessageItem';
 import { Composer } from './Composer';
 import { ApprovalCard } from './ApprovalCard';
@@ -9,6 +9,8 @@ import { Button, EmptyState, SkeletonRows, agentColor } from './ui';
 import type { Message } from '../lib/types';
 
 const WINDOW = 60;
+/** Estimasi tinggi item sebelum terukur (termasuk padding bawah 20px). */
+const ESTIMATE: Record<string, number> = { message: 116, pass: 48, traces: 56 };
 
 export function ChatView() {
   const s = useStore();
@@ -20,6 +22,23 @@ export function ChatView() {
   const positionedRoomRef = useRef<string | null>(null);
   const [shown, setShown] = useState(WINDOW);
   const roomId = s.activeRoomId;
+  // Virtualisasi: tinggi terukur per item + posisi gulir terakhir.
+  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(new Map());
+  const heightsRef = useRef(heights);
+  heightsRef.current = heights;
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 });
+  const scrollRafRef = useRef(0);
+  const measure = useCallback((key: string) => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    const h = el.offsetHeight;
+    if (h > 0 && Math.abs((heightsRef.current.get(key) ?? 0) - h) > 1) {
+      setHeights((prev) => {
+        const next = new Map(prev);
+        next.set(key, h);
+        return next;
+      });
+    }
+  }, []);
 
   const roomMessages = useMemo(
     () => s.messages.filter((m) => m.roomId === roomId).sort((a, b) => a.seq - b.seq),
@@ -46,6 +65,33 @@ export function ChatView() {
     }
     return items;
   }, [visible, s.meId]);
+  const itemKey = (item: (typeof renderItems)[number]) => (item.type === 'message' ? item.m.id : item.ms[0].id);
+  const itemHeights = useMemo(
+    () => renderItems.map((item) => heights.get(itemKey(item)) ?? ESTIMATE[item.type]),
+    [renderItems, heights],
+  );
+  const win = computeWindow({
+    heights: itemHeights,
+    scrollTop: viewport.scrollTop,
+    viewportHeight: viewport.height,
+    stick,
+  });
+  const windowItems = renderItems.slice(win.start, win.end);
+
+  // Kompensasi jangkar: bila tinggi item di atas jendela berubah setelah
+  // terukur, geser scrollTop sebesar selisihnya agar posisi baca stabil.
+  const prevHeightsRef = useRef<readonly number[]>([]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const prev = prevHeightsRef.current;
+    if (el && prev.length === itemHeights.length && !stickRef.current) {
+      let delta = 0;
+      for (let i = 0; i < win.start; i++) delta += itemHeights[i] - (prev[i] ?? itemHeights[i]);
+      if (delta !== 0) el.scrollTop += delta;
+    }
+    prevHeightsRef.current = itemHeights;
+  }, [itemHeights, win.start]);
+
   const hopByMessage = useMemo(() => {
     const map = new Map<string, number>();
     let hop = 0;
@@ -140,7 +186,28 @@ export function ChatView() {
     const el = scrollRef.current;
     if (!el) return;
     setStick(isNearBottom(el));
+    if (!scrollRafRef.current) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0;
+        const node = scrollRef.current;
+        if (node) setViewport({ scrollTop: node.scrollTop, height: node.clientHeight });
+      });
+    }
   };
+
+  // Ukuran viewport awal + saat berubah (rotasi/resize).
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setViewport({ scrollTop: el.scrollTop, height: el.clientHeight });
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const node = scrollRef.current;
+      if (node) setViewport({ scrollTop: node.scrollTop, height: node.clientHeight });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [s.loading]);
 
   const handoff = (m: Message) => {
     if (!roomId) return;
@@ -159,7 +226,7 @@ export function ChatView() {
   return (
     <div className="relative flex min-w-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="scroll-area flex-1 overflow-y-auto" role="log" aria-label="Riwayat pesan room">
-        <div ref={contentRef} className="chat-column flex flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
+        <div ref={contentRef} className="chat-column flex flex-col px-4 py-5 sm:px-6 lg:px-8">
           {roomMessages.length === 0 ? (
             <EmptyState
               title="Room ini masih kosong"
@@ -169,22 +236,28 @@ export function ChatView() {
           ) : (
             <>
               {(roomMessages.length > shown || (roomId && s.hasOlderMessages(roomId))) && (
-                <div className="text-center">
+                <div className="pb-5 text-center">
                   <Button variant="ghost" size="sm" disabled={loadingOlder} onClick={() => void loadOlder()}>
                     {loadingOlder ? 'Memuat…' : 'Muat pesan lebih lama'}
                   </Button>
                 </div>
               )}
-              {renderItems.map((item) => item.type === 'pass'
-                ? <PassGroupLine key={item.ms[0].id} messages={item.ms} />
-                : item.type === 'traces'
-                  ? <TraceGroup key={item.ms[0].id} traces={item.ms.flatMap((m) => m.toolTraces ?? [])} color={agentColor(s.agentById(item.ms[0].senderId))} />
-                  : <MessageItem key={item.m.id} message={item.m} onHandoff={handoff} hop={hopByMessage.get(item.m.id)} />)}
-              {pendingApprovals.map((a) => <ApprovalCard key={a.id} approval={a} />)}
+              {win.topSpacer > 0 && <div style={{ height: win.topSpacer }} aria-hidden />}
+              {windowItems.map((item) => (
+                <div key={itemKey(item)} ref={measure(itemKey(item))} className="pb-5">
+                  {item.type === 'pass'
+                    ? <PassGroupLine messages={item.ms} />
+                    : item.type === 'traces'
+                      ? <TraceGroup traces={item.ms.flatMap((m) => m.toolTraces ?? [])} color={agentColor(s.agentById(item.ms[0].senderId))} />
+                      : <MessageItem message={item.m} onHandoff={handoff} hop={hopByMessage.get(item.m.id)} />}
+                </div>
+              ))}
+              {win.bottomSpacer > 0 && <div style={{ height: win.bottomSpacer }} aria-hidden />}
+              {pendingApprovals.map((a) => <div key={a.id} className="pb-5"><ApprovalCard approval={a} /></div>)}
               {workingAgents.map((a) => (
                 <p
                   key={a.id}
-                  className="flex items-center gap-2 border-l-2 pl-3 font-body text-body-sm text-on-surface-variant"
+                  className="flex items-center gap-2 border-l-2 pb-5 pl-3 font-body text-body-sm text-on-surface-variant"
                   style={{ borderColor: agentColor(a) }}
                   role="status"
                 >

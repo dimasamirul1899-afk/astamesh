@@ -1,18 +1,19 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { MailWarning, WifiOff, X } from 'lucide-react';
+import { Loader2, MailWarning, WifiOff, X } from 'lucide-react';
 import { StoreProvider, useStore } from './lib/store';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { ChatView } from './components/ChatView';
 import { RightPanel } from './components/RightPanel';
-import { TaskBoard } from './components/TaskBoard';
-import { MemoryBrowser } from './components/MemoryBrowser';
-import { AgentsView } from './components/AgentsView';
-import { AgentDetail } from './components/AgentDetail';
-import { DevicesView } from './components/DevicesView';
-import { SettingsView } from './components/SettingsView';
-import { CommandPalette } from './components/CommandPalette';
+// View berat dimuat malas (code-splitting): bundel awal hanya shell + chat.
+const TaskBoard = lazy(() => import('./components/TaskBoard').then((m) => ({ default: m.TaskBoard })));
+const MemoryBrowser = lazy(() => import('./components/MemoryBrowser').then((m) => ({ default: m.MemoryBrowser })));
+const AgentsView = lazy(() => import('./components/AgentsView').then((m) => ({ default: m.AgentsView })));
+const AgentDetail = lazy(() => import('./components/AgentDetail').then((m) => ({ default: m.AgentDetail })));
+const DevicesView = lazy(() => import('./components/DevicesView').then((m) => ({ default: m.DevicesView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
 import { CreateRoomDialog } from './components/CreateRoomDialog';
 import { HandoffDialog } from './components/HandoffDialog';
@@ -135,25 +136,37 @@ function Shell() {
             <div className="flex-1"><ErrorState message={s.loadError.message} errorId={s.loadError.errorId} onRetry={s.retryLoad} /></div>
           ) : s.view === 'chat' ? (
             <ChatView />
-          ) : s.view === 'tasks' ? (
-            <TaskBoard openCreate={pendingTaskCreate} onCreateHandled={() => setPendingTaskCreate(false)} />
-          ) : s.view === 'memory' ? (
-            <MemoryBrowser />
-          ) : s.view === 'agent' ? (
-            <AgentDetail />
-          ) : s.view === 'agents' ? (
-            <AgentsView openCreate={pendingAgentCreate} onCreateHandled={() => setPendingAgentCreate(false)} />
-          ) : s.view === 'devices' ? (
-            <DevicesView />
           ) : (
-            <SettingsView />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center" role="status" aria-label="Memuat tampilan">
+                  <Loader2 size={22} className="animate-spin text-on-surface-variant" aria-hidden />
+                </div>
+              }
+            >
+              {s.view === 'tasks' ? (
+                <TaskBoard openCreate={pendingTaskCreate} onCreateHandled={() => setPendingTaskCreate(false)} />
+              ) : s.view === 'memory' ? (
+                <MemoryBrowser />
+              ) : s.view === 'agent' ? (
+                <AgentDetail />
+              ) : s.view === 'agents' ? (
+                <AgentsView openCreate={pendingAgentCreate} onCreateHandled={() => setPendingAgentCreate(false)} />
+              ) : s.view === 'devices' ? (
+                <DevicesView />
+              ) : (
+                <SettingsView />
+              )}
+            </Suspense>
           )}
           {s.view === 'chat' && <RightPanel />}
         </div>
       </div>
       <CreateRoomDialog open={createRoomOpen} onOpenChange={setCreateRoomOpen} />
       <HandoffDialog />
-      <CommandPalette />
+      <Suspense fallback={null}>
+        <CommandPalette />
+      </Suspense>
 
       <div className="pointer-events-none fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[80] flex w-[min(360px,90vw)] flex-col gap-2 md:bottom-4" aria-live="polite">
         {s.toasts.map((t) => (
