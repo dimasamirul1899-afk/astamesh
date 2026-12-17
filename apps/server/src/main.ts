@@ -16,7 +16,8 @@ if (!passphrase) {
 }
 
 const dbUrl = process.env.ASTAMESH_DB_URL;
-const built = (await buildApp({ dbPath, dbUrl, passphrase: passphrase ?? 'astamesh', logger: true }));
+const redisUrl = process.env.REDIS_URL;
+const built = (await buildApp({ dbPath, dbUrl, redisUrl, passphrase: passphrase ?? 'astamesh', logger: true }));
 
 await built.app.listen({ port, host });
 console.log(`[astamesh] engine siap di http://${host}:${port} (db: ${dbPath})`);

@@ -14,6 +14,7 @@ import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from
 import { ensureUserAgent } from './store.js';
 import { AstacService, type AstacServiceOptions } from './astac-link.js';
 import { DeviceHub } from './devices.js';
+import { createEventBus, type EventBus } from './event-bus.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -53,6 +54,8 @@ export interface AppOptions {
   dbPath: string;
   /** postgres:// URL → PostgreSQL (skema tetap); tanpa ini SQLite di dbPath. */
   dbUrl?: string;
+  /** redis:// URL → bus event antar-instance; tanpa ini bus lokal. */
+  redisUrl?: string;
   passphrase: string;
   logger?: boolean;
   /** Test seams; defaults read the process env. */
@@ -100,11 +103,13 @@ export interface BuiltApp {
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
   astac: AstacService;
+  bus: EventBus;
   close: () => Promise<void>;
 }
 
 export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase, dbUrl: opts.dbUrl }));
+  const bus = await createEventBus(opts.redisUrl);
   const vault = (await Vault.open(db, opts.passphrase));
   (await ensureUserAgent(db));
 
@@ -139,7 +144,10 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     }
   });
   let ws: WsHub | null = null;
-  const emit = async (ev: ClientEvent, workspaceId?: string) => (await ws?.broadcast(ev, workspaceId));
+  const emit = async (ev: ClientEvent, workspaceId?: string) => {
+    if (ws) await ws.broadcast(ev, workspaceId);
+    else await bus.publishBroadcast(ev, workspaceId);
+  };
   const profileRoot =
     opts.muse?.profileRoot ??
     process.env.ASTAMESH_MUSE_PROFILE_ROOT ??
@@ -178,8 +186,11 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   await geminiAccounts.ready;
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
   (await astac.start());
-  const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac);
-  const devices = new DeviceHub(db, async (userId, ev) => (await ws?.sendToUser(userId, ev)));
+  const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac, bus);
+  const devices = new DeviceHub(db, async (userId, ev) => {
+    if (ws) await ws.sendToUser(userId, ev);
+    else await bus.publishToUser(userId, ev);
+  });
   const mailer = opts.mailer ?? (await createMailer(db, { log: (msg) => app.log.info(msg) }));
   const turnstile = opts.turnstile ?? createTurnstile();
   const googleAuth: GoogleAuthService = createGoogleAuth(opts.googleAuth);
@@ -190,7 +201,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads'))
       : (await join(dirname(opts.dbPath), 'downloads')));
   (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac }));
-  ws = new WsHub(app.server, db, hub, devices, remoteLogin);
+  ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus);
 
   return {
     app,
@@ -204,6 +215,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     geminiAccounts,
     devices,
     astac,
+    bus,
     close: async () => {
       (await astac.stop());
       (await devices.close());
@@ -212,6 +224,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
       await ws?.close();
       await muse.closeAll();
       await app.close();
+      await bus.close();
       (await db.close());
     },
   };

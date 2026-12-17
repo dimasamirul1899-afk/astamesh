@@ -126,6 +126,7 @@ export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db
   const db = new SqliteDb(new DatabaseSync(path));
   await db.exec('PRAGMA journal_mode = WAL;');
   await db.exec('PRAGMA foreign_keys = ON;');
+  await db.exec('PRAGMA busy_timeout = 5000;');
   await migrate(db, opts);
   return db;
 }

@@ -1,18 +1,21 @@
 // WebSocket hub: clients subscribe to rooms; server pushes StreamEvents.
 // Tenancy: a connection is bound to the session's active workspace —
 // events never cross workspace boundaries.
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { ClientEvent } from '@astamesh/core';
 import { authenticate, type AuthContext } from './auth.js';
 import type { Db } from './db.js';
 import type { DeviceHub } from './devices.js';
+import type { EventBus } from './event-bus.js';
 import type { Hub } from './hub.js';
 import type { RemoteLoginManager } from './muse-remote-login.js';
 import { ensureRoomAccess, getAgent, getRoom, listAgents } from './store.js';
 
 interface Client {
   ws: WebSocket;
+  connId: string;
   /** Antrean pesan per koneksi: subscribe sebelum typing/message berikutnya. */
   chain: Promise<void>;
   token: string;
@@ -32,7 +35,14 @@ export class WsHub {
     private hub: Hub,
     private devices?: DeviceHub,
     private remoteLogin?: RemoteLoginManager,
+    private bus?: EventBus,
   ) {
+    // Event dari instance lain (Redis) diantar ke klien lokal di sini;
+    // event asal instance ini juga melewati handler yang sama.
+    this.bus?.subscribe(async (env) => {
+      if (env.kind === 'broadcast') await this.deliverLocal(env.ev, env.scopeWorkspaceId);
+      else if (env.kind === 'user' && env.userId) await this.deliverToUserLocal(env.userId, env.ev);
+    });
     this.wss = new WebSocketServer({ noServer: true });
     server.on('upgrade', async (req: IncomingMessage, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -89,8 +99,9 @@ export class WsHub {
   }
 
   private async onConnect(ws: WebSocket, token: string, auth: AuthContext): Promise<void> {
-    const client: Client = { ws, token, auth, rooms: new Set(), chain: Promise.resolve() };
+    const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), chain: Promise.resolve() };
     this.clients.add(client);
+    void this.bus?.presenceUp(client.connId, { userId: auth.userId, workspaceId: auth.workspaceId });
     (await this.send(ws, {
             type: 'presence',
             agents: (await listAgents(this.db, auth.workspaceId)).map((a) => ({ agentId: a.id, status: a.status })),
@@ -98,8 +109,12 @@ export class WsHub {
     ws.on('message', (data) => {
       client.chain = client.chain.then(() => this.onClientMessage(client, String(data))).catch(() => {});
     });
-    ws.on('close', async () => this.clients.delete(client));
-    ws.on('error', async () => this.clients.delete(client));
+    const drop = () => {
+      this.clients.delete(client);
+      void this.bus?.presenceDown(client.connId);
+    };
+    ws.on('close', drop);
+    ws.on('error', drop);
   }
 
   /** A socket must never outlive its credentials or retain another workspace's subscriptions. */
@@ -109,6 +124,7 @@ export class WsHub {
     if (!auth || auth.workspaceId !== client.auth.workspaceId ||
         auth.userId !== client.auth.userId || auth.agentId !== client.auth.agentId) {
       this.clients.delete(client);
+      void this.bus?.presenceDown(client.connId);
       client.rooms.clear();
       (await client.ws.close(4003, 'sesi atau workspace berubah; hubungkan ulang'));
       return false;
@@ -198,12 +214,22 @@ export class WsHub {
 
   /** Kirim event hanya ke sesi milik satu user (event perangkat & remote). */
   async sendToUser(userId: string, ev: ClientEvent): Promise<void> {
+    if (this.bus) return this.bus.publishToUser(userId, ev);
+    return this.deliverToUserLocal(userId, ev);
+  }
+
+  private async deliverToUserLocal(userId: string, ev: ClientEvent): Promise<void> {
     for (const client of this.clients) {
       if (client.auth.userId === userId && (await this.refreshAuth(client))) (await this.send(client.ws, ev));
     }
   }
 
   async broadcast(ev: ClientEvent, scopeWorkspaceId?: string): Promise<void> {
+    if (this.bus) return this.bus.publishBroadcast(ev, scopeWorkspaceId);
+    return this.deliverLocal(ev, scopeWorkspaceId);
+  }
+
+  private async deliverLocal(ev: ClientEvent, scopeWorkspaceId?: string): Promise<void> {
     const evWs = scopeWorkspaceId ?? (await this.eventWorkspace(ev));
     // B02: event yang semestinya terbatas workspace dibuang bila konteksnya
     // hilang — jangan pernah disiarkan ke semua workspace.

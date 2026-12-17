@@ -17,6 +17,7 @@ import {
   type TokenUsage,
 } from '@astamesh/core';
 import { tx, type Db } from './db.js';
+import type { EventBus } from './event-bus.js';
 import type { Vault } from './vault.js';
 import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError } from './brain-policy.js';
@@ -118,8 +119,24 @@ export class Hub implements ToolHost {
     private geminiCli: GeminiCliService | null = null,
     private geminiAccounts: GeminiAccountsManager | null = null,
     private astac: AstacService | null = null,
+    private bus: EventBus | null = null,
   ) {
     this.tools = new ToolGateway(db, emit, this);
+    // Kontrol dari instance lain: hentikan rantai ruang / batalkan run
+    // agent yang sedang berjalan di instance ini.
+    this.bus?.subscribe((env) => {
+      if (env.kind !== 'control' || env.origin === this.bus?.instanceId) return;
+      if (env.action === 'stop-room' && env.roomId) this.applyRemoteStop(env.roomId);
+      if (env.action === 'cancel-agent' && env.agentId) this.cancelAgentRuns(env.agentId, false);
+    });
+  }
+
+  private applyRemoteStop(roomId: string): void {
+    const r = this.runtime.get(roomId);
+    if (!r) return;
+    r.stopRequested = true;
+    r.activeController?.abort();
+    r.stretchRuns = 0;
   }
 
   private async rt(roomId: string): Promise<RoomRuntime> {
@@ -135,10 +152,29 @@ export class Hub implements ToolHost {
     // Jangan await prev di sini: fn yang sedang berjalan dapat
     // mengantrekan pesan balasan ke ruang yang sama (deadlock).
     const prev = this.queues.get(roomId) ?? Promise.resolve();
-    const next = prev.then(fn, fn).catch(async (err) => {
+    const next = prev.then(() => this.runWithRoomLock(roomId, fn), () => this.runWithRoomLock(roomId, fn)).catch(async (err) => {
       (await this.emit({ type: 'error', roomId, message: `hub: ${String(err)}` }));
     });
     this.queues.set(roomId, next);
+  }
+
+  /**
+   * Satu ruang hanya diproses satu instance pada satu waktu (Redis).
+   * Instance yang kalah menunggu di posisi antreannya sendiri sampai
+   * kunci bebas; urutan pesan per ruang tetap terjaga.
+   */
+  private async runWithRoomLock(roomId: string, fn: () => Promise<void>): Promise<void> {
+    if (!this.bus?.distributed) return fn();
+    let token: string | null = null;
+    while (!token) {
+      token = await this.bus.acquireRoomLock(roomId);
+      if (!token) await new Promise((r) => setTimeout(r, 200));
+    }
+    try {
+      await fn();
+    } finally {
+      await this.bus.releaseRoomLock(roomId, token);
+    }
   }
 
   /** Resolves when all queued room processing has drained (tests/shutdown). */
@@ -164,6 +200,7 @@ export class Hub implements ToolHost {
     r.stopRequested = true;
     r.activeController?.abort();
     r.stretchRuns = 0;
+    void this.bus?.publishControl('stop-room', { roomId });
     (await this.postSystem(roomId, 'Rantai agent dihentikan oleh pengguna.', 'system'));
     (await this.emit({ type: 'error', roomId, message: 'rantai agent dihentikan' }));
   }
@@ -173,8 +210,9 @@ export class Hub implements ToolHost {
    * process keeps working for a deleted agent. Returns affected rooms;
    * callers await whenIdle(roomId) before deleting rows.
    */
-  cancelAgentRuns(agentId: string): string[] {
+  cancelAgentRuns(agentId: string, broadcast = true): string[] {
     this.canceledAgents.add(agentId);
+    if (broadcast) void this.bus?.publishControl('cancel-agent', { agentId });
     const affected: string[] = [];
     for (const [roomId, r] of this.runtime) {
       if (r.activeAgentId === agentId) {
