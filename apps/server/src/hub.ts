@@ -67,6 +67,8 @@ import {
   USER_AGENT_ID,
 } from './store.js';
 import { ToolGateway, type ToolHost } from './tools.js';
+import { resolveAttachmentsForBrain } from './attachments.js';
+import type { GenerateResult, MediaKind, MediaService } from './media.js';
 
 /** Default per-room brake: max consecutive agent turns in one chat stretch. */
 export const DEFAULT_HOP_LIMIT = 3;
@@ -107,6 +109,22 @@ export interface PostMessageInput {
 
 export class Hub implements ToolHost {
   readonly tools: ToolGateway;
+  private media: MediaService | null = null;
+  private attachmentsRoot: string | null = null;
+
+  /** Dipasang app.ts setelah konstruksi (MediaService butuh poster ke Hub). */
+  attachMedia(media: MediaService): void {
+    this.media = media;
+  }
+
+  setAttachmentsRoot(root: string): void {
+    this.attachmentsRoot = root;
+  }
+
+  async generateMedia(agent: Agent, room: Room, kind: MediaKind, prompt: string): Promise<GenerateResult> {
+    if (!this.media) throw new Error('layanan media tidak tersedia di engine ini');
+    return this.media.generate({ workspaceId: room.workspaceId, roomId: room.id, senderId: agent.id, kind, prompt });
+  }
   private queues = new Map<string, Promise<void>>();
   private runtime = new Map<string, RoomRuntime>();
   /** Agents whose runs were canceled for deletion — suppress error noise. */
@@ -627,12 +645,16 @@ export class Hub implements ToolHost {
         .map((mm) => agentsById.get(mm.agentId))
         .filter((a): a is Agent => !!a)
         .map((a) => ({ handle: a.handle, displayName: a.displayName, kind: a.kind, id: a.id }));
+      const attachments = this.attachmentsRoot
+        ? await resolveAttachmentsForBrain(this.db, this.attachmentsRoot, history)
+        : [];
       const stream = (await brain.run({
               agent,
               room,
               members,
               trigger,
               history,
+              attachments,
               memory,
               tools: this.tools.specsFor(agent),
               callTool: async (name, args) => (await this.tools.execute(agent, room, name, args)),

@@ -1,6 +1,7 @@
 // App assembly: Fastify + Hub + WS. Used by main.ts and by tests.
 import Fastify, { type FastifyInstance } from 'fastify';
 import compress from '@fastify/compress';
+import multipart from '@fastify/multipart';
 import type { ClientEvent } from '@astamesh/core';
 import { bootstrapOwnerId, openDb, type Db } from './db.js';
 import { Hub } from './hub.js';
@@ -10,6 +11,7 @@ import { RemoteLoginManager } from './muse-remote-login.js';
 import { GeminiCliService } from './gemini-cli.js';
 import { GeminiAccountsManager } from './gemini-accounts.js';
 import { registerRoutes } from './routes.js';
+import { MediaService } from './media.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
 import { ensureUserAgent } from './store.js';
@@ -95,6 +97,8 @@ export interface AppOptions {
   };
   /** Direktori artefak unduhan aplikasi; default <dbDir>/downloads. */
   downloadsDir?: string;
+  /** Direktori lampiran berkas; default <dbDir>/attachments. */
+  attachmentsDir?: string;
   /** Agent gratis ASTAC: opsi bot/kunci operator; bawaan membaca env. */
   astac?: AstacServiceOptions;
 }
@@ -111,6 +115,8 @@ export interface BuiltApp {
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
   astac: AstacService;
+  media: MediaService;
+  attachmentsDir: string;
   bus: EventBus;
   close: () => Promise<void>;
 }
@@ -123,6 +129,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   (await ensureUserAgent(db));
 
   const app = Fastify({ logger: opts.logger ?? false });
+  await app.register(multipart);
   // Kompresi HTTP (brotli/gzip) untuk jaringan lemot; ambang 1KB.
   // Hanya tipe teks/JSON: artefak unduhan biner tidak dikompresi ulang
   // (Content-Length & Range harus utuh).
@@ -218,7 +225,19 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     (opts.dbPath === ':memory:'
       ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-downloads'))
       : (await join(dirname(opts.dbPath), 'downloads')));
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, astac, rateLimiters }));
+  const attachmentsDir =
+    opts.attachmentsDir ??
+    process.env.ASTAMESH_ATTACHMENTS_DIR ??
+    (opts.dbPath === ':memory:'
+      ? (await join(process.env.TMPDIR ?? '/tmp', 'astamesh-attachments'))
+      : (await join(dirname(opts.dbPath), 'attachments')));
+  const media = new MediaService(db, vault, attachmentsDir, async (roomId, senderId, parts) => {
+    await hub.postMessage(roomId, senderId, { kind: 'chat', parts });
+  });
+  hub.attachMedia(media);
+  hub.setAttachmentsRoot(attachmentsDir);
+  media.start();
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, rateLimiters }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
@@ -233,8 +252,11 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     geminiAccounts,
     devices,
     astac,
+    media,
+    attachmentsDir,
     bus,
     close: async () => {
+      media.stop();
       (await astac.stop());
       (await devices.close());
       // Hub ditunggu: sesi login jarak jauh (browser + verifikasi)

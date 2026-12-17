@@ -71,6 +71,7 @@ export class AstacFreeBrain implements Brain {
       apiKey: operatorKey,
       maxTokens: ASTAC_MAX_OUTPUT_TOKENS,
       disableThinking: true,
+      vision: false, // DeepSeek flash jalur gratis = teks; gambar jadi catatan metadata
     });
     const requestId = uuidv7();
     let usage: { tokensIn: number; tokensOut: number; estTokensIn?: number; estTokensOut?: number } | undefined;

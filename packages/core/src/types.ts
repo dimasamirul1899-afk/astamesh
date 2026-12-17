@@ -33,6 +33,8 @@ export interface AgentCardCapabilities {
   tools: boolean;
   handoff: boolean;
   memory: boolean;
+  /** Boleh memakai tool generate media (media.image/voice/video). Default mati. */
+  media?: boolean;
   pushNotifications?: boolean;
 }
 

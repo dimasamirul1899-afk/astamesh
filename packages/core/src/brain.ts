@@ -16,9 +16,25 @@ export interface ToolCallResult {
   approvalPending?: string;
 }
 
+/** Lampiran berkas yang sudah diresolusi engine untuk satu run brain. */
+export interface ResolvedAttachment {
+  messageId: string;
+  attachmentId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'text' | 'other';
+  /** Base64 isi gambar (hanya kind image, dibatasi ukuran oleh engine). */
+  base64?: string;
+  /** Kutipan isi berkas teks (hanya kind text, dibatasi panjangnya). */
+  textExcerpt?: string;
+}
+
 export interface BrainContext {
   agent: Agent;
   room: Room;
+  /** Lampiran dari pesan-pesan di history (gambar vision / kutipan teks). */
+  attachments?: ResolvedAttachment[];
   /** Room members (handle + display name) so the agent can @mention peers. */
   members: { handle: string; displayName: string; kind: string }[];
   /** The message that triggered this run. */

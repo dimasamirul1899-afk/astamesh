@@ -4,6 +4,8 @@ import { messageText, type BrainContext, type ToolSpec } from '@astamesh/core';
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+  /** Gambar lampiran untuk brain vision (base64). */
+  images?: { mimeType: string; base64: string }[];
 }
 
 export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): string {
@@ -41,16 +43,43 @@ export function systemPrompt(ctx: BrainContext, displayToolNames?: string[]): st
   return lines.join('\n');
 }
 
-export async function historyToChat(ctx: BrainContext, limit = 30, displayToolNames?: string[]): Promise<ChatMessage[]> {
+export async function historyToChat(
+  ctx: BrainContext,
+  limit = 30,
+  displayToolNames?: string[],
+  opts: { vision?: boolean } = {},
+): Promise<ChatMessage[]> {
   const out: ChatMessage[] = [{ role: 'system', content: (await systemPrompt(ctx, displayToolNames)) }];
+  const byMessage = new Map<string, NonNullable<BrainContext['attachments']>>();
+  for (const a of ctx.attachments ?? []) {
+    const list = byMessage.get(a.messageId) ?? [];
+    list.push(a);
+    byMessage.set(a.messageId, list);
+  }
   for (const m of ctx.history.slice(-limit)) {
     const text = messageText(m);
-    if (!text) continue;
+    const atts = byMessage.get(m.id) ?? [];
+    if (!text && atts.length === 0) continue;
+    const notes: string[] = [];
+    const images: { mimeType: string; base64: string }[] = [];
+    for (const a of atts) {
+      if (a.kind === 'image' && a.base64 && opts.vision) {
+        images.push({ mimeType: a.mimeType, base64: a.base64 });
+        notes.push(`[Lampiran gambar: ${a.name}]`);
+      } else if (a.kind === 'image') {
+        notes.push(`[Lampiran gambar: ${a.name} (${a.mimeType}, ${a.size} byte) — brain ini tidak menerima berkas gambar]`);
+      } else if (a.kind === 'text' && a.textExcerpt) {
+        notes.push(`[Lampiran teks: ${a.name}]\n${a.textExcerpt}`);
+      } else {
+        notes.push(`[Lampiran berkas: ${a.name} (${a.mimeType}, ${a.size} byte)]`);
+      }
+    }
+    const content = [text, ...notes].filter(Boolean).join('\n');
     if (m.senderId === ctx.agent.id) {
-      out.push({ role: 'assistant', content: text });
+      out.push({ role: 'assistant', content });
     } else {
       const sender = ctx.members.find((mm) => mm.handle === m.senderId) ?? ctx.members.find((mm) => (mm as { id?: string }).id === m.senderId);
-      out.push({ role: 'user', content: `[${sender ? '@' + sender.handle : m.senderId}] ${text}` });
+      out.push({ role: 'user', content: `[${sender ? '@' + sender.handle : m.senderId}] ${content}`, ...(images.length ? { images } : {}) });
     }
   }
   return out;

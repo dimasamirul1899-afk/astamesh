@@ -27,13 +27,16 @@ export class GeminiBrain implements Brain {
   }
 
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
-    const chat = (await historyToChat(ctx));
+    const chat = (await historyToChat(ctx, 30, undefined, { vision: true }));
     const system = chat.find((m) => m.role === 'system')?.content ?? '';
     const contents: Record<string, unknown>[] = chat
       .filter((m) => m.role !== 'system')
       .map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
+        parts: [
+          ...(m.images ?? []).map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })),
+          { text: m.content },
+        ],
       }));
     if (contents.length === 0) contents.push({ role: 'user', parts: [{ text: '(mulai)' }] });
     const tools = geminiTools(ctx.tools);

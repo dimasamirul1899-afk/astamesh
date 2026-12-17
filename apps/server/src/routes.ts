@@ -153,6 +153,15 @@ import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import type { Vault } from './vault.js';
 import { safeEqual } from './vault.js';
+import { registerAttachmentRoutes, validateFileParts } from './attachments.js';
+import {
+  deleteMediaKey,
+  getMediaConfig,
+  setMediaConfig,
+  setMediaKey,
+  type MediaKind,
+  type MediaService,
+} from './media.js';
 
 export interface RouteDeps {
   db: Db;
@@ -168,6 +177,8 @@ export interface RouteDeps {
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
   downloadsDir: string;
+  attachmentsDir: string;
+  media: MediaService;
   astac: AstacService;
   rateLimiters: RateLimiters;
 }
@@ -255,6 +266,70 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
   const roomInWs = async (req: FastifyRequest, id: string): Promise<Room | null> =>
     (await getRoomInWorkspace(db, req.auth!.workspaceId, id));
+  (await registerAttachmentRoutes(app, { db, root: deps.attachmentsDir, authGuard, roomInWs, fail }));
+
+  // ---- media (v0.18.0): konfigurasi provider BYO key + generate manusia ----
+  app.get('/api/media/config', { preHandler: authGuard }, async (req) => {
+    const cfg = await getMediaConfig(db, vault, req.auth!.workspaceId);
+    return { config: cfg };
+  });
+
+  app.put('/api/media/config', { preHandler: ownerOnly }, async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const provider = body.provider === 'openai' ? 'openai' : body.provider === 'fal' ? 'fal' : null;
+    if (!provider) return fail(reply, 400, 'provider harus fal atau openai');
+    await setMediaConfig(db, req.auth!.workspaceId, {
+      provider,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : null,
+      imageModel: typeof body.imageModel === 'string' ? body.imageModel : undefined,
+      ttsModel: typeof body.ttsModel === 'string' ? body.ttsModel : undefined,
+      videoModel: typeof body.videoModel === 'string' ? body.videoModel : undefined,
+    });
+    return { config: await getMediaConfig(db, vault, req.auth!.workspaceId) };
+  });
+
+  app.post('/api/media/config/key', { preHandler: ownerOnly }, async (req, reply) => {
+    const apiKey = String(((req.body ?? {}) as Record<string, unknown>).apiKey ?? '').trim();
+    if (!apiKey) return fail(reply, 400, 'apiKey kosong');
+    await setMediaKey(db, vault, req.auth!.workspaceId, apiKey);
+    return { ok: true, hasKey: true };
+  });
+
+  app.delete('/api/media/config/key', { preHandler: ownerOnly }, async (req) => {
+    await deleteMediaKey(db, vault, req.auth!.workspaceId);
+    return { ok: true, hasKey: false };
+  });
+
+  app.post('/api/rooms/:id/media/generate', { preHandler: authGuard }, async (req, reply) => {
+    const roomId = (req.params as { id: string }).id;
+    if (!(await roomInWs(req, roomId))) return fail(reply, 404, 'room tidak ditemukan');
+    if (req.auth!.workspaceRole !== 'owner' && !(await ensureRoomAccess(db, roomId, req.auth!.agentId))) {
+      return fail(reply, 403, 'Ruang pribadi agent lain — kamu bukan pesertanya.');
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const kind = body.kind === 'voice' ? 'voice' : body.kind === 'video' ? 'video' : body.kind === 'image' ? 'image' : null;
+    if (!kind) return fail(reply, 400, 'kind harus image, voice, atau video');
+    const prompt = String(body.prompt ?? '').trim();
+    if (!prompt) return fail(reply, 400, 'prompt kosong');
+    try {
+      const gen = await deps.media.generate({
+        workspaceId: req.auth!.workspaceId,
+        roomId,
+        senderId: req.auth!.agentId,
+        kind: kind as MediaKind,
+        prompt,
+      });
+      return reply.code(gen.status === 'done' ? 201 : 202).send({
+        status: gen.status,
+        jobId: gen.jobId ?? null,
+        attachment: gen.attachment
+          ? { id: gen.attachment.id, name: gen.attachment.name, mimeType: gen.attachment.mimeType, size: gen.attachment.size }
+          : null,
+      });
+    } catch (err) {
+      return fail(reply, 502, String((err as Error)?.message ?? err).slice(0, 300));
+    }
+  });
   const agentInWs = async (req: FastifyRequest, id: string): Promise<Agent | null> =>
     (await getAgentInWorkspace(db, req.auth!.workspaceId, id));
   const taskInWs = async (req: FastifyRequest, id: string): Promise<Task | null> => {
@@ -1631,6 +1706,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     if (parsed.data.taskId && !(await taskInWs(req, parsed.data.taskId))) {
       return (await fail(reply, 404, 'tugas tidak ditemukan'));
     }
+    const filePartError = await validateFileParts(db, req.auth!.workspaceId, parsed.data.parts as Part[] | undefined);
+    if (filePartError) return (await fail(reply, 400, filePartError));
     const message = await hub.postMessage(roomId, req.auth!.agentId, {
       kind: parsed.data.kind,
       parts: parsed.data.parts as Part[] | undefined,

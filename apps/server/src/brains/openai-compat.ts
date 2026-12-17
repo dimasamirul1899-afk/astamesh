@@ -23,6 +23,8 @@ export interface OpenAiCompatConfig {
   maxTokens?: number;
   /** DeepSeek thinking mode off (body `thinking: {type:'disabled'}`). */
   disableThinking?: boolean;
+  /** Kirim lampiran gambar sebagai image_url. Matikan untuk model teks saja. */
+  vision?: boolean;
 }
 
 /**
@@ -83,8 +85,16 @@ export class OpenAiCompatBrain implements Brain {
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
     const nameMap = buildToolNameMap(ctx.tools);
     const providerToolNames = ctx.tools.map((t) => nameMap.toProvider.get(t.name) ?? t.name);
-    const messages: Record<string, unknown>[] = (await historyToChat(ctx, 30, providerToolNames)).map(
-      (m: ChatMessage) => ({ role: m.role, content: m.content }),
+    const messages: Record<string, unknown>[] = (await historyToChat(ctx, 30, providerToolNames, { vision: this.cfg.vision !== false })).map(
+      (m: ChatMessage) => (m.images?.length
+        ? {
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...m.images.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}` } })),
+            ],
+          }
+        : { role: m.role, content: m.content }),
     );
     const tools = (await openAiTools(ctx.tools, nameMap));
     const url = (await chatCompletionsUrl(this.cfg.baseUrl));

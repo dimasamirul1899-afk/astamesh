@@ -36,11 +36,19 @@ export class AnthropicBrain implements Brain {
   }
 
   async *run(ctx: BrainContext): AsyncIterable<BrainEvent> {
-    const chat = (await historyToChat(ctx));
+    const chat = (await historyToChat(ctx, 30, undefined, { vision: true }));
     const system = chat.find((m) => m.role === 'system')?.content ?? '';
     const messages: Record<string, unknown>[] = chat
       .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => (m.images?.length
+        ? {
+            role: m.role,
+            content: [
+              ...m.images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.base64 } })),
+              { type: 'text', text: m.content },
+            ],
+          }
+        : { role: m.role, content: m.content }));
     if (messages.length === 0) messages.push({ role: 'user', content: '(mulai)' });
     const tools = anthropicTools(ctx.tools);
     // Measured vs estimated, per iteration (see openai-compat).

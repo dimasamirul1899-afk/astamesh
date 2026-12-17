@@ -63,6 +63,7 @@ export async function createBrain(agent: Agent, deps: BrainDeps): Promise<Brain>
         apiKey,
         temperature: typeof cfg.temperature === 'number' ? cfg.temperature : undefined,
         maxTokens: typeof cfg.maxTokens === 'number' ? cfg.maxTokens : undefined,
+        vision: cfg.vision === false ? false : undefined,
       } satisfies OpenAiCompatConfig);
     }
     case 'anthropic': {

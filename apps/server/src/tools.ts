@@ -142,7 +142,36 @@ export const TOOL_SPECS: ToolSpec[] = [
       required: ['text'],
     },
   },
+  {
+    name: 'media.image',
+    description: 'Buat gambar dari prompt teks memakai provider media workspace (BYO key). Hasil diposting ke room sebagai lampiran.',
+    parameters: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'media.voice',
+    description: 'Ubah teks menjadi suara (TTS) memakai provider media workspace. Hasil diposting ke room sebagai lampiran audio.',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'media.video',
+    description: 'Buat video dari prompt teks memakai provider media workspace. Video diproses async; hasil diposting ke room bila selesai.',
+    parameters: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+    },
+  },
 ];
+
+const MEDIA_TOOLS = new Set(['media.image', 'media.voice', 'media.video']);
 
 const MIN_LEVEL: Record<string, number> = {
   'room.post': 1,
@@ -155,10 +184,15 @@ const MIN_LEVEL: Record<string, number> = {
   'task.verify': 3,
   'handoff.ask': 3,
   'handoff.tell': 3,
+  'media.image': 3,
+  'media.voice': 3,
+  'media.video': 3,
 };
 
 export interface ToolHost {
   postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message>;
+  /** Generate media via provider workspace; hasil diposting host sebagai pesan agent. */
+  generateMedia(agent: Agent, room: Room, kind: 'image' | 'voice' | 'video', prompt: string): Promise<{ status: 'done' | 'processing'; attachment?: { id: string }; jobId?: string }>;
   /** F01/B09: satu jalur transisi tugas untuk REST dan tool agen. */
   transitionTask(
     taskId: string,
@@ -191,6 +225,7 @@ export class ToolGateway {
       : null;
     return TOOL_SPECS.filter((t) => {
       if (whitelist && !whitelist.includes(t.name)) return false;
+      if (MEDIA_TOOLS.has(t.name) && agent.card.capabilities.media !== true) return false;
       return agent.permissionLevel >= (MIN_LEVEL[t.name] ?? 99);
     });
   }
@@ -215,6 +250,9 @@ export class ToolGateway {
     if (whitelist && !whitelist.includes(name)) {
       return { ok: false, error: `tool ${name} tidak diizinkan untuk agent ini` };
     }
+    if (MEDIA_TOOLS.has(name) && agent.card.capabilities.media !== true) {
+      return { ok: false, error: 'kapabilitas media agent ini mati — aktifkan di detail agent' };
+    }
 
     try {
       switch (name) {
@@ -237,6 +275,20 @@ export class ToolGateway {
           if (!text) return { ok: false, error: 'text kosong' };
           const msg = await this.host.postAgentMessage(room.id, agent.id, text);
           return { ok: true, result: { messageId: msg.id, seq: msg.seq } };
+        }
+        case 'media.image':
+        case 'media.voice':
+        case 'media.video': {
+          const kind = name === 'media.image' ? 'image' : name === 'media.voice' ? 'voice' : 'video';
+          const prompt = String(kind === 'voice' ? args.text ?? '' : args.prompt ?? '').trim();
+          if (!prompt) return { ok: false, error: kind === 'voice' ? 'text kosong' : 'prompt kosong' };
+          const gen = await this.host.generateMedia(agent, room, kind, prompt);
+          return {
+            ok: true,
+            result: gen.status === 'done'
+              ? { status: 'done', attachmentId: gen.attachment?.id, note: 'hasil sudah diposting ke room sebagai lampiran' }
+              : { status: 'processing', jobId: gen.jobId, note: 'video diproses async; hasil diposting ke room bila selesai' },
+          };
         }
         default:
           return { ok: false, error: `tool tidak dikenal: ${name}` };
