@@ -15,7 +15,8 @@ if (!passphrase) {
   console.warn('[astamesh] ASTAMESH_PASSPHRASE tidak diset — memakai passphrase dev "astamesh". Jangan pakai di produksi.');
 }
 
-const built = (await buildApp({ dbPath, passphrase: passphrase ?? 'astamesh', logger: true }));
+const dbUrl = process.env.ASTAMESH_DB_URL;
+const built = (await buildApp({ dbPath, dbUrl, passphrase: passphrase ?? 'astamesh', logger: true }));
 
 await built.app.listen({ port, host });
 console.log(`[astamesh] engine siap di http://${host}:${port} (db: ${dbPath})`);

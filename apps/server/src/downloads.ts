@@ -102,12 +102,12 @@ function parseRange(header: string, size: number): { start: number; end: number 
 
 export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir: string): Promise<void> {
   // Publik: halaman login juga menampilkan tombol unduh.
-  (await app.get('/api/downloads', async (_req, reply) => {
+  app.get('/api/downloads', async (_req, reply) => {
         reply.header('Cache-Control', 'no-store');
         return (await readDownloads(downloadsDir));
-      }));
+      });
 
-  (await app.get('/downloads/:file', async (req, reply) => {
+  app.get('/downloads/:file', async (req, reply) => {
         const { file } = req.params as { file: string };
         // Whitelist ketat: hanya nama persis dari manifest. Nama hasil
         // decode Fastify yang mengandung "/" atau ".." tidak akan cocok.
@@ -139,5 +139,5 @@ export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir:
                   .send(createReadStream(path, { start: range.start, end: range.end })));
         }
         return (await reply.header('Content-Length', String(size)).send(createReadStream(path)));
-      }));
+      });
 }

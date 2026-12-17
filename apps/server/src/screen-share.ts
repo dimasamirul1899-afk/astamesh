@@ -155,7 +155,7 @@ export async function registerScreenShareRoutes(
   const prefix = '/api/screen-share';
   const enabled = () => process.env.ASTAMESH_SCREEN_SHARE === '1';
   async function bind(method: 'GET' | 'POST' | 'DELETE', path: string, run: (req: FastifyRequest, scope: ScreenScope) => unknown) {
-    (await app.route({
+    app.route({
             method, url: prefix + path, preHandler: sessionOnly, bodyLimit: 32_768,
             async handler(req, reply) {
               reply.header('Cache-Control', 'no-store');
@@ -167,7 +167,7 @@ export async function registerScreenShareRoutes(
                 throw err;
               }
             },
-          }));
+          });
   }
   const id = (req: FastifyRequest) => z.object({ id: z.string().regex(idPattern) }).parse(req.params).id;
   const cap = (req: FastifyRequest) => z.string().regex(capPattern).parse(req.headers['x-screen-capability']);

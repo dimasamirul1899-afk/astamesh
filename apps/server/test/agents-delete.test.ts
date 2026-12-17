@@ -325,12 +325,16 @@ describe('hapus agent terdaftar', async () => {
 
     expect((await getContextItem(built.db, agentMemoryId))).toBeNull();
     expect((await getContextItem(built.db, privateMemoryId))).toBeNull();
-    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', agentMemoryId))).toBe(0);
-    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', privateMemoryId))).toBe(0);
+    // PG: indeks pencarian adalah kolom ter-generate di context_items.
+    const ftsCount = async (id: string) => built.db.dialect === 'postgres'
+      ? count('SELECT COUNT(*) AS n FROM context_items WHERE id = ? AND search_vector IS NOT NULL', id)
+      : count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', id);
+    expect(await ftsCount(agentMemoryId)).toBe(0);
+    expect(await ftsCount(privateMemoryId)).toBe(0);
     expect((await getContextItem(built.db, sharedMemoryId))?.text).toContain('ruang bersama');
     expect((await getContextItem(built.db, globalMemoryId))?.text).toContain('global');
     expect((await getContextItem(built.db, betaMemoryId))?.text).toContain('beta');
-    expect((await count('SELECT COUNT(*) AS n FROM context_fts WHERE id = ?', sharedMemoryId))).toBe(1);
+    expect(await ftsCount(sharedMemoryId)).toBe(1);
 
     expect((await getTask(built.db, activeTaskId))?.status).toBe('canceled');
     expect((await getTask(built.db, verifierTaskId))?.status).toBe('canceled');

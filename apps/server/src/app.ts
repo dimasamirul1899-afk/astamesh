@@ -35,7 +35,9 @@ async function registerStatic(app: FastifyInstance): Promise<void> {
   ].filter((p): p is string => !!p);
   const dist = candidates.find((p) => existsSync(join(p, 'index.html')));
   if (!dist) return;
-  (await app.get('/*', async (req, reply) => {
+  // app.get sinkron: meng-await instance Fastify (thenable ready) di
+  // tengah registrasi membuat boot avvio buntu.
+  app.get('/*', async (req, reply) => {
         const url = (req.url ?? '/').split('?')[0];
         if (url.startsWith('/api/') || url === '/ws') return (await reply.code(404).send({ error: 'not_found' }));
         const rel = normalize(url).replace(/^([/\\])+/, '');
@@ -44,11 +46,13 @@ async function registerStatic(app: FastifyInstance): Promise<void> {
           return (await reply.header('content-type', MIME[extname(file)] ?? 'application/octet-stream').send(readFileSync(file)));
         }
         return (await reply.header('content-type', MIME['.html']).send(readFileSync((await join(dist, 'index.html')))));
-      }));
+      });
 }
 
 export interface AppOptions {
   dbPath: string;
+  /** postgres:// URL → PostgreSQL (skema tetap); tanpa ini SQLite di dbPath. */
+  dbUrl?: string;
   passphrase: string;
   logger?: boolean;
   /** Test seams; defaults read the process env. */
@@ -100,7 +104,7 @@ export interface BuiltApp {
 }
 
 export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
-  const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase }));
+  const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase, dbUrl: opts.dbUrl }));
   const vault = (await Vault.open(db, opts.passphrase));
   (await ensureUserAgent(db));
 
@@ -118,7 +122,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     if (req.method === 'OPTIONS') return (await reply.code(204).send());
   });
   // Serve the built SPA same-origin when present (web deployment + Electron sidecar).
-  void registerStatic(app);
+  await registerStatic(app);
   // Arsip profil Chromium (sinkron profil dari aplikasi): body biner
   // mentah, dibatasi di route.
   app.addContentTypeParser(['application/gzip', 'application/octet-stream'], { parseAs: 'buffer' }, (_req, body, done) => {

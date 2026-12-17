@@ -60,7 +60,7 @@ function sqliteParams(params?: readonly DbValue[]): (string | number | bigint | 
 class SqliteDb implements Db {
   readonly dialect = 'sqlite' as const;
   private txQueue: Promise<unknown> = Promise.resolve();
-  private txContext = new AsyncLocalStorage<true>();
+  private txContext = new AsyncLocalStorage<{ active: boolean }>();
 
   constructor(private readonly raw: DatabaseSyncType) {}
 
@@ -82,16 +82,21 @@ class SqliteDb implements Db {
   }
 
   async tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
-    if (this.txContext.getStore()) return fn(this);
+    // Konteks tx yang sudah COMMIT tidak dihitung: pekerjaan async yang
+    // dijadwalkan dari dalam tx (mis. antrean hub) membuka tx baru.
+    if (this.txContext.getStore()?.active) return fn(this);
     const run = async (): Promise<T> => {
+      const ctx = { active: true };
       this.raw.exec('BEGIN');
       try {
-        const out = await this.txContext.run(true, () => fn(this));
+        const out = await this.txContext.run(ctx, () => fn(this));
         this.raw.exec('COMMIT');
         return out;
       } catch (err) {
         try { this.raw.exec('ROLLBACK'); } catch { /* abaikan */ }
         throw err;
+      } finally {
+        ctx.active = false;
       }
     };
     const p = this.txQueue.then(run, run);
@@ -108,13 +113,185 @@ export interface OpenDbOptions {
   /** Bootstrap owner (created only when the users table is empty). */
   ownerEmail?: string;
   ownerPassphrase?: string;
+  /** postgres:// URL → driver PostgreSQL (skema tetap, mode SaaS). */
+  dbUrl?: string;
 }
 
 export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db> {
+  // ASTAMESH_DB_URL + ':memory:' = mode test PG: skema efemeral per
+  // openDb agar isolasi test setara SQLite :memory:. Path file tetap
+  // SQLite (test migrasi legacy membaca file SQLite sungguhan).
+  const url = opts.dbUrl ?? (path === ':memory:' ? process.env.ASTAMESH_DB_URL : undefined);
+  if (url) return openPgDb(url, opts, !opts.dbUrl);
   const db = new SqliteDb(new DatabaseSync(path));
   await db.exec('PRAGMA journal_mode = WAL;');
   await db.exec('PRAGMA foreign_keys = ON;');
   await migrate(db, opts);
+  return db;
+}
+
+// ---------- PostgreSQL (v0.17 Skala tahap 2) ----------
+
+/** Terjemahkan placeholder `?` → `$n`, menghormati string & identifier. */
+export function toPgSql(sql: string): string {
+  let out = '';
+  let n = 0;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      for (i++; i < sql.length; i++) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { out += sql[++i]; continue; }
+          break;
+        }
+      }
+    } else if (ch === '"') {
+      out += ch;
+      for (i++; i < sql.length; i++) {
+        out += sql[i];
+        if (sql[i] === '"') break;
+      }
+    } else if (ch === '?') {
+      out += `$${++n}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function pgParams(params?: readonly DbValue[]): (string | number | bigint | null | Buffer)[] {
+  return (params ?? []).map((p) =>
+    p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p instanceof Uint8Array ? Buffer.from(p) : p,
+  );
+}
+
+type PgPool = import('pg').Pool;
+type PgClient = import('pg').PoolClient;
+
+interface PgTxContext {
+  client: PgClient;
+  /** false setelah COMMIT/ROLLBACK: konteks async yang tertinggal
+   * (mis. antrean hub yang dibuat di dalam tx) tidak boleh memakai
+   * client yang sudah dilepas kembali ke pool. */
+  active: boolean;
+}
+
+class PgDb implements Db {
+  readonly dialect = 'postgres' as const;
+  private txClient = new AsyncLocalStorage<PgTxContext>();
+
+  constructor(
+    private readonly pool: PgPool,
+    private readonly ephemeralSchema: string | null,
+  ) {}
+
+  private activeClient(): PgClient | undefined {
+    const ctx = this.txClient.getStore();
+    return ctx?.active ? ctx.client : undefined;
+  }
+
+  private async query<T>(sql: string, params?: readonly DbValue[]): Promise<T[]> {
+    const client = this.activeClient();
+    const res = client
+      ? await client.query(toPgSql(sql), pgParams(params))
+      : await this.pool.query(toPgSql(sql), pgParams(params));
+    return res.rows as T[];
+  }
+
+  async get<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T | undefined> {
+    const rows = await this.query<T>(sql, params);
+    return rows[0];
+  }
+
+  async all<T = Record<string, unknown>>(sql: string, params?: readonly DbValue[]): Promise<T[]> {
+    return this.query<T>(sql, params);
+  }
+
+  async run(sql: string, params?: readonly DbValue[]): Promise<DbRunResult> {
+    const client = this.activeClient();
+    const res = client
+      ? await client.query(toPgSql(sql), pgParams(params))
+      : await this.pool.query(toPgSql(sql), pgParams(params));
+    return { changes: res.rowCount ?? 0 };
+  }
+
+  async exec(sql: string): Promise<void> {
+    const client = this.activeClient();
+    if (client) await client.query(sql);
+    else await this.pool.query(sql);
+  }
+
+  async tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+    if (this.activeClient()) return fn(this);
+    const client = await this.pool.connect();
+    const ctx: PgTxContext = { client, active: true };
+    try {
+      await client.query('BEGIN');
+      const out = await this.txClient.run(ctx, () => fn(this));
+      await client.query('COMMIT');
+      return out;
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch { /* abaikan */ }
+      throw err;
+    } finally {
+      ctx.active = false;
+      client.release();
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.ephemeralSchema) {
+      try { await this.pool.query(`DROP SCHEMA IF EXISTS "${this.ephemeralSchema}" CASCADE`); } catch { /* abaikan */ }
+    }
+    await this.pool.end();
+  }
+}
+
+async function runPgMigrations(db: PgDb): Promise<void> {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const dir = new URL('../migrations/pg/', import.meta.url);
+  await db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+  const applied = new Set(((await db.all('SELECT version FROM schema_migrations')) as { version: string }[]).map((r) => r.version));
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = await readFile(new URL(file, dir), 'utf8');
+    await db.tx(async () => {
+      await db.exec(sql);
+      await db.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', [file, nowIso()]);
+    });
+  }
+}
+
+async function openPgDb(url: string, opts: OpenDbOptions, ephemeral: boolean): Promise<Db> {
+  const pg = await import('pg');
+  // COUNT/SUM int8 → number (row mapper mengharapkan number).
+  pg.types.setTypeParser(20, (v: string) => parseInt(v, 10));
+  const schema = ephemeral
+    ? `s_${Math.random().toString(16).slice(2, 14)}`
+    : (process.env.ASTAMESH_PG_SCHEMA ?? 'public');
+  if (schema !== 'public') {
+    const boot = new pg.Pool({ connectionString: url, max: 1 });
+    try {
+      await boot.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+    } finally {
+      await boot.end();
+    }
+  }
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    allowExitOnIdle: true,
+    options: `-c search_path=${schema}`,
+  });
+  const db = new PgDb(pool, ephemeral ? schema : null);
+  await runPgMigrations(db);
+  await bootstrapTenancy(db, opts);
+  await migrateMuseAttribution(db);
   return db;
 }
 

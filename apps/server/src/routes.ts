@@ -274,21 +274,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   }
 
   // ---- public ----
-  (await app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.2' })));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.2' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
-  (await app.get('/api/auth/config', async () => ({
+  app.get('/api/auth/config', async () => ({
         turnstileSiteKey: turnstile.siteKey,
         googleLogin: googleAuth.enabled,
-      })));
-
-  // ---- login Google (OAuth 2.0 + PKCE, env-gated) ----
-  (await app.get('/api/auth/google/start', async (_req, reply) => {
-        if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
-        return reply.redirect((await googleAuth.startAuthorization()), 302);
       }));
 
-  (await app.get('/api/auth/google/callback', async (req, reply) => {
+  // ---- login Google (OAuth 2.0 + PKCE, env-gated) ----
+  app.get('/api/auth/google/start', async (_req, reply) => {
+        if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
+        return reply.redirect((await googleAuth.startAuthorization()), 302);
+      });
+
+  app.get('/api/auth/google/callback', async (req, reply) => {
         const failRedirect = () => reply.redirect(`${googleAuth.publicUrl}/?auth_error=google`, 302);
         if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
         const query = (req.query ?? {}) as { code?: string; state?: string; error?: string };
@@ -322,7 +322,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         const { token } = (await createSession(db, user.id, info.activeWorkspaceId));
         // Token di fragment: tidak terkirim ke server/log, dibaca SPA lalu dibersihkan.
         return reply.redirect(`${googleAuth.publicUrl}/#token=${encodeURIComponent(token)}`, 302);
-      }));
+      });
 
   const TURNSTILE_FAIL = 'Verifikasi keamanan gagal. Coba lagi.';
   const checkTurnstile = async (
@@ -401,11 +401,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return { ok: true };
   });
 
-  (await app.get('/api/auth/me', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/auth/me', { preHandler: sessionOnly }, async (req, reply) => {
         const user = (await getUserById(db, req.auth!.userId));
         if (!user) return (await fail(reply, 401, 'token tidak valid'));
         return (await authPayload(user, req.auth!.workspaceId));
-      }));
+      });
 
   app.patch('/api/auth/me', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = updateProfileSchema.safeParse(req.body);
@@ -536,11 +536,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return { workspace: (await getWorkspace(db, id)) };
   });
 
-  (await app.get('/api/workspaces/:id/members', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/workspaces/:id/members', { preHandler: sessionOnly }, async (req, reply) => {
         const id = (req.params as { id: string }).id;
         if (!(await getMembership(db, id, req.auth!.userId))) return (await fail(reply, 404, 'Workspace tidak ditemukan'));
         return { members: (await listWorkspaceMembers(db, id)) };
-      }));
+      });
 
   app.post('/api/workspaces/:id/members', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = inviteMemberSchema.safeParse(req.body);
@@ -568,13 +568,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         }));
   });
 
-  (await app.get('/.well-known/agent-card.json', async () => ({
+  app.get('/.well-known/agent-card.json', async () => ({
         name: 'AstaMesh Engine',
         description: 'Multi-agent workspace engine',
         version: '0.16.2',
         capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
-      })));
+      }));
 
   // ---- tautan Telegram + agent gratis ASTAC ----
   app.post('/api/link/telegram/issue', { preHandler: sessionOnly }, async (req) => {
@@ -585,7 +585,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return { linked: false, code: issued.code, deep_link: issued.deepLink, expires_at: issued.expiresAt };
   });
 
-  (await app.get('/api/link/telegram/status', { preHandler: sessionOnly }, async (req) => {
+  app.get('/api/link/telegram/status', { preHandler: sessionOnly }, async (req) => {
         const info = await astac.statusForUser(req.auth!.userId);
         return {
           status: info.status,
@@ -609,7 +609,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
             bonus_astac: info.tariff.bonusAstac,
           },
         };
-      }));
+      });
 
   app.post('/api/link/telegram/unlink', { preHandler: sessionOnly }, async (req) => {
     const { botNotified } = await astac.unlink(req.auth!.userId);
@@ -711,9 +711,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return null;
   };
 
-  (await app.get('/api/agents', { preHandler: authGuard }, async (req) => ({
+  app.get('/api/agents', { preHandler: authGuard }, async (req) => ({
         agents: await Promise.all((await listAgents(db, req.auth!.workspaceId)).map(serializeAgent)),
-      })));
+      }));
 
   app.post('/api/agents', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = createAgentSchema.safeParse(req.body);
@@ -755,11 +755,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
-  (await app.get('/api/agents/:id', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/agents/:id', { preHandler: authGuard }, async (req, reply) => {
         const agent = (await agentInWs(req, (req.params as { id: string }).id));
         if (!agent) return (await fail(reply, 404, 'agent tidak ditemukan'));
         return { agent: (await serializeAgent(agent)), quota: (await latestQuota(db, agent.id)) };
-      }));
+      });
 
   app.patch('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
     // Accept handles typed with a leading @ (the UI shows @handle).
@@ -917,13 +917,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return { agent: (await serializeAgent(agent)) };
   });
 
-  (await app.get('/api/agents/:id/delete-preview', { preHandler: ownerOnly }, async (req, reply) => {
+  app.get('/api/agents/:id/delete-preview', { preHandler: ownerOnly }, async (req, reply) => {
         const agent = (await agentInWs(req, (req.params as { id: string }).id));
         if (!agent) return (await fail(reply, 404, 'agent tidak ditemukan'));
         return { preview: (await agentDeletionPreview(db, agent)) };
-      }));
+      });
 
-  (await app.delete('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
+  app.delete('/api/agents/:id', { preHandler: ownerOnly }, async (req, reply) => {
         const id = (req.params as { id: string }).id;
         const agent = (await agentInWs(req, id));
         if (!agent) return (await fail(reply, 404, 'agent tidak ditemukan'));
@@ -954,13 +954,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
             canceledApprovals: result.canceledApprovals,
           },
         };
-      }));
+      });
 
-  (await app.get('/api/agents/:id/card', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/agents/:id/card', { preHandler: authGuard }, async (req, reply) => {
         const agent = (await agentInWs(req, (req.params as { id: string }).id));
         if (!agent) return (await fail(reply, 404, 'agent tidak ditemukan'));
         return { card: agent.card };
-      }));
+      });
 
   app.post('/api/agents/:id/test', { preHandler: ownerOnly }, async (req, reply) => {
     const agent = (await agentInWs(req, (req.params as { id: string }).id));
@@ -1029,20 +1029,20 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   };
   // Browsers may omit Origin on a same-origin GET. POST keeps the same
   // local-owner checks as connect without relaxing the origin requirement.
-  (await app.route({
+  app.route({
         method: ['GET', 'POST'], url: '/api/muse-accounts/config', preHandler: sessionOnly,
         handler: async req => ({
           manualLoginAvailable: manualLoginAvailable(req),
           hasDefaultVpn: (await muse.hasDefaultVpn(req.auth!.userId)),
           ...(await muse.proxyConfig(req.auth!.userId)),
         }),
-      }));
+      });
 
   // ---- Profil proxy Muse (per pengguna; password write-only) ----
 
-  (await app.get('/api/proxy-profiles', { preHandler: sessionOnly }, async (req) => ({
+  app.get('/api/proxy-profiles', { preHandler: sessionOnly }, async (req) => ({
         profiles: (await muse.listProxyProfiles(req.auth!.userId)),
-      })));
+      }));
 
   app.post('/api/proxy-profiles', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = createProxyProfileSchema.safeParse(req.body);
@@ -1066,7 +1066,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
-  (await app.delete('/api/proxy-profiles/:id', { preHandler: sessionOnly }, async (req, reply) => {
+  app.delete('/api/proxy-profiles/:id', { preHandler: sessionOnly }, async (req, reply) => {
         try {
           const deleted = (await muse.deleteProxyProfile((req.params as { id: string }).id, req.auth!.userId));
           if (!deleted) return (await fail(reply, 404, 'profil proxy tidak ditemukan'));
@@ -1074,7 +1074,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         } catch (err) {
           return (await museFail(reply, err));
         }
-      }));
+      });
 
   app.post('/api/proxy-profiles/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -1089,7 +1089,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // Proxy teresolusi untuk login native di aplikasi pemilik akun.
   // Aplikasi pemilik mengambilnya langsung dengan token sesinya agar
   // password tidak melewati JS web; respons tidak boleh di-cache.
-  (await app.get('/api/muse-accounts/:id/proxy-for-native', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/muse-accounts/:id/proxy-for-native', { preHandler: sessionOnly }, async (req, reply) => {
         const id = (req.params as { id: string }).id;
         if (!(await muse.getAccount(id, req.auth!.userId))) return (await fail(reply, 404, 'akun Muse tidak ditemukan'));
         try {
@@ -1111,7 +1111,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         } catch (err) {
           return (await museFail(reply, err));
         }
-      }));
+      });
 
   app.post('/api/muse-accounts/vpn', { preHandler: sessionOnly }, async (req, reply) => {
     if (!manualLoginAvailable(req)) return (await fail(reply, 403, 'Profil VPN hanya dapat diatur pemilik engine desktop lokal.'));
@@ -1126,9 +1126,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
-  (await app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
+  app.get('/api/muse-accounts', { preHandler: sessionOnly }, async (req) => ({
         accounts: (await muse.listAccounts(req.auth!.userId)),
-      })));
+      }));
 
   // Audit leak-guard semua akun pengguna (berurutan di engine):
   // bukti egress 3 lapis + cek sesi per akun.
@@ -1279,7 +1279,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
-  (await app.delete('/api/muse-accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
+  app.delete('/api/muse-accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
         try {
           const deleted = await muse.deleteAccount((req.params as { id: string }).id, req.auth!.userId);
           if (!deleted) return (await fail(reply, 404, 'akun Muse tidak ditemukan'));
@@ -1287,7 +1287,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         } catch (err) {
           return (await museFail(reply, err));
         }
-      }));
+      });
 
   app.patch('/api/muse-accounts/:id/network', { preHandler: sessionOnly }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -1334,7 +1334,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // muse.ai exposes no verified usage/limit endpoint (unauthenticated
   // probes return an identical 401 for real and nonsense paths), so the
   // card shows measured usage + the brain's quota status instead.
-  (await app.get('/api/muse-accounts/:id/usage', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/muse-accounts/:id/usage', { preHandler: sessionOnly }, async (req, reply) => {
         try {
           const id = (req.params as { id: string }).id;
           const account = (await muse.getAccount(id, req.auth!.userId));
@@ -1348,16 +1348,16 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         } catch (err) {
           return (await museFail(reply, err));
         }
-      }));
+      });
 
   // ---- Gemini CLI accounts (per-user, several accounts allowed) ----
   // Each account owns a session HOME under the engine; the CLI's OAuth
   // credential stays in the CLI's own files there and responses only
   // report presence, never contents. Management is sessionOnly + scoped
   // to the calling user, exactly like Muse accounts.
-  (await app.get('/api/gemini-cli/accounts', { preHandler: sessionOnly }, async (req) => ({
+  app.get('/api/gemini-cli/accounts', { preHandler: sessionOnly }, async (req) => ({
         accounts: await geminiAccounts.listAccounts(req.auth!.userId),
-      })));
+      }));
 
   app.post('/api/gemini-cli/accounts', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = createGeminiCliAccountSchema.safeParse(req.body);
@@ -1366,11 +1366,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ account }));
   });
 
-  (await app.get('/api/gemini-cli/accounts/:id/status', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/gemini-cli/accounts/:id/status', { preHandler: sessionOnly }, async (req, reply) => {
         const status = await geminiAccounts.statusOf((req.params as { id: string }).id, req.auth!.userId);
         if (!status) return (await fail(reply, 404, 'akun Gemini CLI tidak ditemukan'));
         return { status };
-      }));
+      });
 
   app.post('/api/gemini-cli/accounts/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
     const out = await geminiAccounts.testAccount((req.params as { id: string }).id, req.auth!.userId);
@@ -1378,11 +1378,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return out;
   });
 
-  (await app.delete('/api/gemini-cli/accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
+  app.delete('/api/gemini-cli/accounts/:id', { preHandler: sessionOnly }, async (req, reply) => {
         const deleted = (await geminiAccounts.deleteAccount((req.params as { id: string }).id, req.auth!.userId));
         if (!deleted) return (await fail(reply, 404, 'akun Gemini CLI tidak ditemukan'));
         return { ok: true };
-      }));
+      });
 
   // ---- Perangkat & Remote (per-user: perangkat milik user pemanggil) ----
   // Device agent menghubung keluar lewat WS /ws/device (relay); endpoint
@@ -1404,11 +1404,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ device: claimed.device, token: claimed.token }));
   });
 
-  (await app.get('/api/devices', { preHandler: sessionOnly }, async (req) => ({
+  app.get('/api/devices', { preHandler: sessionOnly }, async (req) => ({
         devices: await Promise.all((await devices.store
                 .listDevices(req.auth!.userId))
           .map(async (d) => rowToDevice(d, (await devices.isOnline(d.id))))),
-      })));
+      }));
 
   app.patch('/api/devices/:id', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = updateDeviceSchema.safeParse(req.body);
@@ -1418,14 +1418,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return { device: rowToDevice(updated, (await devices.isOnline(updated.id))) };
   });
 
-  (await app.delete('/api/devices/:id', { preHandler: sessionOnly }, async (req, reply) => {
+  app.delete('/api/devices/:id', { preHandler: sessionOnly }, async (req, reply) => {
         const id = (req.params as { id: string }).id;
         if (!(await devices.store.revokeDevice(req.auth!.userId, id))) {
           return (await fail(reply, 404, 'perangkat tidak ditemukan'));
         }
         (await devices.disconnectDevice(id));
         return { ok: true };
-      }));
+      });
 
   app.post('/api/devices/:id/exec', { preHandler: sessionOnly }, async (req, reply) => {
     const parsed = deviceExecSchema.safeParse(req.body);
@@ -1443,20 +1443,20 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ exec: result.exec }));
   });
 
-  (await app.get('/api/devices/:id/exec', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/devices/:id/exec', { preHandler: sessionOnly }, async (req, reply) => {
         const id = (req.params as { id: string }).id;
         if (!(await devices.store.getOwnedDevice(req.auth!.userId, id))) {
           return (await fail(reply, 404, 'perangkat tidak ditemukan'));
         }
         return { execs: (await devices.store.listExecs(req.auth!.userId, id)) };
-      }));
+      });
 
-  (await app.get('/api/devices/:id/exec/:requestId', { preHandler: sessionOnly }, async (req, reply) => {
+  app.get('/api/devices/:id/exec/:requestId', { preHandler: sessionOnly }, async (req, reply) => {
         const { id, requestId } = req.params as { id: string; requestId: string };
         const exec = (await devices.store.getExec(req.auth!.userId, id, requestId));
         if (!exec) return (await fail(reply, 404, 'exec tidak ditemukan'));
         return { exec };
-      }));
+      });
 
   app.post('/api/devices/:id/exec/:requestId/approve', { preHandler: sessionOnly }, async (req, reply) => {
     const { id, requestId } = req.params as { id: string; requestId: string };
@@ -1482,9 +1482,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   // ---- rooms ----
-  (await app.get('/api/rooms', { preHandler: authGuard }, async (req) => ({
+  app.get('/api/rooms', { preHandler: authGuard }, async (req) => ({
         rooms: await Promise.all((await listRooms(db, req.auth!.workspaceId)).map(async (r) => ({ ...r, members: (await listMembers(db, r.id)) }))),
-      })));
+      }));
 
   app.post('/api/rooms', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createRoomSchema.safeParse(req.body);
@@ -1530,11 +1530,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ room, members: (await listMembers(db, room.id)) }));
   });
 
-  (await app.get('/api/rooms/:id', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/rooms/:id', { preHandler: authGuard }, async (req, reply) => {
         const room = (await roomInWs(req, (req.params as { id: string }).id));
         if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
         return { room, members: (await listMembers(db, room.id)) };
-      }));
+      });
 
   // Room settings (session only): the agent-turn brake for chat stretches.
   app.patch('/api/rooms/:id', { preHandler: sessionOnly }, async (req, reply) => {
@@ -1556,7 +1556,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ member }));
   });
 
-  (await app.delete('/api/rooms/:id/members/:agentId', { preHandler: sessionOnly }, async (req, reply) => {
+  app.delete('/api/rooms/:id/members/:agentId', { preHandler: sessionOnly }, async (req, reply) => {
         const { id, agentId } = req.params as { id: string; agentId: string };
         const room = (await roomInWs(req, id));
         if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
@@ -1569,9 +1569,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         }
         if (!(await removeMember(db, id, agentId))) return (await fail(reply, 404, 'member tidak ditemukan'));
         return { ok: true };
-      }));
+      });
 
-  (await app.get('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
         const roomId = (req.params as { id: string }).id;
         if (!(await roomInWs(req, roomId))) return (await fail(reply, 404, 'room tidak ditemukan'));
         const q = req.query as { after_seq?: string; before_seq?: string; latest?: string; limit?: string; seen?: string };
@@ -1599,7 +1599,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
           (await updateSeenSeq(db, roomId, req.auth!.agentId, messages[messages.length - 1].seq));
         }
         return { messages, page };
-      }));
+      });
 
   app.post('/api/rooms/:id/stop', { preHandler: authGuard }, async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -1633,14 +1633,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   // ---- tasks ----
-  (await app.get('/api/tasks', { preHandler: authGuard }, async (req) => {
+  app.get('/api/tasks', { preHandler: authGuard }, async (req) => {
         const q = req.query as { roomId?: string; ownerAgent?: string; verifierAgent?: string; status?: string };
         let tasks = (await listTasks(db, req.auth!.workspaceId, q.roomId));
         if (q.ownerAgent) tasks = tasks.filter((t) => t.ownerAgent === q.ownerAgent);
         if (q.verifierAgent) tasks = tasks.filter((t) => t.verifierAgent === q.verifierAgent);
         if (q.status) tasks = tasks.filter((t) => t.status === q.status);
         return { tasks };
-      }));
+      });
 
   app.post('/api/tasks', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createTaskSchema.safeParse(req.body);
@@ -1658,11 +1658,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ task }));
   });
 
-  (await app.get('/api/tasks/:id', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/tasks/:id', { preHandler: authGuard }, async (req, reply) => {
         const task = (await taskInWs(req, (req.params as { id: string }).id));
         if (!task) return (await fail(reply, 404, 'tugas tidak ditemukan'));
         return { task, evidence: (await listEvidence(db, task.id)), verifications: (await listVerifications(db, task.id)) };
-      }));
+      });
 
   app.post('/api/tasks/:id/start', { preHandler: authGuard }, async (req, reply) => {
     if (!(await taskInWs(req, (req.params as { id: string }).id))) return (await fail(reply, 404, 'tugas tidak ditemukan'));
@@ -1704,10 +1704,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   // ---- handoffs ----
-  (await app.get('/api/handoffs', { preHandler: authGuard }, async (req) => {
+  app.get('/api/handoffs', { preHandler: authGuard }, async (req) => {
         const q = req.query as { roomId?: string };
         return { handoffs: (await listHandoffs(db, req.auth!.workspaceId, q.roomId)) };
-      }));
+      });
 
   app.post('/api/handoffs', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createHandoffSchema.safeParse(req.body);
@@ -1748,7 +1748,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return false;
   }
 
-  (await app.get('/api/memory/search', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/memory/search', { preHandler: authGuard }, async (req, reply) => {
         const q = req.query as { q?: string; scope?: string; category?: string; limit?: string };
         if (q.category !== undefined && q.category !== 'all' && !isMemoryCategory(q.category)) {
           return (await fail(reply, 400, 'category harus global, room, agent, atau user'));
@@ -1769,12 +1769,12 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
           }
           throw err;
         }
-      }));
+      });
 
-  (await app.get('/api/memory', { preHandler: authGuard }, async (req) => {
+  app.get('/api/memory', { preHandler: authGuard }, async (req) => {
         const q = req.query as { scope?: string; limit?: string };
         return { items: (await listContextItems(db, req.auth!.workspaceId, q.scope, Number(q.limit ?? 50) || 50)) };
-      }));
+      });
 
   app.post('/api/memory', { preHandler: authGuard }, async (req, reply) => {
     const parsed = memoryWriteSchema.safeParse(req.body);
@@ -1793,10 +1793,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.code(201).send({ item }));
   });
 
-  (await app.get('/api/knowledge', { preHandler: authGuard }, async (req) => {
+  app.get('/api/knowledge', { preHandler: authGuard }, async (req) => {
         const q = req.query as { status?: string };
         return { knowledge: (await listKnowledge(db, req.auth!.workspaceId, q.status)) };
-      }));
+      });
 
   app.post('/api/knowledge', { preHandler: authGuard }, async (req, reply) => {
     const parsed = knowledgeProposeSchema.safeParse(req.body);
@@ -1826,10 +1826,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   // ---- approvals ----
-  (await app.get('/api/approvals', { preHandler: authGuard }, async (req) => {
+  app.get('/api/approvals', { preHandler: authGuard }, async (req) => {
         const q = req.query as { status?: string };
         return { approvals: (await listApprovals(db, req.auth!.workspaceId, q.status)) };
-      }));
+      });
 
   app.post('/api/approvals/:id/decide', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = approvalDecideSchema.safeParse(req.body);
@@ -1858,7 +1858,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // are recorded per agent too; Muse account aggregates are never merged
   // into agent stats (they stay in the account view). The budget ledger
   // (usage_ledger) is accounting only and no longer feeds this display.
-  (await app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => {
+  app.get('/api/usage/summary', { preHandler: authGuard }, async (req) => {
         const attribution = (await museAttribution(db));
         return {
           usage: (await agentUsageToday(db, req.auth!.workspaceId)),
@@ -1866,13 +1866,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
           museAttributionPartial:
             attribution.partialFirstDay && attribution.attributedFrom === jakartaToday(),
         };
-      }));
+      });
 
   // F03: per-day per-agent usage history, 7 or 30 Jakarta days.
-  (await app.get('/api/usage/history', { preHandler: authGuard }, async (req, reply) => {
+  app.get('/api/usage/history', { preHandler: authGuard }, async (req, reply) => {
         const q = req.query as { days?: string; agentId?: string };
         const days = q.days === undefined ? 7 : Number(q.days);
         if (days !== 7 && days !== 30) return (await fail(reply, 400, 'days harus 7 atau 30'));
         return (await usageHistory(db, req.auth!.workspaceId, days, q.agentId || undefined));
-      }));
+      });
 }

@@ -95,7 +95,9 @@ describe('B10 pencarian ketat', async () => {
   it('kegagalan FTS menjadi galat terkendali, bukan hasil kosong', async () => {
     const db = (await openDb(':memory:'));
     (await writeContextItem(db, { scope: '/global', text: 'catatan apa saja' }));
-    (await db.exec('DROP TABLE context_fts'));
+    // PG: ganti nama kolom vektor pencarian agar kueri FTS gagal.
+    if (db.dialect === 'postgres') (await db.exec('ALTER TABLE context_items RENAME COLUMN search_vector TO search_vector_off'));
+    else (await db.exec('DROP TABLE context_fts'));
     await expect(searchMemoryStrict(db, { q: 'catatan', limit: 5 })).rejects.toThrow(MemorySearchError);
   });
 

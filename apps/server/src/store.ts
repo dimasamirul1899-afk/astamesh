@@ -205,8 +205,11 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
       const privateRoomIds = (await agentDeletionPreview(db, agent)).privateRooms.map((r) => r.id);
 
       const deleteMemoryScope = async (scope: string) => {
-        (await (await db.run('DELETE FROM context_fts WHERE id IN (SELECT id FROM context_items WHERE workspace_id = ? AND scope = ?)', [ws, scope])));
-        (await (await db.run('DELETE FROM context_items WHERE workspace_id = ? AND scope = ?', [ws, scope])));
+        // PG: search_vector ikut terhapus bersama baris context_items.
+        if (db.dialect === 'sqlite') {
+          (await db.run('DELETE FROM context_fts WHERE id IN (SELECT id FROM context_items WHERE workspace_id = ? AND scope = ?)', [ws, scope]));
+        }
+        (await db.run('DELETE FROM context_items WHERE workspace_id = ? AND scope = ?', [ws, scope]));
       };
 
       const canceledTasks = (await db.all(`SELECT id, title, room_id AS roomId FROM tasks

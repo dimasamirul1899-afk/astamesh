@@ -242,12 +242,27 @@ describe('F03 laporan pemakaian', async () => {
       }
     }
 
-    const plan = (await built.db.all(`EXPLAIN QUERY PLAN SELECT u.date, u.agent_id FROM agent_usage_daily u
+    const usageSql = `SELECT u.date, u.agent_id FROM agent_usage_daily u
        JOIN agents a ON a.id = u.agent_id
-       WHERE a.workspace_id = ? AND u.date BETWEEN ? AND ? ORDER BY u.date, u.agent_id`, [workspaceId, jakartaDateAdd(today, -29), today])) as { detail: string }[];
-    const planText = (await plan.map((p) => p.detail).join(' | '));
-    expect(planText).toMatch(/agent_usage_daily/);
-    expect(planText).not.toMatch(/SCAN agent_usage_daily(?! USING)/);
+       WHERE a.workspace_id = ? AND u.date BETWEEN ? AND ? ORDER BY u.date, u.agent_id`;
+    const usageParams = [workspaceId, jakartaDateAdd(today, -29), today];
+    let planText = '';
+    if (built.db.dialect === 'postgres') {
+      // Tabel uji kecil: planner PG wajar memilih seq scan; matikan agar
+      // yang diuji adalah ketersediaan jalur indeks (setara asersi SQLite).
+      planText = await built.db.tx(async (txDb) => {
+        await txDb.exec('SET LOCAL enable_seqscan = off');
+        const rows = (await txDb.all(`EXPLAIN ${usageSql}`, usageParams)) as Record<string, unknown>[];
+        return rows.map((r) => String(Object.values(r)[0])).join(' | ');
+      });
+      expect(planText).toMatch(/agent_usage_daily/);
+      expect(planText).not.toMatch(/Seq Scan on agent_usage_daily/);
+    } else {
+      const plan = (await built.db.all(`EXPLAIN QUERY PLAN ${usageSql}`, usageParams)) as { detail: string }[];
+      planText = plan.map((p) => p.detail).join(' | ');
+      expect(planText).toMatch(/agent_usage_daily/);
+      expect(planText).not.toMatch(/SCAN agent_usage_daily(?! USING)/);
+    }
 
     const t0 = performance.now();
     const res = await api('GET', '/api/usage/history?days=30');

@@ -31,7 +31,10 @@ export async function writeContextItem(db: Db, input: WriteMemoryInput): Promise
       const keywords = input.keywords ?? [];
       (await (await db.run(`INSERT INTO context_items (id, workspace_id, scope, kind, subject, predicate, object, text, evidence_rank, importance, keywords, source_message_id, supersedes_id, superseded_by_id, feedback, created_at, last_accessed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)`, [id, input.workspaceId ?? (await defaultWorkspaceId(db)), input.scope, input.kind ?? 'observation', input.subject ?? null, input.predicate ?? null, input.object ?? null, input.text, input.evidenceRank ?? 'agent', Math.min(10, Math.max(1, input.importance ?? 5)), JSON.stringify(keywords), input.sourceMessageId ?? null, input.supersedesId ?? null, nowIso()])));
-      (await (await db.run('INSERT INTO context_fts (id, text, keywords) VALUES (?, ?, ?)', [id, input.text, (await keywords.join(' '))])));
+      // PG: search_vector ter-generate dari text+keywords, tanpa tabel FTS.
+      if (db.dialect === 'sqlite') {
+        (await db.run('INSERT INTO context_fts (id, text, keywords) VALUES (?, ?, ?)', [id, input.text, keywords.join(' ')]));
+      }
       if (input.supersedesId) {
         (await (await db.run('UPDATE context_items SET superseded_by_id = ? WHERE id = ?', [id, input.supersedesId])));
       }
@@ -46,13 +49,52 @@ export async function getContextItem(db: Db, id: string): Promise<ContextItem | 
   return row ? rowToContextItem(row) : null;
 }
 
-function ftsQuery(q: string): string {
-  const terms = q
+function ftsTerms(q: string): string[] {
+  return q
     .toLowerCase()
     .split(/\W+/)
     .filter((t) => t.length > 1)
-    .map((t) => `"${t.replace(/"/g, '')}"`);
-  return terms.join(' OR ');
+    .map((t) => t.replace(/"/g, ''));
+}
+
+function ftsQuery(q: string): string {
+  return ftsTerms(q)
+    .map((t) => `"${t}"`)
+    .join(' OR ');
+}
+
+/** tsquery 'simple' setara: term di-OR, tanpa stemming. */
+function pgTsQuery(q: string): string {
+  return ftsTerms(q)
+    .map((t) => `'${t.replace(/'/g, '')}'`)
+    .join(' | ');
+}
+
+/** ts_rank PG (0..1, besar=baik) → relevansi 0..1 setara bm25ToRelevance. */
+function pgRankToRelevance(rank: number): number {
+  return 1 / (1 + Math.exp(-(rank * 12 - 3)));
+}
+
+/** Kueri FTS per dialek: FTS5+bm25 (SQLite) atau tsvector+ts_rank (PG). */
+async function ftsRows(db: Db, q: string, clause: string, params: string[]): Promise<Record<string, unknown>[]> {
+  if (db.dialect === 'postgres') {
+    const match = pgTsQuery(q);
+    if (!match) return [];
+    return (await db.all(`SELECT c.*, ts_rank(c.search_vector, to_tsquery('simple', ?)) AS rank
+         FROM context_items c
+         WHERE c.search_vector @@ to_tsquery('simple', ?) AND c.superseded_by_id IS NULL ${clause}
+         ORDER BY rank DESC LIMIT 100`, [match, match, ...params])) as Record<string, unknown>[];
+  }
+  const match = ftsQuery(q);
+  if (!match) return [];
+  return (await db.all(`SELECT c.*, bm25(context_fts) AS rank
+       FROM context_fts f JOIN context_items c ON c.id = f.id
+       WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
+       ORDER BY rank LIMIT 100`, [match, ...params])) as Record<string, unknown>[];
+}
+
+function hasFtsTerms(db: Db, q: string): boolean {
+  return (db.dialect === 'postgres' ? pgTsQuery(q) : ftsQuery(q)) !== '';
 }
 
 export interface ScoredItem {
@@ -110,7 +152,11 @@ async function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, lim
   const now = Date.now();
   const scored = rows.map((r) => {
     const item = rowToContextItem(r);
-    const relevance = q ? bm25ToRelevance(Number(r.rank ?? 0)) : 0.3;
+    const relevance = q
+      ? db.dialect === 'postgres'
+        ? pgRankToRelevance(Number(r.rank ?? 0))
+        : bm25ToRelevance(Number(r.rank ?? 0))
+      : 0.3;
     const score = scoreMemoryItem({
       createdAt: item.createdAt,
       lastAccessedAt: item.lastAccessedAt,
@@ -146,17 +192,11 @@ export async function searchMemory(db: Db, opts: MemoryQueryOpts): Promise<Score
   const q = (opts.q ?? '').trim();
   let rows: Record<string, unknown>[] = [];
 
-  if (q) {
-    const match = (await ftsQuery(q));
-    if (match) {
-      try {
-        rows = (await db.all(`SELECT c.*, bm25(context_fts) AS rank
-             FROM context_fts f JOIN context_items c ON c.id = f.id
-             WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
-             ORDER BY rank LIMIT 100`, [match, ...params])) as Record<string, unknown>[];
-      } catch {
-        rows = [];
-      }
+  if (q && hasFtsTerms(db, q)) {
+    try {
+      rows = await ftsRows(db, q, clause, params);
+    } catch {
+      rows = [];
     }
   }
   if (rows.length === 0) rows = (await recentRows(db, clause, params));
@@ -183,14 +223,10 @@ export async function searchMemoryStrict(db: Db, opts: MemoryQueryOpts): Promise
   if (!q) {
     return { items: (await scoreRows(db, (await recentRows(db, clause, params)), '', limit, opts.touch !== false)), hint: null };
   }
-  const match = (await ftsQuery(q));
-  if (!match) return { items: [], hint: 'no-terms' };
+  if (!hasFtsTerms(db, q)) return { items: [], hint: 'no-terms' };
   let rows: Record<string, unknown>[];
   try {
-    rows = (await db.all(`SELECT c.*, bm25(context_fts) AS rank
-         FROM context_fts f JOIN context_items c ON c.id = f.id
-         WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
-         ORDER BY rank LIMIT 100`, [match, ...params])) as Record<string, unknown>[];
+    rows = await ftsRows(db, q, clause, params);
   } catch (err) {
     throw new MemorySearchError(err);
   }
