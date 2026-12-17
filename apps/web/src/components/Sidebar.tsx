@@ -7,6 +7,7 @@ import {
 import { useStore, type View } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, Logo, SkeletonRows, StatusDot, cx, inputCls } from './ui';
 import { SidebarDownloads } from './DownloadButtons';
+import { UpdateButton } from './UpdateButton';
 import { fmtNumber } from '../lib/format';
 
 function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
@@ -336,6 +337,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
           </div>
         </div>
 
+        <UpdateButton baseUrl={s.connection.baseUrl} rail={rail} />
         <SidebarDownloads baseUrl={s.connection.baseUrl} rail={rail} />
 
         <div className="border-t border-outline-variant p-3">

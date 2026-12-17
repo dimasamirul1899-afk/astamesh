@@ -428,6 +428,46 @@ fn build_tray(app: &AppHandle, mode: EngineMode) -> tauri::Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+/// Cek pembaruan dari endpoint engine (manifest unduhan). None = sudah terbaru.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(Some(UpdateInfo {
+            version: update.version.clone(),
+            notes: update.body.clone(),
+        })),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Unduh + pasang pembaruan lalu mulai ulang aplikasi (data dir sama,
+/// sesi login tetap). Bila tidak ada pembaruan, tidak melakukan apa-apa.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(Some(update)) => {
+            update
+                .download_and_install(|_, _| {}, || {})
+                .await
+                .map_err(|e| e.to_string())?;
+            app.restart();
+        }
+        Ok(None) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -437,6 +477,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             engine: Mutex::new(EngineState {
                 mode: EngineMode::Remote,
@@ -454,7 +495,9 @@ pub fn run() {
             muse_login::muse_login_cancel,
             muse_login::muse_profile_sync,
             remote_input::set_remote_control,
-            remote_input::remote_input
+            remote_input::remote_input,
+            check_update,
+            install_update
         ])
         .setup(|app| {
             let handle = app.handle().clone();

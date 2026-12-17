@@ -17,11 +17,19 @@ export interface DownloadFile {
   file: string;
   size: number;
   url: string;
+  /** Artefak updater Tauri (mis. .AppImage.tar.gz / .nsis.zip) bila ada. */
+  updaterFile?: string;
+  /** Tanda tangan updater (publik, dari file .sig hasil build). */
+  signature?: string;
 }
 
 export interface DownloadsInfo {
   version: string | null;
   files: DownloadFile[];
+  /** Catatan rilis untuk respons updater (opsional di manifest). */
+  notes?: string;
+  /** Tanggal rilis ISO (opsional; fallback mtime artefak). */
+  pubDate?: string;
 }
 
 /** Nama file aman: basename saja, tanpa pemisah path atau "..". */
@@ -29,15 +37,30 @@ const fileNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const manifestSchema = z.object({
   version: z.string().min(1).max(64),
+  notes: z.string().max(4000).optional(),
+  pubDate: z.string().max(64).optional(),
   files: z.array(
     z.object({
       platform: z.enum(DOWNLOAD_PLATFORMS),
       label: z.string().min(1).max(120),
       file: z.string().regex(fileNamePattern).refine((f) => !f.includes('..')),
       size: z.number().int().nonnegative().optional(),
+      updaterFile: z.string().regex(fileNamePattern).refine((f) => !f.includes('..')).optional(),
+      signature: z.string().min(1).max(8192).optional(),
     }),
   ),
 });
+
+/** Bandingkan versi semver sederhana (x.y.z). >0 bila a lebih baru dari b. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
+  const pb = b.replace(/^v/, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
 
 const EMPTY: DownloadsInfo = { version: null, files: [] };
 
@@ -63,15 +86,32 @@ export async function readDownloads(dir: string): Promise<DownloadsInfo> {
     } catch {
       continue;
     }
-    files.push({
+    const file: DownloadFile = {
       platform: entry.platform,
       label: entry.label,
       file: entry.file,
       size,
       url: `/downloads/${entry.file}`,
-    });
+    };
+    if (entry.updaterFile && entry.signature) {
+      try {
+        const ust = statSync(join(dir, entry.updaterFile));
+        if (ust.isFile()) {
+          file.updaterFile = entry.updaterFile;
+          file.signature = entry.signature;
+        }
+      } catch {
+        // Artefak updater tidak ada di disk → updater tidak ditawarkan.
+      }
+    }
+    files.push(file);
   }
-  return { version: files.length > 0 ? parsed.version : null, files };
+  return {
+    version: files.length > 0 ? parsed.version : null,
+    files,
+    ...(parsed.notes ? { notes: parsed.notes } : {}),
+    ...(parsed.pubDate ? { pubDate: parsed.pubDate } : {}),
+  };
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -100,29 +140,88 @@ function parseRange(header: string, size: number): { start: number; end: number 
   return { start, end };
 }
 
+const UPDATER_TARGETS: Record<string, { platform: DownloadPlatform; bundle: string }> = {
+  windows: { platform: 'windows', bundle: 'nsis' },
+  linux: { platform: 'linux-appimage', bundle: 'appimage' },
+};
+
 export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir: string): Promise<void> {
   // Publik: halaman login juga menampilkan tombol unduh.
   app.get('/api/downloads', async (_req, reply) => {
         reply.header('Cache-Control', 'no-store');
-        return (await readDownloads(downloadsDir));
+        const info = await readDownloads(downloadsDir);
+        // Respons publik tidak perlu membawa tanda tangan updater.
+        return {
+          version: info.version,
+          files: info.files.map(({ updaterFile: _u, signature: _s, ...rest }) => rest),
+        };
       });
+
+  // Endpoint updater Tauri (dinamis): 204 bila tidak ada versi lebih baru
+  // atau artefak bertanda tangan tidak tersedia untuk target ini.
+  app.get('/api/updates/:target/:arch/:version', async (req, reply) => {
+    const { target, arch, version } = req.params as { target: string; arch: string; version: string };
+    reply.header('Cache-Control', 'no-store');
+    const mapping = UPDATER_TARGETS[target];
+    if (!mapping || !/^[a-z0-9_]+$/i.test(arch)) return reply.code(204).send();
+    const info = await readDownloads(downloadsDir);
+    if (!info.version || compareVersions(info.version, version) <= 0) return reply.code(204).send();
+    const entry = info.files.find((f) => f.platform === mapping.platform && f.updaterFile && f.signature);
+    if (!entry?.updaterFile || !entry.signature) return reply.code(204).send();
+    const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol;
+    const host =
+      (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
+      (req.headers.host as string | undefined) ||
+      req.hostname;
+    const url = `${proto}://${host}/downloads/${entry.updaterFile}`;
+    const platformEntry = { signature: entry.signature, url };
+    let pubDate = info.pubDate;
+    if (!pubDate) {
+      try {
+        pubDate = statSync(join(downloadsDir, entry.updaterFile)).mtime.toISOString();
+      } catch {
+        pubDate = new Date().toISOString();
+      }
+    }
+    return {
+      version: info.version,
+      notes: info.notes ?? `AstaMesh ${info.version}`,
+      pub_date: pubDate,
+      platforms: {
+        [`${target}-${arch}`]: platformEntry,
+        [`${target}-${arch}-${mapping.bundle}`]: platformEntry,
+      },
+    };
+  });
+
+  // Cek pembaruan Android: tombol unduh APK (instal menimpa, data tetap).
+  app.get('/api/updates/android', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const current = (req.query as { current?: string }).current;
+    const info = await readDownloads(downloadsDir);
+    const apk = info.files.find((f) => f.platform === 'android');
+    if (!info.version || !apk) return { available: false, version: info.version, url: null };
+    const available = !current || compareVersions(info.version, current) > 0;
+    return { available, version: info.version, url: apk.url, size: apk.size };
+  });
 
   app.get('/downloads/:file', async (req, reply) => {
         const { file } = req.params as { file: string };
         // Whitelist ketat: hanya nama persis dari manifest. Nama hasil
         // decode Fastify yang mengandung "/" atau ".." tidak akan cocok.
-        const entry = (await fileNamePattern.test(file)) && !file.includes('..')
-          ? (await readDownloads(downloadsDir)).files.find((f) => f.file === file)
+        const found = (await fileNamePattern.test(file)) && !file.includes('..')
+          ? (await readDownloads(downloadsDir)).files.find((f) => f.file === file || f.updaterFile === file)
           : undefined;
-        if (!entry) return (await reply.code(404).send({ error: 'not_found' }));
+        if (!found) return (await reply.code(404).send({ error: 'not_found' }));
+        const servedName = found.file === file ? found.file : found.updaterFile!;
 
-        const path = (await join(downloadsDir, entry.file));
+        const path = (await join(downloadsDir, servedName));
         if (!existsSync(path)) return (await reply.code(404).send({ error: 'not_found' }));
         const size = statSync(path).size;
 
         reply
-          .header('Content-Type', CONTENT_TYPES[extname(entry.file).toLowerCase()] ?? 'application/octet-stream')
-          .header('Content-Disposition', `attachment; filename="${entry.file}"`)
+          .header('Content-Type', CONTENT_TYPES[extname(servedName).toLowerCase()] ?? 'application/octet-stream')
+          .header('Content-Disposition', `attachment; filename="${servedName}"`)
           .header('Accept-Ranges', 'bytes')
           .header('Cache-Control', 'public, max-age=3600');
 

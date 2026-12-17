@@ -9,6 +9,8 @@ fn main() {
                 "muse_profile_sync",
                 "set_remote_control",
                 "remote_input",
+                "check_update",
+                "install_update",
             ]),
         ),
     )
