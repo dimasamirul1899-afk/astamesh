@@ -40,7 +40,7 @@ async function api<T = Record<string, unknown>>(
 }
 
 async function outboxRows(app: BuiltApp, toEmail: string, purpose: string): Promise<{ body_text: string; sent_at: string | null; error: string | null }[]> {
-  return (await app.db.all('SELECT body_text, sent_at, error FROM mail_outbox WHERE to_email = ? AND purpose = ? ORDER BY created_at ASC, rowid ASC', [toEmail, purpose])) as { body_text: string; sent_at: string | null; error: string | null }[];
+  return (await app.db.all('SELECT body_text, sent_at, error FROM mail_outbox WHERE to_email = ? AND purpose = ? ORDER BY created_at ASC, id ASC', [toEmail, purpose])) as { body_text: string; sent_at: string | null; error: string | null }[];
 }
 
 function tokenFromMail(bodyText: string, param: 'verify' | 'reset'): string {

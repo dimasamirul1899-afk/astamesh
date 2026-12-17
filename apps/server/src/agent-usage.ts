@@ -85,11 +85,11 @@ export async function recordAgentUsage(db: Db, agentId: string, split: SplitUsag
     (await db.run(`INSERT INTO agent_usage_daily (agent_id, date, tokens_in, tokens_out, est_tokens_in, est_tokens_out, runs, last_active_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
        ON CONFLICT(agent_id, date) DO UPDATE SET
-         tokens_in = tokens_in + excluded.tokens_in,
-         tokens_out = tokens_out + excluded.tokens_out,
-         est_tokens_in = est_tokens_in + excluded.est_tokens_in,
-         est_tokens_out = est_tokens_out + excluded.est_tokens_out,
-         runs = runs + 1,
+         tokens_in = agent_usage_daily.tokens_in + excluded.tokens_in,
+         tokens_out = agent_usage_daily.tokens_out + excluded.tokens_out,
+         est_tokens_in = agent_usage_daily.est_tokens_in + excluded.est_tokens_in,
+         est_tokens_out = agent_usage_daily.est_tokens_out + excluded.est_tokens_out,
+         runs = agent_usage_daily.runs + 1,
          last_active_at = excluded.last_active_at`, [agentId, jakartaToday(now), split.tokensIn, split.tokensOut, split.estTokensIn, split.estTokensOut, nowIso()]));
   } catch {
     // Usage accounting must never break a room run.

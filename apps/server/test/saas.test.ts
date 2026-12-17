@@ -309,19 +309,21 @@ describe('isolasi antar-workspace', async () => {
       ws.on('error', reject);
     });
     (await ws.send(JSON.stringify({ type: 'room.subscribe', roomId: aniRoomId })));
-    await new Promise((r) => setTimeout(r, 150));
+    // Poll (bukan tidur tetap): penanganan subscribe menyentuh DB dan
+    // bisa lambat di PG lewat tunnel.
+    await expect
+      .poll(() => events.some((e) => e.type === 'error' && e.roomId === aniRoomId), { timeout: 15000 })
+      .toBe(true);
+    await expect.poll(() => events.some((e) => e.type === 'presence'), { timeout: 15000 }).toBe(true);
 
     const presence = events.find((e) => e.type === 'presence') as
       | Extract<ClientEvent, { type: 'presence' }>
       | undefined;
     expect(presence?.agents.map((a) => a.agentId)).not.toContain(aniAgentId);
-    expect(
-      events.some((e) => e.type === 'error' && e.roomId === aniRoomId),
-    ).toBe(true);
 
     await api('POST', `/api/rooms/${aniRoomId}/messages`, ani.token, { text: 'pesan rahasia ani' });
     await built.hub.whenIdle(aniRoomId);
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 1000));
     (await ws.close());
     expect(events.some((e) => e.type === 'message.created')).toBe(false);
   });

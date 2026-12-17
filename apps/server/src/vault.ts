@@ -66,11 +66,11 @@ export class Vault {
   }
 
   async deleteSecret(db: Db, agentId: string | null, name: string): Promise<void> {
-    (await db.run('DELETE FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name]));
+    (await db.run('DELETE FROM secrets WHERE agent_id IS NOT DISTINCT FROM ? AND name = ?', [agentId, name]));
   }
 
   async getSecret(db: Db, agentId: string | null, name: string): Promise<string | null> {
-    const row = (await db.get('SELECT ciphertext FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name])) as { ciphertext: string } | undefined;
+    const row = (await db.get('SELECT ciphertext FROM secrets WHERE agent_id IS NOT DISTINCT FROM ? AND name = ?', [agentId, name])) as { ciphertext: string } | undefined;
     if (!row) return null;
     try {
       return (await this.decrypt(row.ciphertext));
@@ -81,7 +81,7 @@ export class Vault {
 
   /** Existence check without decrypting — for write-only key UI state. */
   async hasSecret(db: Db, agentId: string | null, name: string): Promise<boolean> {
-    const row = (await db.get('SELECT 1 AS ok FROM secrets WHERE agent_id IS ? AND name = ?', [agentId, name])) as { ok: number } | undefined;
+    const row = (await db.get('SELECT 1 AS ok FROM secrets WHERE agent_id IS NOT DISTINCT FROM ? AND name = ?', [agentId, name])) as { ok: number } | undefined;
     return row !== undefined;
   }
 }

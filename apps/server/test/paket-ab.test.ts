@@ -127,7 +127,7 @@ describe('B02 — event penghapusan agen terbatas workspace', async () => {
     const other = await connect(otherToken);
 
     (await built.ws.broadcast({ type: 'agent.deleted', agentId: 'x', privateRoomIds: [] }, workspaceId));
-    await (await expect.poll(() => events.some((e) => e.type === 'agent.deleted'))).toBe(true);
+    await (await expect.poll(() => events.some((e) => e.type === 'agent.deleted'), { timeout: 15000 })).toBe(true);
     await new Promise((r) => setTimeout(r, 200));
     expect(other.events.some((e) => e.type === 'agent.deleted')).toBe(false);
 

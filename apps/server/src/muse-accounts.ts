@@ -2243,9 +2243,9 @@ export class MuseSessionManager {
       (await this.db.run(`INSERT INTO muse_usage_daily (account_id, date, tokens_in_est, tokens_out_est, messages, last_active_at)
          VALUES (?, ?, ?, ?, 1, ?)
          ON CONFLICT(account_id, date) DO UPDATE SET
-           tokens_in_est = tokens_in_est + excluded.tokens_in_est,
-           tokens_out_est = tokens_out_est + excluded.tokens_out_est,
-           messages = messages + 1,
+           tokens_in_est = muse_usage_daily.tokens_in_est + excluded.tokens_in_est,
+           tokens_out_est = muse_usage_daily.tokens_out_est + excluded.tokens_out_est,
+           messages = muse_usage_daily.messages + 1,
            last_active_at = excluded.last_active_at`, [id, date, tokensIn, tokensOut, nowIso()]));
     } catch {
       this.log(`[muse] pencatatan usage akun ${id} gagal`);
