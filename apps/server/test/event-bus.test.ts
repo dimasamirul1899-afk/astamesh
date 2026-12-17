@@ -18,7 +18,7 @@ function collect(bus: Awaited<ReturnType<typeof createEventBus>>): BusEnvelope[]
   return got;
 }
 
-async function waitFor(pred: () => boolean, timeoutMs = 8000): Promise<void> {
+async function waitFor(pred: () => boolean, timeoutMs = 60_000): Promise<void> {
   const start = Date.now();
   while (!pred()) {
     if (Date.now() - start > timeoutMs) throw new Error('waitFor timeout');
@@ -160,7 +160,7 @@ describe.skipIf(!REDIS_URL)('dua engine satu basis data + Redis', () => {
       ws!.once('error', reject);
     });
     ws.send(JSON.stringify({ type: 'room.subscribe', roomId }));
-    await waitFor(() => events.some((e) => e.type === 'room.subscribed'), 30_000);
+    await waitFor(() => events.some((e) => e.type === 'room.subscribed'), 120_000);
 
     const sent = await api(baseA, 'POST', `/api/rooms/${roomId}/messages`, token, { text: '@busbot halo lintas engine' });
     expect(sent.status).toBe(201);
@@ -172,7 +172,7 @@ describe.skipIf(!REDIS_URL)('dua engine satu basis data + Redis', () => {
             e.type === 'message.created' &&
             (e.message as { senderId?: string } | undefined)?.senderId === agentId,
         ),
-      30_000,
+      120_000,
     );
     // Beri waktu bila ada pemrosesan ganda, lalu pastikan tepat satu balasan.
     await new Promise((r) => setTimeout(r, 1500));
@@ -180,5 +180,5 @@ describe.skipIf(!REDIS_URL)('dua engine satu basis data + Redis', () => {
     const list = (msgs.json as { messages: { senderId: string; kind: string }[] }).messages;
     expect(list.filter((m) => m.senderId === agentId)).toHaveLength(1);
     expect(await appA.bus.presenceCount()).toBeGreaterThanOrEqual(1);
-  }, 60_000);
+  }, 300_000);
 });

@@ -1206,6 +1206,10 @@ export class MuseSessionManager {
         detail: entry.detail,
       };
     })().finally(async () => this.testing.delete(id));
+    // Cabang penangkap agar penolakan tidak menjadi unhandled bila
+    // pemanggil sudah pergi (mis. engine menutup); pemanggil yang
+    // menunggu tetap menerima penolakan dari promise yang sama.
+    void test.catch(() => {});
     this.testing.set(id, test);
     return test;
   }
@@ -1277,6 +1281,7 @@ export class MuseSessionManager {
     const pending = this.auditing.get(row.id);
     if (pending) return pending;
     const audit = this.runAudit(row).finally(async () => this.auditing.delete(row.id));
+    void audit.catch(() => {});
     this.auditing.set(row.id, audit);
     return audit;
   }
@@ -1341,7 +1346,13 @@ export class MuseSessionManager {
     const egressIp = browserIp ?? routeIp ?? directIp;
     const checkedAt = nowIso();
     if (!this.closed) {
-      (await this.db.run('UPDATE muse_accounts SET egress_ip = ?, egress_verdict = ?, egress_checked_at = ?, egress_detail = ? WHERE id = ?', [egressIp, verdict, checkedAt, JSON.stringify(detail), row.id]));
+      try {
+        (await this.db.run('UPDATE muse_accounts SET egress_ip = ?, egress_verdict = ?, egress_checked_at = ?, egress_detail = ? WHERE id = ?', [egressIp, verdict, checkedAt, JSON.stringify(detail), row.id]));
+      } catch (err) {
+        // Penutupan engine bisa balapan dengan audit yang berjalan;
+        // gagal menyimpan verdict tidak boleh menolak audit.
+        this.log(`[muse] simpan verdict audit akun ${row.id} gagal: ${errText(err)}`);
+      }
     }
     const entry: MuseAuditEntry = {
       id: row.id,

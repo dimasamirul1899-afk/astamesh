@@ -29,6 +29,26 @@ export class WsHub {
   private wss: WebSocketServer;
   private roomWsCache = new Map<string, string>();
   private agentWsCache = new Map<string, string>();
+  // Cache auth WS 30 detik: refreshAuth berjalan per pesan klien dan
+  // authenticate() menyentuh beberapa query; di bawah beban konkuren
+  // itu menjadi antrean pool DB. Perubahan sesi/workspace tetap
+  // terdeteksi paling lambat 30 detik (refreshAuth membandingkan
+  // konteks hasil autentikasi ulang dengan konteks koneksi).
+  private authCache = new Map<string, { auth: AuthContext; at: number }>();
+
+  private async authenticateCached(token: string | undefined): Promise<AuthContext | null> {
+    if (!token) return null;
+    const hit = this.authCache.get(token);
+    if (hit && Date.now() - hit.at < 30_000) return hit.auth;
+    const auth = await authenticate(this.db, token);
+    if (auth) {
+      if (this.authCache.size > 5000) this.authCache.clear();
+      this.authCache.set(token, { auth, at: Date.now() });
+    } else {
+      this.authCache.delete(token);
+    }
+    return auth;
+  }
 
   constructor(
     server: Server,
@@ -89,7 +109,7 @@ export class WsHub {
         return;
       }
       const token = (await url.searchParams.get('token')) ?? undefined;
-      const auth = (await authenticate(this.db, token));
+      const auth = (await this.authenticateCached(token));
       if (!token || !auth) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
@@ -125,6 +145,8 @@ export class WsHub {
   /** A socket must never outlive its credentials or retain another workspace's subscriptions. */
   private async refreshAuth(client: Client): Promise<boolean> {
     if (client.ws.readyState !== WebSocket.OPEN) return false;
+    // refreshAuth tidak memakai cache: penurunan peran / ganti
+    // workspace harus berlaku pada pesan berikutnya.
     const auth = (await authenticate(this.db, client.token));
     if (!auth || auth.workspaceId !== client.auth.workspaceId ||
         auth.userId !== client.auth.userId || auth.agentId !== client.auth.agentId) {
@@ -139,7 +161,11 @@ export class WsHub {
   }
 
   private async onClientMessage(client: Client, raw: string): Promise<void> {
+    const t0 = Date.now();
     if (!(await this.refreshAuth(client))) return;
+    if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
+      console.log(`[ws-timing] refreshAuth ${Date.now() - t0}ms`);
+    }
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
@@ -149,6 +175,9 @@ export class WsHub {
     const type = String(msg.type ?? '');
     if (type === 'room.subscribe' && typeof msg.roomId === 'string') {
       const room = (await getRoom(this.db, msg.roomId));
+      if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
+        console.log(`[ws-timing] subscribe total ${Date.now() - t0}ms`);
+      }
       if (!room || room.workspaceId !== client.auth.workspaceId) {
         (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
         return;

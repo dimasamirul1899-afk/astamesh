@@ -85,6 +85,22 @@ export async function getAgent(db: Db, id: string): Promise<Agent | null> {
   return row ? rowToAgent(row) : null;
 }
 
+/** Ambil banyak agen dalam satu query (jalur panas routing/run). */
+export async function listAgentsByIds(db: Db, ids: string[]): Promise<Map<string, Agent>> {
+  const out = new Map<string, Agent>();
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return out;
+  const rows = (await db.all(
+    `SELECT * FROM agents WHERE id IN (${unique.map(() => '?').join(', ')})`,
+    unique,
+  )) as Record<string, unknown>[];
+  for (const row of rows) {
+    const agent = rowToAgent(row);
+    out.set(agent.id, agent);
+  }
+  return out;
+}
+
 /** Agent lookup scoped to a workspace; cross-workspace ids resolve to null. */
 export async function getAgentInWorkspace(db: Db, workspaceId: string, id: string): Promise<Agent | null> {
   const row = (await db.get('SELECT * FROM agents WHERE id = ? AND workspace_id = ?', [id, workspaceId])) as
@@ -370,7 +386,7 @@ export async function setMemberPaused(db: Db, roomId: string, agentId: string, p
 }
 
 export async function updateSeenSeq(db: Db, roomId: string, agentId: string, seq: number): Promise<void> {
-  (await db.run('UPDATE room_members SET seen_seq = MAX(seen_seq, ?) WHERE room_id = ? AND agent_id = ?', [seq, roomId, agentId]));
+  (await db.run('UPDATE room_members SET seen_seq = CASE WHEN seen_seq > ? THEN seen_seq ELSE ? END WHERE room_id = ? AND agent_id = ?', [seq, seq, roomId, agentId]));
 }
 
 // ---------- messages ----------
@@ -394,13 +410,36 @@ export interface InsertMessageInput {
 /** Penulisan pesan tanpa transaksi sendiri — untuk digabung dalam tx pemanggil (B03). */
 export async function insertMessageTx(db: Db, input: InsertMessageInput): Promise<Message> {
     const id = uuidv7();
+    // Alokasi seq MAX+1 balapan di PG (tx konkuren membaca MAX sama ->
+    // tabrakan unik (room_id, seq)). Kunci advisory per ruang di dalam
+    // tx menyerialkan alokasi; SQLite sudah serial lewat penulis tunggal.
+    if (db.dialect === 'postgres') {
+      await db.get('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked', [input.roomId]);
+    }
     const row = (await db.get('SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE room_id = ?', [input.roomId])) as {
       m: number;
     };
     const seq = Number(row.m) + 1;
+    const createdAt = nowIso();
     (await db.run(`INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at, client_message_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.roomId, seq, input.senderId, input.kind, JSON.stringify(input.parts), input.replyTo ?? null, input.taskId ?? null, input.hop ?? 0, input.stretchId ?? id, input.audience === undefined || input.audience === null ? null : JSON.stringify(input.audience), input.causationId ?? null, JSON.stringify(input.meta ?? {}), nowIso(), input.clientMessageId ?? null]));
-    return (await getMessage(db, id))!;
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.roomId, seq, input.senderId, input.kind, JSON.stringify(input.parts), input.replyTo ?? null, input.taskId ?? null, input.hop ?? 0, input.stretchId ?? id, input.audience === undefined || input.audience === null ? null : JSON.stringify(input.audience), input.causationId ?? null, JSON.stringify(input.meta ?? {}), createdAt, input.clientMessageId ?? null]));
+    // Semua field diketahui: hindari baca ulang baris yang baru ditulis.
+    return {
+      id,
+      roomId: input.roomId,
+      seq,
+      senderId: input.senderId,
+      kind: input.kind,
+      parts: input.parts,
+      replyTo: input.replyTo ?? null,
+      taskId: input.taskId ?? null,
+      hop: input.hop ?? 0,
+      stretchId: input.stretchId ?? id,
+      audience: input.audience ?? null,
+      causationId: input.causationId ?? null,
+      meta: input.meta ?? {},
+      createdAt,
+    };
 }
 
 export async function insertMessage(db: Db, input: InsertMessageInput): Promise<Message> {

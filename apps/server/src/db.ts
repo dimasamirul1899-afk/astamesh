@@ -284,7 +284,9 @@ async function openPgDb(url: string, opts: OpenDbOptions, ephemeral: boolean): P
   }
   const pool = new pg.Pool({
     connectionString: url,
-    max: 10,
+    // Pool lebih besar: jalur WS/run agent menjalankan banyak query
+    // pendek konkuren; pool 10 menjadi antrean global di bawah beban.
+    max: Math.max(2, Number(process.env.ASTAMESH_PG_POOL_MAX ?? 20) || 20),
     idleTimeoutMillis: 30_000,
     allowExitOnIdle: true,
     options: `-c search_path=${schema}`,
@@ -313,8 +315,16 @@ export async function defaultWorkspaceId(db: Db): Promise<string> {
   return row ? String(row.id) : '';
 }
 
+// Pemilik bootstrap tidak pernah berubah setelah ditetapkan; cache
+// per instance Db agar authenticate() tidak query meta tiap panggilan.
+const bootstrapOwnerCache = new WeakMap<Db, string>();
+
 export async function bootstrapOwnerId(db: Db): Promise<string | null> {
-  return (await getMeta(db, 'bootstrap_owner_id'));
+  const hit = bootstrapOwnerCache.get(db);
+  if (hit) return hit;
+  const value = await getMeta(db, 'bootstrap_owner_id');
+  if (value) bootstrapOwnerCache.set(db, value);
+  return value;
 }
 
 export async function tx<T>(db: Db, fn: (db: Db) => Promise<T>): Promise<T> {

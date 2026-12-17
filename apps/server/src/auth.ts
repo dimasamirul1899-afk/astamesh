@@ -51,7 +51,44 @@ export interface AuthContext {
 export async function authenticate(db: Db, token: string | undefined): Promise<AuthContext | null> {
   if (!token) return null;
 
-  // 1) User session token (email login).
+  // 1) User session token (email login). Jalur cepat satu JOIN:
+  // authenticate berjalan per permintaan HTTP dan per pesan WS,
+  // jadi 5-6 query berurutan menjadi antrean pool di bawah beban.
+  const fast = (await db.get(
+    `SELECT s.id AS session_id, s.active_workspace_id, s.expires_at,
+            u.id AS user_id, u.email, u.display_name,
+            wm.role AS role, a.id AS agent_id
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN workspace_members wm ON wm.workspace_id = s.active_workspace_id AND wm.user_id = u.id
+       LEFT JOIN agents a ON a.workspace_id = s.active_workspace_id AND a.user_id = u.id AND a.kind = 'human'
+      WHERE s.token_hash = ?`,
+    [hashToken(token)],
+  )) as Record<string, unknown> | undefined;
+  if (fast) {
+    if (new Date(String(fast.expires_at)).getTime() <= Date.now()) {
+      (await db.run('DELETE FROM sessions WHERE id = ?', [String(fast.session_id)]));
+      return null;
+    }
+    if (fast.role && fast.agent_id && fast.active_workspace_id) {
+      const role = String(fast.role) as WorkspaceRole;
+      return {
+        userId: String(fast.user_id),
+        email: String(fast.email),
+        displayName: String(fast.display_name),
+        sessionId: String(fast.session_id),
+        workspaceId: String(fast.active_workspace_id),
+        workspaceRole: role,
+        agentId: String(fast.agent_id),
+        scopes: ['*'],
+        isOwner: role === 'owner',
+        isEngineOwner: (await isEngineOwnerUser(db, { id: String(fast.user_id), email: String(fast.email) })),
+        viaApiToken: false,
+      };
+    }
+    // Keadaan tak lengkap (workspace aktif kosong / agen manusia belum
+    // ada): jatuh ke jalur lama yang memastikan agen manusia.
+  }
   const session = (await getSessionByToken(db, token));
   if (session) {
     const user = (await getUserById(db, session.userId));

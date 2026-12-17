@@ -131,19 +131,30 @@ class RedisBus implements EventBus {
   async publishBroadcast(ev: ClientEvent, scopeWorkspaceId?: string): Promise<void> {
     const env: BusEnvelope = { origin: this.instanceId, kind: 'broadcast', ev, scopeWorkspaceId };
     await this.deliver(env);
-    await this.pub.publish(EVENTS_CHANNEL, JSON.stringify(env));
+    await this.publishRemote(env);
   }
 
   async publishToUser(userId: string, ev: ClientEvent): Promise<void> {
     const env: BusEnvelope = { origin: this.instanceId, kind: 'user', ev, userId };
     await this.deliver(env);
-    await this.pub.publish(EVENTS_CHANNEL, JSON.stringify(env));
+    await this.publishRemote(env);
   }
 
   async publishControl(action: 'stop-room' | 'cancel-agent', target: { roomId?: string; agentId?: string }): Promise<void> {
     const env: BusEnvelope = { origin: this.instanceId, kind: 'control', ev: { type: 'error', roomId: null, message: '' }, action, ...target };
     await this.deliver(env);
-    await this.pub.publish(EVENTS_CHANNEL, JSON.stringify(env));
+    await this.publishRemote(env);
+  }
+
+  /** Publish lintas instance tidak boleh menjatuhkan engine (Redis
+   * putus/penutupan): pengantaran lokal sudah terjadi; kegagalan
+   * dicatat saja. */
+  private async publishRemote(env: BusEnvelope): Promise<void> {
+    try {
+      await this.pub.publish(EVENTS_CHANNEL, JSON.stringify(env));
+    } catch (err) {
+      console.error(`[bus] publish ${env.kind} gagal: ${String(err).slice(0, 200)}`);
+    }
   }
 
   subscribe(handler: BusHandler): void {
@@ -151,13 +162,24 @@ class RedisBus implements EventBus {
   }
 
   private async deliver(env: BusEnvelope): Promise<void> {
-    for (const h of this.handlers) await h(env);
+    for (const h of this.handlers) {
+      try {
+        await h(env);
+      } catch (err) {
+        console.error(`[bus] handler gagal: ${String(err).slice(0, 200)}`);
+      }
+    }
   }
 
   async acquireRoomLock(roomId: string): Promise<string | null> {
     const token = randomUUID();
     const key = `astamesh:roomlock:${roomId}`;
-    const ok = await this.pub.set(key, token, 'PX', LOCK_TTL_MS, 'NX');
+    let ok: string | null;
+    try {
+      ok = await this.pub.set(key, token, 'PX', LOCK_TTL_MS, 'NX');
+    } catch {
+      return null; // Redis gangguan: pemanggil mempolling ulang.
+    }
     if (ok !== 'OK') return null;
     const timer = setInterval(() => {
       void this.pub
@@ -201,14 +223,18 @@ class RedisBus implements EventBus {
   }
 
   async presenceCount(): Promise<number> {
-    let cursor = '0';
-    let count = 0;
-    do {
-      const [next, keys] = await this.pub.scan(cursor, 'MATCH', 'astamesh:presence:*', 'COUNT', 200);
-      cursor = next;
-      count += keys.length;
-    } while (cursor !== '0');
-    return count;
+    try {
+      let cursor = '0';
+      let count = 0;
+      do {
+        const [next, keys] = await this.pub.scan(cursor, 'MATCH', 'astamesh:presence:*', 'COUNT', 200);
+        cursor = next;
+        count += keys.length;
+      } while (cursor !== '0');
+      return count;
+    } catch {
+      return 0;
+    }
   }
 
   async close(): Promise<void> {

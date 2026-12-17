@@ -57,6 +57,7 @@ import {
   getRoom,
   insertMessage,
   insertMessageTx,
+  listAgentsByIds,
   listMembers,
   recordRouting,
   roomHistory,
@@ -137,6 +138,20 @@ export class Hub implements ToolHost {
     r.stopRequested = true;
     r.activeController?.abort();
     r.stretchRuns = 0;
+  }
+
+  // Cache ruang 2 detik: satu run membaca ruang berkali-kali lewat
+  // sub-jalur (routing, tool, handoff). Perubahan pengaturan ruang
+  // berlaku paling lambat 2 detik kemudian.
+  private roomCache = new Map<string, { room: Room; at: number }>();
+
+  private async room(roomId: string): Promise<Room | null> {
+    const hit = this.roomCache.get(roomId);
+    if (hit && Date.now() - hit.at < 2000) return hit.room;
+    const room = await getRoom(this.db, roomId);
+    if (room) this.roomCache.set(roomId, { room, at: Date.now() });
+    else this.roomCache.delete(roomId);
+    return room;
   }
 
   private async rt(roomId: string): Promise<RoomRuntime> {
@@ -247,7 +262,7 @@ export class Hub implements ToolHost {
   }
 
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
-    const room = (await getRoom(this.db, roomId));
+    const room = (await this.room(roomId));
     if (!room) throw new Error('room tidak ditemukan');
     const parts: Part[] =
       input.parts && input.parts.length > 0
@@ -368,7 +383,7 @@ export class Hub implements ToolHost {
   }
 
   private async processMessageInner(msg: Message): Promise<void> {
-    const room = (await getRoom(this.db, msg.roomId));
+    const room = (await this.room(msg.roomId));
     if (!room) return;
     const r = (await this.rt(msg.roomId));
 
@@ -416,10 +431,11 @@ export class Hub implements ToolHost {
     }
 
     const members = (await listMembers(this.db, msg.roomId));
-    const routerMembers = (await Promise.all(members
+    const memberAgents = await listAgentsByIds(this.db, members.map((m) => m.agentId));
+    const routerMembers = members
       .filter((m) => !m.paused) // B12: agen dijeda tidak dipilih router
-      .map(async (m) => {
-        const agent = (await getAgent(this.db, m.agentId));
+      .map((m) => {
+        const agent = memberAgents.get(m.agentId);
         if (!agent) return null;
         return {
           agentId: agent.id,
@@ -431,7 +447,7 @@ export class Hub implements ToolHost {
           watchKinds: agent.card.watch?.kinds,
           watchSkills: agent.card.watch?.skills,
         };
-      })))
+      })
       .filter((m): m is NonNullable<typeof m> => m !== null);
 
     // Directed audience restricts who may be routed.
@@ -441,13 +457,17 @@ export class Hub implements ToolHost {
         ? routerMembers.filter((m) => audience.includes(m.agentId) || m.agentId === msg.senderId)
         : routerMembers;
 
-    const replyToSenderId = msg.replyTo ? ((await getMessage(this.db, msg.replyTo))?.senderId ?? null) : null;
+    const [replyToSenderId, handoffTargets, participants] = await Promise.all([
+      msg.replyTo ? getMessage(this.db, msg.replyTo).then((m) => m?.senderId ?? null) : Promise.resolve(null),
+      activeHandoffTargets(this.db, msg.roomId),
+      threadParticipants(this.db, msg.stretchId),
+    ]);
     const out = selectSpeakers({
       message: msg,
       members: scopedMembers,
       replyToSenderId,
-      activeHandoffTargets: (await activeHandoffTargets(this.db, msg.roomId)),
-      threadParticipants: (await threadParticipants(this.db, msg.stretchId)),
+      activeHandoffTargets: handoffTargets,
+      threadParticipants: participants,
       groupMode: room.groupMode,
       maxSpeakers: MAX_SPEAKERS,
       defaultSpeakers: 1,
@@ -601,8 +621,10 @@ export class Hub implements ToolHost {
     };
 
     try {
-      const members = (await Promise.all((await listMembers(this.db, room.id))
-        .map(async (mm) => (await getAgent(this.db, mm.agentId)))))
+      const roomMembers = await listMembers(this.db, room.id);
+      const agentsById = await listAgentsByIds(this.db, roomMembers.map((mm) => mm.agentId));
+      const members = roomMembers
+        .map((mm) => agentsById.get(mm.agentId))
         .filter((a): a is Agent => !!a)
         .map((a) => ({ handle: a.handle, displayName: a.displayName, kind: a.kind, id: a.id }));
       const stream = (await brain.run({
@@ -804,7 +826,7 @@ export class Hub implements ToolHost {
     text: string;
     sourceMessageId?: string | null;
   }): Promise<{ handoff?: Handoff; approval?: Approval }> {
-    const room = (await getRoom(this.db, input.roomId));
+    const room = (await this.room(input.roomId));
     const target = (await getAgent(this.db, input.toAgent));
     if (!room || !target || target.workspaceId !== room.workspaceId) {
       throw new DomainError('agent tujuan tidak ditemukan', 404);
@@ -894,7 +916,7 @@ export class Hub implements ToolHost {
     const fromAgent = String(params.fromAgent ?? '');
     const toAgent = String(params.toAgent ?? '');
     const taskId = typeof params.taskId === 'string' ? params.taskId : null;
-    const room = (await getRoom(this.db, roomId));
+    const room = (await this.room(roomId));
     const target = (await getAgent(this.db, toAgent));
     const sender = (await getAgent(this.db, fromAgent));
     const task = taskId ? (await getTask(this.db, taskId)) : null;
