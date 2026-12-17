@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 import { buildApp, type BuiltApp } from '../src/app.js';
 import { createSession, createUser, createWorkspace, deleteAllSessions, setSessionWorkspace } from '../src/users.js';
 import { authenticate, hashToken, issueToken, revokeAgentTokens } from '../src/auth.js';
-import { createRoom, insertMessage, listMessages } from '../src/store.js';
+import { createAgent, createRoom, insertMessage, listMessages } from '../src/store.js';
 
 let built: BuiltApp;
 let base: string;
@@ -99,6 +99,11 @@ describe('live WebSocket authorization', () => {
   });
 
   it('refreshes a downgraded role before accepting messages', async () => {
+    // Ruang pribadi agent lain: owner lolos lewat bypass peran, member
+    // yang diturunkan perannya harus ditolak — membuktikan peran segar
+    // dibaca ulang, bukan peran lama saat koneksi dibuka.
+    const other = createAgent(built.db, { workspaceId, handle: 'lain', displayName: 'Lain', avatarHue: 10, brainType: 'mock' });
+    built.db.prepare('UPDATE rooms SET private_agent_id = ? WHERE id = ?').run(other.id, roomId);
     const { ws, events } = await connect();
     built.db.prepare("UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?").run(workspaceId, userId);
     ws.send(JSON.stringify({ type: 'message.send', roomId, text: 'old owner privileges' }));

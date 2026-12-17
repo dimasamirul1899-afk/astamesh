@@ -2,10 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search,
-  Settings, ShieldCheck, Sun, X,
+  Settings, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
-import { Avatar, Button, Chip, Field, IconButton, Logo, NumericBadge, SkeletonRows, StatusDot, cx, inputCls } from './ui';
+import { Avatar, Button, Chip, Field, IconButton, Logo, SkeletonRows, StatusDot, cx, inputCls } from './ui';
 import { SidebarDownloads } from './DownloadButtons';
 import { fmtNumber } from '../lib/format';
 
@@ -158,7 +158,6 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
   const hideRail = rail ? 'lg:hidden' : '';
   const s = useStore();
   const nonHuman = s.agents.filter((a) => a.kind !== 'human');
-  const pendingApprovals = s.approvals.filter((a) => a.status === 'pending').length;
   const openTasks = s.tasks.filter((t) => t.status === 'submitted' || t.status === 'working' || t.status === 'input_required').length;
 
   const workingInRoom = (memberIds: string[]) =>
@@ -253,7 +252,6 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
             {navItem('memori', 'memory', 'Memori', Brain)}
             {navItem('agent', 'agents', 'Agent', Bot)}
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
-            {navItem('persetujuan', 'chat', 'Persetujuan', ShieldCheck, pendingApprovals > 0 ? <NumericBadge value={pendingApprovals} label={`${pendingApprovals} persetujuan menunggu`} /> : undefined, false)}
             {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
           </ul>
         </div>

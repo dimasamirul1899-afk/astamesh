@@ -55,9 +55,9 @@ function RoomSettings() {
           max={20}
           value={value}
           onChange={(e) => setHopDraft(e.target.value)}
-          className="h-10 w-20 glass-input rounded-md px-2 font-mono text-mono-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/25"
+          className="h-10 w-24 glass-input rounded-md px-2 text-center font-mono text-mono-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/25"
         />
-        <Button size="sm" variant="secondary" disabled={!dirty || !valid || saving} onClick={() => void save()}>
+        <Button variant="secondary" disabled={!dirty || !valid || saving} onClick={() => void save()}>
           {saving ? 'Menyimpan…' : 'Simpan'}
         </Button>
       </div>

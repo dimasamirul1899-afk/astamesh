@@ -372,17 +372,17 @@ describe('invite & switch workspace', () => {
     const rooms = await api<{ rooms: { id: string }[] }>('GET', '/api/rooms', budi.token);
     expect(rooms.json.rooms.map((r) => r.id)).toContain(aniRoomId);
 
-    // Member bukan member room → 403; setelah ditambahkan owner → 201.
+    // Member workspace langsung peserta ruang bersama: bisa chat tanpa
+    // ditambah manual (undang member menggabungkannya ke ruang bersama).
     expect(
       (await api('POST', `/api/rooms/${aniRoomId}/messages`, budi.token, { text: 'halo ani' })).status,
-    ).toBe(403);
+    ).toBe(201);
+    const roomDetail = await api<{ members: Array<{ agentId: string }> }>('GET', `/api/rooms/${aniRoomId}`, ani.token);
+    expect(roomDetail.json.members.map((m) => m.agentId)).toContain(switched.json.agentId);
     const add = await api('POST', `/api/rooms/${aniRoomId}/members`, ani.token, {
       agentId: switched.json.agentId,
     });
     expect(add.status).toBe(201);
-    expect(
-      (await api('POST', `/api/rooms/${aniRoomId}/messages`, budi.token, { text: 'halo ani' })).status,
-    ).toBe(201);
 
     // Member tidak bisa aksi owner.
     expect(

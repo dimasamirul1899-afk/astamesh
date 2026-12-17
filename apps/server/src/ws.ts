@@ -9,7 +9,7 @@ import type { Db } from './db.js';
 import type { DeviceHub } from './devices.js';
 import type { Hub } from './hub.js';
 import type { RemoteLoginManager } from './muse-remote-login.js';
-import { getAgent, getMember, getRoom, listAgents } from './store.js';
+import { ensureRoomAccess, getAgent, getRoom, listAgents } from './store.js';
 
 interface Client {
   ws: WebSocket;
@@ -147,8 +147,8 @@ export class WsHub {
         this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' });
         return;
       }
-      if (client.auth.workspaceRole !== 'owner' && !getMember(this.db, msg.roomId, client.auth.agentId)) {
-        this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'bukan member room' });
+      if (client.auth.workspaceRole !== 'owner' && !ensureRoomAccess(this.db, msg.roomId, client.auth.agentId)) {
+        this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'Ruang pribadi agent lain — kamu bukan pesertanya.' });
         return;
       }
       try {

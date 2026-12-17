@@ -22,7 +22,7 @@ import {
   type Db,
 } from './db.js';
 import { hashPassword, verifyPassword } from './passwords.js';
-import { addMember, createAgent, createRoom, getAgentByHandle, getMember, insertMessage } from './store.js';
+import { addMember, createAgent, createRoom, getAgentByHandle, getMember, insertMessage, joinSharedRooms } from './store.js';
 
 export { hashPassword, verifyPassword };
 
@@ -194,7 +194,11 @@ export function addWorkspaceMember(db: Db, workspaceId: string, user: User, role
       'INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id, user_id) DO NOTHING',
     ).run(workspaceId, user.id, role, nowIso());
   });
-  return ensureHumanAgent(db, user, workspaceId, role);
+  const agent = ensureHumanAgent(db, user, workspaceId, role);
+  // Member baru langsung jadi peserta ruang bersama yang sudah ada,
+  // agar bisa chat tanpa ditolak "bukan member room".
+  joinSharedRooms(db, workspaceId, agent.id);
+  return agent;
 }
 
 // ---------- human agents ----------

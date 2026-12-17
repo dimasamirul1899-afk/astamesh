@@ -61,6 +61,51 @@ function TraceRow({ trace, color }: { trace: ToolTrace; color: string }) {
   );
 }
 
+/**
+ * Banyak langkah aktivitas dilipat jadi satu tombol agar pesan asli tidak
+ * tertimbun log. <=2 langkah tampil langsung; selebihnya satu tombol
+ * "N langkah aktivitas" yang membuka daftarnya.
+ */
+export function TraceGroup({ traces, color }: { traces: ToolTrace[]; color: string }) {
+  const [open, setOpen] = useState(false);
+  if (traces.length <= 2) {
+    return (
+      <div className="space-y-1.5" aria-busy={traces.some((t) => t.status === 'running')}>
+        {traces.map((t) => <TraceRow key={t.id} trace={t} color={color} />)}
+      </div>
+    );
+  }
+  const running = traces.some((t) => t.status === 'running');
+  const failed = traces.filter((t) => t.status === 'error').length;
+  return (
+    <div className="glass-flat rounded-md">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left max-md:min-h-11"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {running
+            ? <Loader2 size={14} className="shrink-0 animate-spin" style={{ color }} aria-hidden />
+            : <Wrench size={14} className="shrink-0" style={{ color }} aria-hidden />}
+          <span className="font-mono text-mono-sm text-on-surface">
+            {traces.length} langkah aktivitas
+            {running ? <span className="text-on-surface-variant"> · berjalan…</span> : null}
+            {failed > 0 ? <span className="text-error"> · {failed} gagal</span> : null}
+          </span>
+        </span>
+        <ChevronDown size={14} className={cx('shrink-0 text-on-surface-variant transition-transform duration-[var(--motion-state)]', open && 'rotate-180')} aria-hidden />
+      </button>
+      {open && (
+        <div className="space-y-1.5 border-t border-outline-variant p-2">
+          {traces.map((t) => <TraceRow key={t.id} trace={t} color={color} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TaskUpdateCard({ message }: { message: Message }) {
   const s = useStore();
   const task = message.taskId ? s.tasks.find((t) => t.id === message.taskId) : undefined;
@@ -241,9 +286,7 @@ export const MessageItem = memo(function MessageItem({
       aria-label={`Pesan dari ${sender?.displayName ?? (deletedAuthor ? 'agent terhapus' : 'agent')}`}
     >
       {message.toolTraces && message.toolTraces.length > 0 && (
-        <div className="space-y-1.5" aria-busy={message.toolTraces.some((t) => t.status === 'running')}>
-          {message.toolTraces.map((t) => <TraceRow key={t.id} trace={t} color={color} />)}
-        </div>
+        <TraceGroup traces={message.toolTraces} color={color} />
       )}
 
       <div className="flex items-start gap-3">

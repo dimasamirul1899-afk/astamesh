@@ -1407,6 +1407,7 @@ export class MuseSessionManager {
     let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
     try {
       browser = await chromium.launch({
+        timeout: 45_000,
         headless: true,
         ...(executablePath ? { executablePath } : {}),
         args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
@@ -1564,6 +1565,7 @@ export class MuseSessionManager {
     let context: BrowserContext;
     try {
       context = await chromium.launchPersistentContext(row.profile_dir, {
+        timeout: 45_000,
         headless: this.headless(),
         ...(executablePath ? { executablePath } : {}),
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
@@ -1629,6 +1631,7 @@ export class MuseSessionManager {
     let browser: Awaited<ReturnType<typeof chromium.launch>>;
     try {
       browser = await chromium.launch({
+        timeout: 45_000,
         headless: true,
         ...(executablePath ? { executablePath } : {}),
         args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? proxiedBrowserArgs(route.proxyOption?.server) : [])],
@@ -2087,9 +2090,18 @@ export class MuseSessionManager {
   private async probeSession(session: LiveSession): Promise<'ok' | 'expired' | 'unknown'> {
     const { page } = session;
     try {
+      // Fetch di dalam halaman wajib berbatas waktu: koneksi proxy yang
+      // macet membuat evaluate menggantung selamanya dan verifikasi
+      // tidak pernah selesai (status "connecting" abadi).
       const status = await page.evaluate(async (url: string) => {
-        const r = await fetch(url, { credentials: 'include' });
-        return r.status;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const r = await fetch(url, { credentials: 'include', signal: ctrl.signal });
+          return r.status;
+        } finally {
+          clearTimeout(timer);
+        }
       }, `${this.baseUrl()}/api/session`);
       if (status === 200) return 'ok';
       if (status === 401 || status === 403) return 'expired';
@@ -2109,44 +2121,65 @@ export class MuseSessionManager {
   async verify(id: string, userId?: string): Promise<MuseAccountInfo> {
     this.ownedRow(id, userId);
     return this.queue.run(id, async () => {
-      let release: (() => Promise<void>) | null = null;
-      let sessionRef: LiveSession | null = null;
-      try {
-        const acquired = await this.acquireSession(id);
-        release = acquired.release;
-        const session = acquired.session;
-        sessionRef = session;
-        const cookies = await session.context.cookies().catch(() => []);
-        if (!hasHatchSession(cookies)) {
-          this.setStatus(id, 'expired', museErrorMessage('session_expired'));
+      // Holder agar TS tidak menyempitkan ke null (penugasan di closure async).
+      const releaseBox: { current: (() => Promise<void>) | null } = { current: null };
+      const sessionBox: { current: LiveSession | null } = { current: null };
+      // Batas waktu total verifikasi: tanpa ini satu langkah browser
+      // yang macet membuat status "connecting" dan request impor sesi
+      // menggantung selamanya. Saat batas tercapai, sesi ditutup agar
+      // pekerjaan yang tertinggal ikut berhenti, lalu status error
+      // dilaporkan apa adanya.
+      let timedOut = false;
+      const setStatusLive = (status: MuseAccountStatus, error?: string) => {
+        if (!timedOut) this.setStatus(id, status, error);
+      };
+      const work = (async (): Promise<MuseAccountInfo> => {
+        try {
+          const acquired = await this.acquireSession(id);
+          releaseBox.current = acquired.release;
+          const session = acquired.session;
+          sessionBox.current = session;
+          const cookies = await session.context.cookies().catch(() => []);
+          if (!hasHatchSession(cookies)) {
+            setStatusLive('expired', museErrorMessage('session_expired'));
+            return this.getAccount(id)!;
+          }
+          const probe = await this.probeSession(session);
+          if (probe === 'expired') {
+            setStatusLive('expired', museErrorMessage('session_expired'));
+            return this.getAccount(id)!;
+          }
+          const reply = await this.doSend(id, 'Balas persis: OK', {
+            threadMode: 'side',
+            timeoutMs: 75_000,
+          }, session);
+          if (!/\bOK\b/.test(reply)) {
+            setStatusLive('error', 'Pesan tes tidak dijawab sesuai harapan.');
+            return this.getAccount(id)!;
+          }
+          await this.backupCookies(id, session);
+          setStatusLive('connected');
           return this.getAccount(id)!;
-        }
-        const probe = await this.probeSession(session);
-        if (probe === 'expired') {
-          this.setStatus(id, 'expired', museErrorMessage('session_expired'));
+        } catch (err) {
+          if (sessionBox.current && !timedOut) await this.captureDebug(sessionBox.current.page, id, 'verify-failed');
+          const code = err instanceof MuseBrainError ? err.code : classifyMuseError({ message: String(err) });
+          const status: MuseAccountStatus =
+            code === 'session_expired' ? 'expired' : code === 'quota_exhausted' ? 'quota_exhausted' : 'error';
+          setStatusLive(status, err instanceof Error ? err.message : String(err));
           return this.getAccount(id)!;
+        } finally {
+          await releaseBox.current?.().catch(() => {});
         }
-        const reply = await this.doSend(id, 'Balas persis: OK', {
-          threadMode: 'side',
-          timeoutMs: 90_000,
-        }, session);
-        if (!/\bOK\b/.test(reply)) {
-          this.setStatus(id, 'error', 'Pesan tes tidak dijawab sesuai harapan.');
-          return this.getAccount(id)!;
-        }
-        await this.backupCookies(id, session);
-        this.setStatus(id, 'connected');
-        return this.getAccount(id)!;
-      } catch (err) {
-        if (sessionRef) await this.captureDebug(sessionRef.page, id, 'verify-failed');
-        const code = err instanceof MuseBrainError ? err.code : classifyMuseError({ message: String(err) });
-        const status: MuseAccountStatus =
-          code === 'session_expired' ? 'expired' : code === 'quota_exhausted' ? 'quota_exhausted' : 'error';
-        this.setStatus(id, status, err instanceof Error ? err.message : String(err));
-        return this.getAccount(id)!;
-      } finally {
-        await release?.().catch(() => {});
-      }
+      })();
+      const deadline = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 150_000));
+      const winner = await Promise.race([work, deadline]);
+      if (winner !== 'timeout') return winner;
+      timedOut = true;
+      if (sessionBox.current) await this.captureDebug(sessionBox.current.page, id, 'verify-timeout').catch(() => {});
+      this.setStatus(id, 'error', 'Verifikasi melewati batas waktu (server sibuk atau jaringan lambat). Coba hubungkan lagi.');
+      await releaseBox.current?.().catch(() => {});
+      await this.closeLiveSession(id).catch(() => {});
+      return this.getAccount(id)!;
     });
   }
 
@@ -2314,7 +2347,9 @@ export class MuseSessionManager {
     page: Page,
     selectors: MuseSelectors,
   ): Promise<{ text: string; count: number; streaming: boolean }> {
-    return page
+    // Renderer yang macet membuat evaluate menggantung; batasi 5 detik
+    // agar loop polling tetap berjalan dan batas waktu kirim tercapai.
+    const evaluated = page
       .evaluate(
         ({ bubble, streaming }) => {
           let text = '';
@@ -2340,6 +2375,12 @@ export class MuseSessionManager {
         { bubble: selectors.bubble, streaming: selectors.streaming },
       )
       .catch(() => ({ text: '', count: 0, streaming: false }));
+    return Promise.race([
+      evaluated,
+      new Promise<{ text: string; count: number; streaming: boolean }>((resolve) =>
+        setTimeout(() => resolve({ text: '', count: 0, streaming: false }), 5000),
+      ),
+    ]);
   }
 
   private async typeAndSend(
@@ -2356,20 +2397,22 @@ export class MuseSessionManager {
     // SPA settle: domcontentloaded fires long before the chat UI renders.
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
     // Aplikasi Muse kadang menampilkan batas error ("Something went
-    // wrong / Try again") pada muatan pertama di konteks baru. Pulihkan
-    // sekali: klik Try again, lalu muat ulang bila masih sama.
-    const bodyNow = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
-    if (/something went wrong/i.test(bodyNow)) {
+    // wrong / Try again") pada muatan pertama di konteks baru, dan di
+    // server yang sibuk pemulihan satu kali sering belum cukup. Ulangi
+    // sampai 3 putaran: klik Try again → tunggu composer → muat ulang.
+    let composer: Awaited<ReturnType<typeof this.findFirst>> = null;
+    for (let round = 0; round < 3 && !composer; round++) {
+      const bodyNow = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+      if (!/something went wrong/i.test(bodyNow)) break;
       const retry = page.getByRole('button', { name: /try again/i }).first();
       if (await retry.count().catch(() => 0)) await retry.click({ timeout: 5000 }).catch(() => {});
-      await page.waitForTimeout(2500);
-      const bodyAfter = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
-      if (/something went wrong/i.test(bodyAfter)) {
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-        await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
-      }
+      composer = await this.findFirst(page, selectors.composer, 10_000);
+      if (composer) break;
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+      composer = await this.findFirst(page, selectors.composer, 8_000);
     }
-    let composer = await this.findFirst(page, selectors.composer, 12_000);
+    if (!composer) composer = await this.findFirst(page, selectors.composer, 12_000);
     if (!composer) {
       // Root may land on a home view without a composer: open a new chat first.
       const newChat = await this.findFirst(page, selectors.newChat, 2_500);

@@ -100,6 +100,7 @@ import {
   getAgent,
   getAgentByHandle,
   getAgentInWorkspace,
+  ensureRoomAccess,
   getMember,
   getRoomInWorkspace,
   listAgents,
@@ -273,7 +274,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.1' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.16.2' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -570,7 +571,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'AstaMesh Engine',
     description: 'Multi-agent workspace engine',
-    version: '0.16.1',
+    version: '0.16.2',
     capabilities: { streaming: true, tools: true, handoff: true, memory: true },
     security: { schemes: ['bearer'] },
   }));
@@ -1512,6 +1513,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     for (const id of parsed.data.memberIds) {
       if (agentInWs(req, id)) addMember(db, room.id, id, 'member', true);
     }
+    // Ruang bersama milik workspace: semua agen manusia member
+    // workspace ikut jadi peserta agar bisa langsung chat.
+    if (!privateAgentId) {
+      const humans = db
+        .prepare("SELECT id FROM agents WHERE workspace_id = ? AND kind = 'human'")
+        .all(req.auth!.workspaceId) as Array<{ id: string }>;
+      for (const h of humans) {
+        if (h.id !== req.auth!.agentId) addMember(db, room.id, h.id, 'member', false);
+      }
+    }
     hub.announceRoomCreated(room.id, req.auth!.workspaceId);
     return reply.code(201).send({ room, members: listMembers(db, room.id) });
   });
@@ -1599,8 +1610,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!parsed.success) return zodFail(reply, parsed.error.issues);
     const roomId = (req.params as { id: string }).id;
     if (!roomInWs(req, roomId)) return fail(reply, 404, 'room tidak ditemukan');
-    if (req.auth!.workspaceRole !== 'owner' && !getMember(db, roomId, req.auth!.agentId)) {
-      return fail(reply, 403, 'bukan member room');
+    if (req.auth!.workspaceRole !== 'owner' && !ensureRoomAccess(db, roomId, req.auth!.agentId)) {
+      return fail(reply, 403, 'Ruang pribadi agent lain — kamu bukan pesertanya.');
     }
     if (parsed.data.taskId && !taskInWs(req, parsed.data.taskId)) {
       return fail(reply, 404, 'tugas tidak ditemukan');

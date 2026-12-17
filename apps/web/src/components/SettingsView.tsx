@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LogOut, MailCheck, MailWarning, Monitor, Moon, PlugZap, Sun, UserPlus, Wallet } from 'lucide-react';
+import { Brain, LogOut, MailCheck, MailWarning, Monitor, Moon, Palette, PlugZap, Save, Sun, UserPlus, UserRound, Users, Wallet } from 'lucide-react';
 import { useStore, type ThemePref } from '../lib/store';
 import { Button, Chip, Field, cx, inputCls } from './ui';
 import { fmtNumber } from '../lib/format';
@@ -11,6 +11,36 @@ import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
 import type { WorkspaceMember } from '../lib/types';
 
 const sectionCls = 'glass-card rounded-lg p-5';
+
+/** Kepala seksi seragam: ikon dalam lingkaran + judul + keterangan. */
+function SectionHead({ icon: Icon, title, hint }: { icon: typeof UserRound; title: string; hint?: React.ReactNode }) {
+  return (
+    <div className="flex items-start gap-3">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--primary-container)_14%,transparent)] text-primary">
+        <Icon size={17} aria-hidden />
+      </span>
+      <span>
+        <h2 className="font-title text-title-md text-on-surface">{title}</h2>
+        {hint && <p className="font-body text-body-sm text-on-surface-variant">{hint}</p>}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Baris kolom + tombol sejajar: label di atas, input dan tombol sama
+ * tinggi (h-10) dalam satu baris, keterangan di bawah baris. Mencegah
+ * tombol bergeser turun mengikuti teks keterangan.
+ */
+function InlineField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="mb-1 block font-label text-label-lg text-on-surface">{label}</span>
+      <div className="flex items-center gap-2">{children}</div>
+      {hint && <span className="mt-1 block font-body text-body-sm text-on-surface-variant">{hint}</span>}
+    </div>
+  );
+}
 
 function ProfileSection() {
   const s = useStore();
@@ -64,11 +94,11 @@ function ProfileSection() {
 
   return (
     <section aria-label="Profil" className={sectionCls}>
-      <h2 className="font-title text-title-md text-on-surface">Profil</h2>
-      <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-        Masuk sebagai <span className="font-label text-label-lg text-on-surface">{s.me?.user.email}</span>
-        {s.myRole === 'owner' ? ' · owner workspace ini' : ' · member workspace ini'}.
-      </p>
+      <SectionHead
+        icon={UserRound}
+        title="Profil"
+        hint={<>Masuk sebagai <span className="font-label text-label-lg text-on-surface">{s.me?.user.email}</span>{s.myRole === 'owner' ? ' · owner workspace ini' : ' · member workspace ini'}.</>}
+      />
       {s.me?.user.emailVerified ? (
         <p className="mt-2">
           <Chip tone="success"><MailCheck size={13} aria-hidden /> Email terverifikasi</Chip>
@@ -81,20 +111,27 @@ function ProfileSection() {
           </Button>
         </div>
       )}
-      <form className="mt-4 space-y-4" onSubmit={(e) => { e.preventDefault(); void saveName(); }}>
-        <Field label="Nama tampilan">
-          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Nama Anda" autoComplete="name" required />
-        </Field>
-        <Button type="submit" variant="secondary" disabled={busy || !displayName.trim()}>Simpan nama</Button>
+      <form className="mt-4" onSubmit={(e) => { e.preventDefault(); void saveName(); }}>
+        <InlineField label="Nama tampilan">
+          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={`${inputCls} min-w-0 flex-1`} placeholder="Nama Anda" autoComplete="name" required />
+          <Button type="submit" variant="secondary" className="shrink-0" disabled={busy || !displayName.trim()}>
+            <Save size={15} aria-hidden /> Simpan nama
+          </Button>
+        </InlineField>
       </form>
       <form className="mt-5 space-y-4 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void savePassword(); }}>
-        <Field label="Kata sandi saat ini">
-          <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} placeholder="Kata sandi saat ini" autoComplete="current-password" required />
-        </Field>
-        <Field label="Kata sandi baru" hint="Minimal 8 karakter. Sesi di perangkat lain akan dicabut.">
-          <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={inputCls} placeholder="Kata sandi baru" autoComplete="new-password" required />
-        </Field>
-        <Button type="submit" variant="secondary" disabled={busy || !currentPassword || newPassword.length < 8}>Ganti kata sandi</Button>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Kata sandi saat ini">
+            <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} placeholder="Kata sandi saat ini" autoComplete="current-password" required />
+          </Field>
+          <Field label="Kata sandi baru">
+            <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={inputCls} placeholder="Kata sandi baru" autoComplete="new-password" required />
+          </Field>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-body text-body-sm text-on-surface-variant">Minimal 8 karakter. Sesi di perangkat lain akan dicabut.</span>
+          <Button type="submit" variant="secondary" disabled={busy || !currentPassword || newPassword.length < 8}>Ganti kata sandi</Button>
+        </div>
       </form>
     </section>
   );
@@ -148,15 +185,15 @@ function WorkspaceSection() {
 
   return (
     <section aria-label="Workspace" className={sectionCls}>
-      <h2 className="font-title text-title-md text-on-surface">Workspace</h2>
+      <SectionHead icon={Users} title="Workspace" hint="Nama workspace dan member yang punya akses." />
       {isOwner ? (
-        <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); void rename(); }}>
-          <div className="min-w-[220px] flex-1">
-            <Field label="Nama workspace">
-              <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} required />
-            </Field>
-          </div>
-          <Button type="submit" variant="secondary" disabled={busy || !name.trim()}>Simpan</Button>
+        <form className="mt-4" onSubmit={(e) => { e.preventDefault(); void rename(); }}>
+          <InlineField label="Nama workspace">
+            <input value={name} onChange={(e) => setName(e.target.value)} className={`${inputCls} min-w-0 flex-1`} required />
+            <Button type="submit" variant="secondary" className="shrink-0" disabled={busy || !name.trim()}>
+              <Save size={15} aria-hidden /> Simpan
+            </Button>
+          </InlineField>
         </form>
       ) : (
         <p className="mt-1 font-body text-body-sm text-on-surface-variant">Anda member di <span className="font-label text-label-lg text-on-surface">{s.activeWorkspaceName}</span>. Hanya owner yang dapat mengganti nama dan mengundang member.</p>
@@ -180,15 +217,13 @@ function WorkspaceSection() {
       </ul>
 
       {isOwner && (
-        <form className="mt-4 flex flex-wrap items-end gap-2 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
-          <div className="min-w-[220px] flex-1">
-            <Field label="Undang via email" hint="Pengguna harus sudah terdaftar di AstaMesh.">
-              <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} className={inputCls} placeholder="nama@email.com" required />
-            </Field>
-          </div>
-          <Button type="submit" variant="primary" disabled={busy || !inviteEmail.trim()}>
-            <UserPlus size={15} aria-hidden /> Undang
-          </Button>
+        <form className="mt-4 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
+          <InlineField label="Undang via email" hint="Pengguna harus sudah terdaftar di AstaMesh. Member baru langsung bisa chat di ruang bersama.">
+            <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} className={`${inputCls} min-w-0 flex-1`} placeholder="nama@email.com" required />
+            <Button type="submit" variant="primary" className="shrink-0" disabled={busy || !inviteEmail.trim()}>
+              <UserPlus size={15} aria-hidden /> Undang
+            </Button>
+          </InlineField>
         </form>
       )}
     </section>
@@ -223,7 +258,7 @@ export function SettingsView() {
 
   return (
     <div className="scroll-area min-w-0 flex-1 overflow-y-auto">
-      <div className="page-fluid page-fluid--form space-y-6 py-5">
+      <div className="page-fluid page-fluid--form space-y-4 py-5">
         <ProfileSection />
         <WorkspaceSection />
 
@@ -236,11 +271,11 @@ export function SettingsView() {
         </section>
 
         <section aria-label="Akun otak">
-          <h2 className="font-title text-title-md text-on-surface">Akun otak</h2>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">
-            Perawatan akun otak agent milikmu: jaringan/proxy, audit egress, dan hapus akun.
-            Menghubungkan otak untuk agent baru dilakukan langsung di alur Tambah Agent; menghubungkan ulang agent lama ada di Edit agent.
-          </p>
+          <SectionHead
+            icon={Brain}
+            title="Akun otak"
+            hint="Perawatan akun otak agent milikmu: jaringan/proxy, audit egress, dan hapus akun. Menghubungkan otak untuk agent baru dilakukan langsung di alur Tambah Agent; menghubungkan ulang agent lama ada di Edit agent."
+          />
           <div className="mt-3 grid gap-4 xl:grid-cols-2">
             <MuseAccountsSection />
             <GeminiCliSection />
@@ -248,13 +283,12 @@ export function SettingsView() {
         </section>
 
         <section aria-label="Koneksi engine" className={sectionCls}>
-          <h2 className="font-title text-title-md text-on-surface">Koneksi engine</h2>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Klien ini berbicara ke satu engine AstaMesh nyata.</p>
+          <SectionHead icon={PlugZap} title="Koneksi engine" hint="Klien ini berbicara ke satu engine AstaMesh nyata." />
           <div className="mt-4 space-y-4">
             <Field label="Alamat engine" hint="Mengubah alamat akan mengakhiri sesi; Anda perlu masuk lagi.">
               <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://mesh.astastore.id" />
             </Field>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" disabled={testing} onClick={() => void test()}>
                 <PlugZap size={15} aria-hidden /> {testing ? 'Menguji…' : 'Tes koneksi'}
               </Button>
@@ -265,7 +299,7 @@ export function SettingsView() {
               }}>
                 Simpan dan hubungkan
               </Button>
-              <Button variant="ghost" onClick={() => void s.logout()}>
+              <Button variant="ghost" className="ml-auto" onClick={() => void s.logout()}>
                 <LogOut size={15} aria-hidden /> Keluar
               </Button>
             </div>
@@ -274,8 +308,8 @@ export function SettingsView() {
         </section>
 
         <section aria-label="Tema tampilan" className={sectionCls}>
-          <h2 className="font-title text-title-md text-on-surface">Tema</h2>
-          <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Pilihan tema">
+          <SectionHead icon={Palette} title="Tema" hint="Pilih tampilan terang, gelap, atau mengikuti sistem." />
+          <div className="mt-4 flex flex-wrap gap-2" role="radiogroup" aria-label="Pilihan tema">
             {themes.map((t) => (
               <button
                 key={t.id}
@@ -284,10 +318,10 @@ export function SettingsView() {
                 aria-checked={s.theme === t.id}
                 onClick={() => s.setTheme(t.id)}
                 className={cx(
-                  'inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-3.5 transition-colors duration-[var(--motion-state)]',
+                  'inline-flex h-10 cursor-pointer items-center gap-2 rounded-md px-4 transition-colors duration-[var(--motion-state)]',
                   s.theme === t.id
                     ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
-                    : 'border border-outline-variant bg-surface font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
+                    : 'border border-outline-variant bg-surface font-body text-body-md text-on-surface-variant hover:bg-surface-container',
                 )}
               >
                 <t.icon size={15} aria-hidden /> {t.label}
@@ -297,8 +331,7 @@ export function SettingsView() {
         </section>
 
         <section aria-label="Budget per ruang" className={sectionCls}>
-          <h2 className="flex items-center gap-2 font-title text-title-md text-on-surface"><Wallet size={16} aria-hidden /> Budget per ruang</h2>
-          <p className="mt-1 font-body text-body-sm text-on-surface-variant">Engine menolak run baru sebelum pesan terbakar bila budget ruang habis.</p>
+          <SectionHead icon={Wallet} title="Budget per ruang" hint="Engine menolak run baru sebelum pesan terbakar bila budget ruang habis." />
           <ul className="mt-4 space-y-3">
             {s.rooms.map((r) => (
               <li key={r.id}>

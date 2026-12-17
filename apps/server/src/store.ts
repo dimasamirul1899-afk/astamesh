@@ -375,6 +375,34 @@ export function addMember(
   return getMember(db, roomId, agentId)!;
 }
 
+/**
+ * Gabungkan agen manusia ke semua ruang bersama (bukan ruang pribadi
+ * agent) di workspace. Dipakai saat member baru diundang agar ia bisa
+ * langsung chat di ruang yang sudah ada.
+ */
+export function joinSharedRooms(db: Db, workspaceId: string, agentId: string): void {
+  const rooms = db
+    .prepare('SELECT id FROM rooms WHERE workspace_id = ? AND private_agent_id IS NULL')
+    .all(workspaceId) as Array<{ id: string }>;
+  for (const room of rooms) addMember(db, room.id, agentId);
+}
+
+/**
+ * Akses ruang untuk member workspace: peserta lama lolos; member
+ * workspace yang belum jadi peserta ruang bersama digabungkan
+ * otomatis (ruang bersama milik workspace, bukan milik satu orang).
+ * Ruang pribadi agent tetap tertutup bagi yang bukan pesertanya.
+ */
+export function ensureRoomAccess(db: Db, roomId: string, agentId: string): boolean {
+  if (getMember(db, roomId, agentId)) return true;
+  const row = db.prepare('SELECT private_agent_id FROM rooms WHERE id = ?').get(roomId) as
+    | { private_agent_id: string | null }
+    | undefined;
+  if (!row || row.private_agent_id) return false;
+  addMember(db, roomId, agentId);
+  return true;
+}
+
 export function getMember(db: Db, roomId: string, agentId: string): RoomMember | null {
   const row = db.prepare('SELECT * FROM room_members WHERE room_id = ? AND agent_id = ?').get(roomId, agentId) as
     | Record<string, unknown>

@@ -40,7 +40,17 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
   const [showCookie, setShowCookie] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [error, setError] = useState('');
+  const [busySeconds, setBusySeconds] = useState(0);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Penghitung waktu sibuk: verifikasi sesi di server bisa memakan
+  // waktu; tampilkan progres agar tidak terasa menggantung.
+  useEffect(() => {
+    if (!busy) { setBusySeconds(0); return; }
+    const started = Date.now();
+    const timer = setInterval(() => setBusySeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
 
   useEffect(() => {
     let mounted = true;
@@ -111,13 +121,23 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
   // cookie sesi diimpor ke engine. Bila cookie ditolak server,
   // tawarkan sinkron profil (desktop) atau jendela jarak jauh.
   const nativeStart = async () => {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
       const account = await ensureAccount();
       setStep('native');
       const { baseUrl, token } = s.client.engineConnection();
-      const cookies = await nativeLoginCookies(account.id, { engineUrl: baseUrl, token });
+      // Jendela login native berbatas waktu: bila aplikasi tidak
+      // menjawab dalam 3 menit, berhenti dengan pesan jelas alih-alih
+      // tombol "Menyiapkan…" selamanya.
+      const cookies = await Promise.race([
+        nativeLoginCookies(account.id, { engineUrl: baseUrl, token }),
+        new Promise<never>((_, reject) => setTimeout(
+          () => reject(new Error('Jendela login tidak menjawab dalam 3 menit. Tutup jendela login bila terbuka, lalu coba lagi.')),
+          180_000,
+        )),
+      ]);
       const imported = await s.client.importMuseSession(account.id, cookies);
       await refresh().catch(() => {});
       if (!finishIfConnected(imported)) {
@@ -241,8 +261,13 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
           )}
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
-              <Sparkles size={15} aria-hidden /> {busy ? 'Menyiapkan…' : 'Login Muse'}
+              <Sparkles size={15} aria-hidden /> {busy ? `Menghubungkan… ${busySeconds} dtk` : 'Login Muse'}
             </Button>
+            {busy && busySeconds >= 5 && (
+              <span className="font-body text-body-sm text-on-surface-variant" role="status">
+                Server sedang memverifikasi sesi Muse — biasanya di bawah 1 menit, maksimal 2,5 menit.
+              </span>
+            )}
             {nativeApp && !manualAvailable && (
               <button
                 type="button"
