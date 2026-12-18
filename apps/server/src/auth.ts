@@ -2,6 +2,7 @@
 // Both are stored hash-only; plaintext is shown exactly once.
 import { createHash, randomBytes } from 'node:crypto';
 import { nowIso, uuidv7, type WorkspaceRole } from '@astamesh/core';
+import { emitAuthInvalidation } from './auth-invalidation.js';
 import { bootstrapOwnerId, type Db } from './db.js';
 
 /**
@@ -46,6 +47,11 @@ export interface AuthContext {
   /** The engine's bootstrap owner (global secrets, legacy passphrase login). */
   isEngineOwner: boolean;
   viaApiToken: boolean;
+  /** Kedaluwarsa sesi (ISO) untuk auth sesi; null untuk token API. Cache
+   * auth WS memakai ini agar sesi kedaluwarsa tidak lolos dari cache. */
+  sessionExpiresAt: string | null;
+  /** ID baris api_tokens untuk auth token API; null untuk sesi. */
+  tokenId: string | null;
 }
 
 export async function authenticate(db: Db, token: string | undefined): Promise<AuthContext | null> {
@@ -67,7 +73,9 @@ export async function authenticate(db: Db, token: string | undefined): Promise<A
   )) as Record<string, unknown> | undefined;
   if (fast) {
     if (new Date(String(fast.expires_at)).getTime() <= Date.now()) {
-      (await db.run('DELETE FROM sessions WHERE id = ?', [String(fast.session_id)]));
+      const expiredSessionId = String(fast.session_id);
+      (await db.run('DELETE FROM sessions WHERE id = ?', [expiredSessionId]));
+      emitAuthInvalidation((a) => a.sessionId === expiredSessionId);
       return null;
     }
     if (fast.role && fast.agent_id && fast.active_workspace_id) {
@@ -84,6 +92,8 @@ export async function authenticate(db: Db, token: string | undefined): Promise<A
         isOwner: role === 'owner',
         isEngineOwner: (await isEngineOwnerUser(db, { id: String(fast.user_id), email: String(fast.email) })),
         viaApiToken: false,
+        sessionExpiresAt: String(fast.expires_at),
+        tokenId: null,
       };
     }
     // Keadaan tak lengkap (workspace aktif kosong / agen manusia belum
@@ -107,11 +117,13 @@ export async function authenticate(db: Db, token: string | undefined): Promise<A
       isOwner: info.role === 'owner',
       isEngineOwner: (await isEngineOwnerUser(db, user)),
       viaApiToken: false,
+      sessionExpiresAt: session.expiresAt,
+      tokenId: null,
     };
   }
 
   // 2) Agent API token (external agents / legacy login tokens).
-  const row = (await db.get('SELECT agent_id, scopes FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL', [hashToken(token)])) as { agent_id: string; scopes: string } | undefined;
+  const row = (await db.get('SELECT id, agent_id, scopes FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL', [hashToken(token)])) as { id: string; agent_id: string; scopes: string } | undefined;
   if (!row) return null;
   const agent = (await getAgent(db, row.agent_id));
   if (!agent) return null;
@@ -136,16 +148,20 @@ export async function authenticate(db: Db, token: string | undefined): Promise<A
     isOwner: agent.kind === 'human' && role === 'owner',
     isEngineOwner: user !== null && (await isEngineOwnerUser(db, user)),
     viaApiToken: true,
+    sessionExpiresAt: null,
+    tokenId: String(row.id),
   };
 }
 
 export async function revokeToken(db: Db, tokenId: string): Promise<boolean> {
   const res = (await db.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', [nowIso(), tokenId]));
+  if (Number(res.changes) > 0) emitAuthInvalidation((a) => a.tokenId === tokenId);
   return Number(res.changes) > 0;
 }
 
 export async function revokeAgentTokens(db: Db, agentId: string): Promise<void> {
   (await db.run('UPDATE api_tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL', [nowIso(), agentId]));
+  emitAuthInvalidation((a) => a.viaApiToken && a.agentId === agentId);
 }
 
 // ---------- login/register rate limit (in-memory) ----------

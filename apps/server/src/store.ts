@@ -11,6 +11,7 @@ import {
   type Room,
   type RoomMember,
 } from '@astamesh/core';
+import { emitAuthInvalidation } from './auth-invalidation.js';
 import {
   bootstrapOwnerId,
   defaultWorkspaceId,
@@ -215,7 +216,7 @@ export async function agentDeletionPreview(db: Db, agent: Agent): Promise<AgentD
 }
 
 export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDeletionResult> {
-  return (await tx(db, async () => {
+  const result = (await tx(db, async () => {
       const ws = agent.workspaceId;
       const now = nowIso();
       const privateRoomIds = (await agentDeletionPreview(db, agent)).privateRooms.map((r) => r.id);
@@ -266,6 +267,9 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
       (await (await db.run('DELETE FROM agents WHERE id = ?', [agent.id])));
       return { privateRoomIds, canceledTasks, canceledApprovals: Number(approvals.changes) };
     }));
+  // Token API agent yang dihapus tidak lagi sah: buang cache auth WS-nya.
+  emitAuthInvalidation((a) => a.agentId === agent.id);
+  return result;
 }
 
 // ---------- rooms ----------

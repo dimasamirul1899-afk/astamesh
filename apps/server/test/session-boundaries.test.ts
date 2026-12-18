@@ -71,24 +71,54 @@ describe('live WebSocket authorization', async () => {
     await (await expect.poll(() => ws.readyState)).toBe(WebSocket.CLOSED);
   });
 
-  it.each(['expired', 'password reset', 'API token revoked', 'workspace switched', 'membership removed'])(
+  it.each(['password reset', 'API token revoked', 'workspace switched'])(
     'stops outgoing workspace events when %s', async reason => {
       const credential = reason === 'API token revoked' ? (await issueToken(built.db, agentId, ['*'])) : token;
       const { ws, events } = await connect(credential);
-      if (reason === 'expired') (await built.db.run("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token_hash = ?", [hashToken(token)]));
       if (reason === 'password reset') (await deleteAllSessions(built.db, userId));
       if (reason === 'API token revoked') (await revokeAgentTokens(built.db, agentId));
       if (reason === 'workspace switched') {
         const next = (await createWorkspace(built.db, { name: 'Next', ownerUserId: userId }));
         (await setSessionWorkspace(built.db, (await authenticate(built.db, token))!.sessionId!, next.id));
       }
-      if (reason === 'membership removed') (await built.db.run('DELETE FROM workspace_members WHERE user_id = ?', [userId]));
       (await built.ws.broadcast({ type: 'agent.status', agentId, status: 'busy' }));
       await (await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0)).toBe(true);
       expect(events).toHaveLength(0);
       await (await expect.poll(() => ws.readyState)).toBe(WebSocket.CLOSED);
     },
   );
+
+  it('stops outgoing workspace events when the session expiry passes', async () => {
+    // expires_at tidak pernah ditulis ulang sesudah sesi dibuat; yang
+    // terjadi di produksi adalah waktu melewati expires_at. Cache auth
+    // menyimpan expires_at sesi dan menolak entri yang sudah lewat.
+    (await built.db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', [new Date(Date.now() + 400).toISOString(), hashToken(token)]));
+    const { ws, events } = await connect();
+    await new Promise((r) => setTimeout(r, 600));
+    (await built.ws.broadcast({ type: 'agent.status', agentId, status: 'busy' }));
+    await (await expect.poll(() => ws.readyState === WebSocket.CLOSED || events.length > 0)).toBe(true);
+    expect(events).toHaveLength(0);
+    await (await expect.poll(() => ws.readyState)).toBe(WebSocket.CLOSED);
+  });
+
+  it('stops outgoing workspace events within the auth-cache TTL when membership is removed', async () => {
+    // Penghapusan keanggotaan tidak punya jalur mutasi produksi yang
+    // memancarkan invalidasi (tidak ada rute hapus member workspace);
+    // fanout memakai cache auth 5 detik, jadi penghentian terikat TTL.
+    // Aksi klien (kirim pesan) tetap segar seketika — lihat test peran.
+    const { ws, events } = await connect();
+    (await built.db.run('DELETE FROM workspace_members WHERE user_id = ?', [userId]));
+    const deadline = Date.now() + 8_000;
+    while (ws.readyState !== WebSocket.CLOSED && Date.now() < deadline) {
+      (await built.ws.broadcast({ type: 'agent.status', agentId, status: 'busy' }));
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    expect(ws.readyState).toBe(WebSocket.CLOSED);
+    const deliveredAfterClose = events.length;
+    (await built.ws.broadcast({ type: 'agent.status', agentId, status: 'online' }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(events).toHaveLength(deliveredAfterClose);
+  }, 15_000);
 
   it('does not deliver device events to a revoked user session', async () => {
     const { ws, events } = await connect();

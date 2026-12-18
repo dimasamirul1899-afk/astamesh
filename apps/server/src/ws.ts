@@ -6,6 +6,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { ClientEvent } from '@astamesh/core';
 import { authenticate, type AuthContext } from './auth.js';
+import { onAuthInvalidation } from './auth-invalidation.js';
 import type { Db } from './db.js';
 import type { DeviceHub } from './devices.js';
 import type { EventBus } from './event-bus.js';
@@ -23,26 +24,40 @@ interface Client {
   token: string;
   auth: AuthContext;
   rooms: Set<string>;
+  /** Token bucket event typing per koneksi (maks 5/detik). */
+  typing: { tokens: number; at: number };
 }
+
+/** TTL cache auth jalur WS: cukup pendek agar pencabutan sesi terasa
+ * hampir seketika, cukup panjang untuk memotong query auth per event. */
+export const WS_AUTH_CACHE_TTL_MS = 5_000;
+/** Batas event room.typing per koneksi per detik; sisanya dibuang. */
+export const WS_TYPING_PER_SECOND = 5;
 
 export class WsHub {
   private clients = new Set<Client>();
   private wss: WebSocketServer;
+  private unsubscribeAuthInvalidation: () => void = () => {};
   private roomWsCache = new Map<string, string>();
   /** Metadata ruang untuk penyaringan event DM (kind + pasangan). */
   private roomMetaCache = new Map<string, { workspaceId: string; kind: 'room' | 'dm'; dmPairKey: string | null }>();
   private agentWsCache = new Map<string, string>();
-  // Cache auth WS 30 detik: refreshAuth berjalan per pesan klien dan
-  // authenticate() menyentuh beberapa query; di bawah beban konkuren
-  // itu menjadi antrean pool DB. Perubahan sesi/workspace tetap
-  // terdeteksi paling lambat 30 detik (refreshAuth membandingkan
-  // konteks hasil autentikasi ulang dengan konteks koneksi).
+  // Cache auth WS TTL pendek (5 detik): refreshAuth berjalan per event
+  // fanout dan per pesan klien; tanpa cache, query sesi menjadi
+  // pengganda terbesar di jalur streaming (delta × klien). TTL pendek
+  // membatasi basi maksimum 5 detik; pencabutan sesi, logout, ganti
+  // workspace, dan hapus agent menginvalidasi entri seketika lewat
+  // invalidateAuth() agar jalur umum tidak menunggu TTL.
   private authCache = new Map<string, { auth: AuthContext; at: number }>();
 
   private async authenticateCached(token: string | undefined): Promise<AuthContext | null> {
     if (!token) return null;
     const hit = this.authCache.get(token);
-    if (hit && Date.now() - hit.at < 30_000) return hit.auth;
+    if (hit && Date.now() - hit.at < WS_AUTH_CACHE_TTL_MS) {
+      // Sesi yang sudah kedaluwarsa tidak boleh lolos dari cache.
+      if (!hit.auth.sessionExpiresAt || Date.parse(hit.auth.sessionExpiresAt) > Date.now()) return hit.auth;
+      this.authCache.delete(token);
+    }
     const auth = await authenticate(this.db, token);
     if (auth) {
       if (this.authCache.size > 5000) this.authCache.clear();
@@ -51,6 +66,26 @@ export class WsHub {
       this.authCache.delete(token);
     }
     return auth;
+  }
+
+  /** Autentikasi segar tanpa cache (aksi klien), sekaligus menyegarkan cache. */
+  private async authenticateFresh(token: string): Promise<AuthContext | null> {
+    const auth = await authenticate(this.db, token);
+    if (auth) this.authCache.set(token, { auth, at: Date.now() });
+    else this.authCache.delete(token);
+    return auth;
+  }
+
+  /**
+   * Buang entri cache auth yang cocok dengan predikat. Dipanggil rute
+   * HTTP saat sesi dicabut (logout, reset/ganti password), workspace
+   * aktif diganti, atau agent pemilik token dihapus — refreshAuth
+   * berikutnya mengautentikasi ulang dan menutup soket yang tak lagi sah.
+   */
+  invalidateAuth(pred: (auth: AuthContext) => boolean): void {
+    for (const [token, entry] of this.authCache) {
+      if (pred(entry.auth)) this.authCache.delete(token);
+    }
   }
 
   constructor(
@@ -62,6 +97,9 @@ export class WsHub {
     private bus?: EventBus,
     private rateLimiters?: RateLimiters,
   ) {
+    // Pencabutan sesi/token dari lapisan mutasi membuang entri cache
+    // seketika; TTL 5 detik hanya jaring pengaman jalur lain.
+    this.unsubscribeAuthInvalidation = onAuthInvalidation((pred) => this.invalidateAuth(pred));
     // Event dari instance lain (Redis) diantar ke klien lokal di sini;
     // event asal instance ini juga melewati handler yang sama.
     this.bus?.subscribe(async (env) => {
@@ -125,7 +163,7 @@ export class WsHub {
   }
 
   private async onConnect(ws: WebSocket, token: string, auth: AuthContext): Promise<void> {
-    const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), chain: Promise.resolve() };
+    const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), chain: Promise.resolve(), typing: { tokens: WS_TYPING_PER_SECOND, at: Date.now() } };
     this.clients.add(client);
     void this.bus?.presenceUp(client.connId, { userId: auth.userId, workspaceId: auth.workspaceId });
     // Handler dipasang sebelum await pertama: frame yang tiba selama
@@ -145,12 +183,19 @@ export class WsHub {
           }));
   }
 
-  /** A socket must never outlive its credentials or retain another workspace's subscriptions. */
-  private async refreshAuth(client: Client): Promise<boolean> {
+  /**
+   * A socket must never outlive its credentials or retain another
+   * workspace's subscriptions. Jalur fanout (fresh=false) memakai
+   * cache 5 detik + invalidasi dari lapisan mutasi; aksi klien
+   * (fresh=true) selalu mengautentikasi ulang agar perubahan peran /
+   * keanggotaan berlaku pada aksi berikutnya. Perbandingan konteks
+   * di bawah menutup soket bila workspace/pengguna/agent berubah.
+   */
+  private async refreshAuth(client: Client, fresh = false): Promise<boolean> {
     if (client.ws.readyState !== WebSocket.OPEN) return false;
-    // refreshAuth tidak memakai cache: penurunan peran / ganti
-    // workspace harus berlaku pada pesan berikutnya.
-    const auth = (await authenticate(this.db, client.token));
+    const auth = fresh
+      ? (await this.authenticateFresh(client.token))
+      : (await this.authenticateCached(client.token));
     if (!auth || auth.workspaceId !== client.auth.workspaceId ||
         auth.userId !== client.auth.userId || auth.agentId !== client.auth.agentId) {
       this.clients.delete(client);
@@ -165,17 +210,22 @@ export class WsHub {
 
   private async onClientMessage(client: Client, raw: string): Promise<void> {
     const t0 = Date.now();
-    if (!(await this.refreshAuth(client))) return;
-    if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
-      console.log(`[ws-timing] refreshAuth ${Date.now() - t0}ms`);
-    }
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
     } catch {
+      // Frame rusak: tetap periksa auth (cache) agar soket yang
+      // sesinya dicabut tidak bertahan hanya karena mengirim sampah.
+      await this.refreshAuth(client);
       return;
     }
     const type = String(msg.type ?? '');
+    // Typing ephemeral memakai cache (keanggotaan ruang sudah dicek
+    // saat subscribe); aksi lain (subscribe/kirim pesan) segar.
+    if (!(await this.refreshAuth(client, type !== 'room.typing'))) return;
+    if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
+      console.log(`[ws-timing] refreshAuth ${Date.now() - t0}ms`);
+    }
     if (type === 'room.subscribe' && typeof msg.roomId === 'string') {
       const room = (await getRoom(this.db, msg.roomId));
       if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
@@ -193,6 +243,9 @@ export class WsHub {
       (await client.rooms.delete(msg.roomId));
     } else if (type === 'room.typing' && typeof msg.roomId === 'string') {
       if (!client.rooms.has(msg.roomId)) return;
+      // Typing adalah event ephemeral dengan fanout penuh; batasi per
+      // koneksi agar satu klien tidak mengamplifikasi beban fanout.
+      if (!this.allowTyping(client)) return;
       (await this.broadcast({
                 type: 'room.typing',
                 roomId: msg.roomId,
@@ -235,6 +288,19 @@ export class WsHub {
         (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: String(err) }));
       }
     }
+  }
+
+  /** Token bucket typing: maks WS_TYPING_PER_SECOND event per detik. */
+  private allowTyping(client: Client, now = Date.now()): boolean {
+    const bucket = client.typing;
+    const elapsed = (now - bucket.at) / 1000;
+    if (elapsed > 0) {
+      bucket.tokens = Math.min(WS_TYPING_PER_SECOND, bucket.tokens + elapsed * WS_TYPING_PER_SECOND);
+      bucket.at = now;
+    }
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
   }
 
   private async send(ws: WebSocket, ev: ClientEvent): Promise<void> {
@@ -338,6 +404,7 @@ export class WsHub {
   async close(): Promise<void> {
     if (!this.closePromise) {
       this.closePromise = (async () => {
+        this.unsubscribeAuthInvalidation();
         for (const client of this.clients) (await client.ws.close());
         await this.remoteLogin?.closeAll();
         for (const client of this.clients) client.ws.terminate();

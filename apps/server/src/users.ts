@@ -21,6 +21,7 @@ import {
   tx,
   type Db,
 } from './db.js';
+import { emitAuthInvalidation } from './auth-invalidation.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import { addMember, createAgent, createRoom, getAgentByHandle, getMember, insertMessage, joinSharedRooms } from './store.js';
 
@@ -244,7 +245,9 @@ export async function getSessionByToken(db: Db, token: string): Promise<SessionR
   if (!row) return null;
   const expiresAt = String(row.expires_at);
   if (new Date(expiresAt).getTime() <= Date.now()) {
-    (await db.run('DELETE FROM sessions WHERE id = ?', [String(row.id)]));
+    const expiredSessionId = String(row.id);
+    (await db.run('DELETE FROM sessions WHERE id = ?', [expiredSessionId]));
+    emitAuthInvalidation((a) => a.sessionId === expiredSessionId);
     return null;
   }
   return {
@@ -257,19 +260,23 @@ export async function getSessionByToken(db: Db, token: string): Promise<SessionR
 
 export async function deleteSession(db: Db, sessionId: string): Promise<void> {
   (await db.run('DELETE FROM sessions WHERE id = ?', [sessionId]));
+  emitAuthInvalidation((a) => a.sessionId === sessionId);
 }
 
 export async function deleteOtherSessions(db: Db, userId: string, keepSessionId: string): Promise<void> {
   (await db.run('DELETE FROM sessions WHERE user_id = ? AND id != ?', [userId, keepSessionId]));
+  emitAuthInvalidation((a) => a.userId === userId && a.sessionId !== keepSessionId);
 }
 
 /** Revoke every session of a user (password reset). */
 export async function deleteAllSessions(db: Db, userId: string): Promise<void> {
   (await db.run('DELETE FROM sessions WHERE user_id = ?', [userId]));
+  emitAuthInvalidation((a) => a.userId === userId);
 }
 
 export async function setSessionWorkspace(db: Db, sessionId: string, workspaceId: string): Promise<void> {
   (await db.run('UPDATE sessions SET active_workspace_id = ? WHERE id = ?', [workspaceId, sessionId]));
+  emitAuthInvalidation((a) => a.sessionId === sessionId);
 }
 
 /**
