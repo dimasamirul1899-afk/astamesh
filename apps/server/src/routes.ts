@@ -1,3 +1,5 @@
+import type { MarketplaceService } from './marketplace.js';
+import { registerMarketplaceRoutes, commerceInternalGuard } from './marketplace-routes.js';
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
 import { registerDownloadRoutes } from './downloads.js';
@@ -184,6 +186,7 @@ export interface RouteDeps {
   attachmentsDir: string;
   media: MediaService;
   astac: AstacService;
+  marketplace: MarketplaceService;
   rateLimiters: RateLimiters;
 }
 
@@ -264,6 +267,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   };
 
+  registerMarketplaceRoutes(app, { marketplace: deps.marketplace, sessionOnly, ownerOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()), hub });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
 

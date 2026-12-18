@@ -1,3 +1,4 @@
+import { MarketplaceService } from './marketplace.js';
 // App assembly: Fastify + Hub + WS. Used by main.ts and by tests.
 import Fastify, { type FastifyInstance } from 'fastify';
 import compress from '@fastify/compress';
@@ -119,6 +120,7 @@ export interface BuiltApp {
   geminiAccounts: GeminiAccountsManager;
   devices: DeviceHub;
   astac: AstacService;
+  marketplace: MarketplaceService;
   media: MediaService;
   attachmentsDir: string;
   bus: EventBus;
@@ -218,6 +220,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   await geminiAccounts.ready;
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
   (await astac.start());
+  const marketplace = new MarketplaceService(db, astac, opts.astac);
+  marketplace.start();
   const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac, bus);
   const devices = new DeviceHub(db, async (userId, ev) => {
     if (ws) await ws.sendToUser(userId, ev);
@@ -244,7 +248,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.attachMedia(media);
   hub.setAttachmentsRoot(attachmentsDir);
   media.start();
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, rateLimiters }));
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, rateLimiters }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
@@ -259,10 +263,12 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     geminiAccounts,
     devices,
     astac,
+    marketplace,
     media,
     attachmentsDir,
     bus,
     close: async () => {
+      await marketplace.stop();
       media.stop();
       (await astac.stop());
       (await devices.close());
