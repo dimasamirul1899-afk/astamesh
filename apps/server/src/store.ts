@@ -699,7 +699,7 @@ export async function routingInputs(
     uniqueAgents.length > 0
       ? `
      UNION
-     SELECT q.agent_id AS v, 'q' AS k, q.remaining AS n, q.reset_at AS t FROM quota_snapshots q
+     SELECT q.agent_id AS v, 'q' AS k, CAST(q.remaining AS TEXT) AS n, q.reset_at AS t FROM quota_snapshots q
        WHERE q.agent_id IN (${uniqueAgents.map(() => '?').join(', ')})
          AND q.taken_at = (SELECT MAX(taken_at) FROM quota_snapshots WHERE agent_id = q.agent_id)`
       : '';
