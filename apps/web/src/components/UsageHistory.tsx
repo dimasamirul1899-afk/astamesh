@@ -53,7 +53,7 @@ export function UsageHistorySection() {
                 aria-pressed={days === d}
                 onClick={() => setDays(d)}
                 className={cx(
-                  'min-h-9 cursor-pointer rounded-full px-3 transition-colors',
+                  'min-h-9 cursor-pointer rounded-full px-3 transition-colors max-md:min-h-11',
                   days === d
                     ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
                     : 'border border-outline-variant bg-surface font-body text-body-sm text-on-surface-variant hover:bg-surface-container',

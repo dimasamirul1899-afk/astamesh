@@ -107,7 +107,7 @@ function ChipInput({ label, hint, values, onChange, placeholder }: {
             if (e.key === 'Backspace' && !draft && values.length > 0) onChange(values.slice(0, -1));
           }}
           onBlur={() => add(draft)}
-          className="min-w-24 flex-1 bg-transparent px-1 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant"
+          className="min-w-0 flex-1 basis-24 bg-transparent px-1 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant"
           placeholder={values.length === 0 ? placeholder : 'Tambah…'}
           aria-label={label}
         />
@@ -242,7 +242,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
           </div>
           <span className="ml-auto shrink-0 font-body text-body-sm text-on-surface-variant">Pratinjau</span>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Nama agent" hint={locked ? 'Nama ASTA Free terkunci.' : undefined}>
             <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} placeholder="Contoh: Sinta" disabled={locked} />
           </Field>
@@ -259,7 +259,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
                 aria-label={`Warna avatar ${h} derajat`}
                 aria-pressed={hue === h}
                 onClick={() => setHue(h)}
-                className={`h-8 w-8 rounded-full transition-transform hover:scale-110 ${hue === h ? 'ring-2 ring-primary ring-offset-2 ring-offset-[var(--surface)]' : ''}`}
+                className={`h-8 w-8 rounded-full transition-transform hover:scale-110 max-md:h-10 max-md:w-10 ${hue === h ? 'ring-2 ring-primary ring-offset-2 ring-offset-[var(--surface)]' : ''}`}
                 style={{ background: `hsl(${h} 65% 45%)` }}
               />
             ))}
@@ -272,7 +272,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
         <Field label="Deskripsi" hint="Satu-dua kalimat tentang peran agent. Masuk ke system prompt.">
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} className={textareaCls} rows={2} maxLength={1000} placeholder="Agent riset pasar yang ringkas dan teliti." />
         </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <ChipInput label="Tag" hint="Tekan Enter untuk menambah tag." values={tags} onChange={setTags} placeholder="riset, pasar" />
           <ChipInput label="Keahlian" hint="Masuk ke Agent Card dan system prompt." values={skills} onChange={setSkills} placeholder="riset, coding, devops" />
         </div>
@@ -329,7 +329,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
             ))}
           </select>
         </Field>
-        <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Kapabilitas agent">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Kapabilitas agent">
           {CAPABILITY_OPTIONS.map((o) => {
             const on = capabilities[o.key];
             return (
@@ -485,7 +485,7 @@ export function AgentDetail() {
           {testResult && <p className="w-full font-body text-body-sm text-on-surface-variant" role="status">{testResult}</p>}
         </header>
 
-        <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <AgentConfigForm key={agent.id} agent={agent} onSave={(v) => void save(v)} saving={saving} />
 
           <aside className="space-y-4 lg:sticky lg:top-4">

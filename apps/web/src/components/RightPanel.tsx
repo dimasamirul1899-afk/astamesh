@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRightLeft, Pause, Play, Search, UserMinus, UserPlus, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, Chip, EmptyState, IconButton, StatusDot, agentColor, cx } from './ui';
-import { MarkdownText } from './Markdown';
+import { MarkdownText } from './MarkdownText';
 import { fmtNumber, fmtRelative } from '../lib/format';
 import { HANDOFF_INTENT_LABEL, HANDOFF_STATUS_LABEL } from '../lib/handoff';
 import type { HandoffStatus, TaskStatus } from '../lib/types';
@@ -409,7 +409,7 @@ export function RightPanel() {
             aria-selected={s.rightTab === id}
             onClick={() => s.setRightTab(id)}
             className={cx(
-              'flex-1 cursor-pointer rounded-sm px-2 py-1.5 transition-colors duration-[var(--motion-state)]',
+              'flex-1 cursor-pointer rounded-sm px-2 py-1.5 transition-colors duration-[var(--motion-state)] max-md:min-h-11',
               s.rightTab === id
                 ? 'bg-surface-container-lowest font-label text-label-lg text-on-surface shadow-sm'
                 : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container',

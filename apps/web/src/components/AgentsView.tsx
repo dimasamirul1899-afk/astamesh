@@ -179,7 +179,7 @@ function AddAgentWizard({ onDone }: { onDone: () => void }) {
               ))}
             </ol>
           </div>
-          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container">
+          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container max-md:p-3">
             <X size={16} aria-hidden />
           </button>
         </div>
@@ -594,7 +594,7 @@ export function EditAgentForm({ agent, onDone }: { agent: Agent; onDone: () => v
               Otak: {BRAIN_LABELS[brainType] ?? brainType}. Jenis otak tidak bisa diganti di sini — hapus agent dan buat baru untuk mengganti otak.
             </p>
           </div>
-          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container">
+          <button type="button" onClick={onDone} aria-label="Tutup" className="shrink-0 rounded-md p-1.5 text-on-surface-variant hover:bg-surface-container max-md:p-3">
             <X size={16} aria-hidden />
           </button>
         </div>

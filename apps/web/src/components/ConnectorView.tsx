@@ -238,7 +238,7 @@ export function ConnectorView() {
           </p>
         </header>
 
-        <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <section className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {connectorKinds.map((k) => (
             <article key={k} className="glass-card flex flex-col gap-2 rounded-lg p-4">
               <h2 className="font-label text-label-lg text-on-surface">{connectorKindLabel(k)}</h2>
@@ -252,7 +252,7 @@ export function ConnectorView() {
 
         <section ref={formRef} className="glass-panel rounded-xl p-4">
           <h2 className="font-title text-title-md text-on-surface">{t.add} — {connectorKindLabel(kind)}</h2>
-          <form className="mt-4 grid gap-4 md:grid-cols-3" onSubmit={(e) => void save(e)}>
+          <form className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3" onSubmit={(e) => void save(e)}>
             <Field label="Label">
               <input required maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} placeholder="Contoh: GitHub tim" />
             </Field>
@@ -286,7 +286,7 @@ export function ConnectorView() {
           {s.connectors.length === 0
             ? <EmptyState title="Belum ada connector" body="Pilih layanan di atas untuk mulai menghubungkan." />
             : (
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {s.connectors.map((c) => <ConnectorCard key={c.id} connector={c} onChanged={s.refreshConnectors} />)}
               </div>
             )}
