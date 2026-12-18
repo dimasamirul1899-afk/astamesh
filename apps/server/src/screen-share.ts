@@ -32,7 +32,7 @@ type Share = {
   queues: Record<Side, SignalEvent[]>;
 };
 class ShareError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly retryAfterSeconds?: number) { super(code); }
 }
 const sameScope = (a: ScreenScope, b: ScreenScope) => a.userId === b.userId && a.workspaceId === b.workspaceId;
 const matches = async (input: string, cap?: string) =>
@@ -64,7 +64,7 @@ export class ScreenShares {
     (await this.sweep());
     if (this.sessions.size >= MAX_SESSIONS ||
         [...this.sessions.values()].filter(s => s.scope.userId === scope.userId).length >= 2) {
-      throw new ShareError(429, 'too_many_shares');
+      throw new ShareError(429, 'too_many_shares', 30);
     }
     const id = (await key(12));
     const host = (await key(16));
@@ -162,7 +162,10 @@ export async function registerScreenShareRoutes(
               if (!enabled() && path !== '/config') return (await reply.code(404).send({ error: 'screen_share_disabled' }));
               try { return (await run(req, scopeFor(req))); }
               catch (err) {
-                if (err instanceof ShareError) return (await reply.code(err.status).send({ error: err.code }));
+                if (err instanceof ShareError) {
+                  if (err.status === 429 && err.retryAfterSeconds !== undefined) reply.header('Retry-After', String(err.retryAfterSeconds));
+                  return (await reply.code(err.status).send({ error: err.code }));
+                }
                 if (err instanceof z.ZodError) return (await reply.code(400).send({ error: 'invalid_screen_share_request' }));
                 throw err;
               }

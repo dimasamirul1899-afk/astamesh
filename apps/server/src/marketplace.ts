@@ -2,8 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import { CommerceBot, CommerceBotError, CommerceError } from './commerce-bot.js';
+import { retryAtIso } from './backoff.js';
 import type { AstacService, AstacServiceOptions } from './astac-link.js';
 import { getAgent, updateAgent } from './store.js';
+
+/** Batas percobaan tahap debit/sale sebelum failed/refund. */
+const MAX_PURCHASE_ATTEMPTS = 20;
 const upload = z.object({ title: z.string().trim().min(3).max(80), description: z.string().trim().min(10).max(2000), filename: z.string().regex(/\.md$/i), skill_md: z.string().min(1), price_astac: z.number().int().min(100).max(Number.MAX_SAFE_INTEGER) });
 interface Listing {
     id: string;
@@ -130,8 +134,13 @@ export class MarketplaceService {
                 }
                 catch (e) {
                     error = e instanceof CommerceBotError ? e.code : 'unavailable';
-                    if (!(e instanceof CommerceBotError) || e.retryable || p.stage === 'refund') {
-                        await this.db.run('UPDATE skill_purchases SET next_retry_at=?,last_error_code=?,updated_at=? WHERE id=? AND lease_token=?', [new Date(Date.parse(this.now()) + Math.min(60000, 1000 * 2 ** Math.min(p.attempts, 6))).toISOString(), error, this.now(), id, token]);
+                    // Backoff + jitter. debit/sale dibatasi percobaan:
+                    // debit habis → failed; sale habis → refund agar
+                    // buyer tidak kehilangan dana. Refund tidak dibatasi
+                    // percobaan (kewajiban uang), hanya backoff terbatas.
+                    const capped = p.stage !== 'refund' && p.attempts >= MAX_PURCHASE_ATTEMPTS;
+                    if ((!(e instanceof CommerceBotError) || e.retryable || p.stage === 'refund') && !capped) {
+                        await this.db.run('UPDATE skill_purchases SET next_retry_at=?,last_error_code=?,updated_at=? WHERE id=? AND lease_token=?', [retryAtIso(this.now(), p.attempts), error, this.now(), id, token]);
                         return;
                     }
                     next = p.stage === 'debit' ? 'done' : 'refund';

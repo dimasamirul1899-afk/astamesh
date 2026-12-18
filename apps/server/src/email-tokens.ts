@@ -55,3 +55,17 @@ export async function countRecentEmailTokens(
   const row = (await db.get('SELECT COUNT(*) AS c FROM email_tokens WHERE user_id = ? AND purpose = ? AND created_at >= ?', [userId, purpose, since])) as { c: number };
   return Number(row.c);
 }
+
+/** Detik sampai slot token berikutnya bebas dalam jendela (Retry-After). */
+export async function emailTokenRetryAfterSeconds(
+  db: Db,
+  userId: string,
+  purpose: EmailTokenPurpose,
+  windowMs: number,
+): Promise<number> {
+  const since = new Date(Date.now() - windowMs).toISOString();
+  const row = (await db.get('SELECT MIN(created_at) AS oldest FROM email_tokens WHERE user_id = ? AND purpose = ? AND created_at >= ?', [userId, purpose, since])) as { oldest: string | null };
+  if (!row.oldest) return 1;
+  const freeAt = Date.parse(row.oldest) + windowMs;
+  return Math.max(1, Math.ceil((freeAt - Date.now()) / 1000));
+}

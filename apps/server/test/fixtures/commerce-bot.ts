@@ -19,6 +19,7 @@ export async function startCommerceBotStub() {
     creditReject: new Map<string, string>(),
     failAfterEffect: new Set<Operation>(),
     create502: 0,
+    merge502: 0,
     invoices: new Map<string, Json>(),
     mergedAmounts: new Map<string, number>(),
     settle(invoiceId: string, creditedTo: 'mesh'|'bot' = 'mesh') {
@@ -59,6 +60,7 @@ export async function startCommerceBotStub() {
       return send(200,{...previous.result,...(op==='debit'?{replayed:true}:{})});
     }
     if(op==='create' && state.create502>0){state.create502--;return send(502,{ok:false,error:'invoice_failed'});}
+    if(op==='merge' && state.merge502>0){state.merge502--;return send(502,{ok:false,error:'bot_unavailable'});}
     let result:Json;
     if(op==='create'){
       const invoice_id=`inv-${state.effects.create+1}`;

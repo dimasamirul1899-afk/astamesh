@@ -3,8 +3,11 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { CommerceBot, CommerceBotError, CommerceError, safeAmount, type InvoiceStatus } from './commerce-bot.js';
 import type { AstacService, AstacServiceOptions } from './astac-link.js';
+import { retryAtIso } from './backoff.js';
 
 export const MIN_TOPUP_RP = 5000;
+/** Batas percobaan otomatis topup sebelum status failed (retry manual tetap bisa). */
+const MAX_TOPUP_ATTEMPTS = 20;
 
 const createInput = z.object({
   amount_rp: z.number().int(),
@@ -23,6 +26,7 @@ interface WalletRow {
   user_id: string; balance_astac: number; frozen: number;
   merge_request_id: string | null; merge_amount_astac: number | null; merge_telegram_id: string | null;
   merge_status: string; merge_error_code: string | null; merged_at: string | null;
+  merge_attempts: number; merge_next_retry_at: string | null;
 }
 interface InvoiceRow {
   invoice_id: string; user_id: string; amount_rp: number; astac_amount: number;
@@ -117,9 +121,13 @@ export class WalletService {
     } catch (e) {
       const code = e instanceof CommerceBotError ? e.code : 'unavailable';
       const retryable = !(e instanceof CommerceBotError) || e.retryable;
+      // Backoff eksponensial + jitter; sesudah batas percobaan status
+      // failed — user dapat mencoba lagi manual dengan request id
+      // yang sama (createTopup menggerakkan ulang request gagal).
+      const exhausted = !retryable || req.attempts + 1 >= MAX_TOPUP_ATTEMPTS;
       await this.db.run('UPDATE topup_requests SET attempts=attempts+1,last_error_code=?,next_retry_at=?,updated_at=? WHERE request_id=?',
-        [code, retryable ? new Date(Date.parse(this.now()) + Math.min(60000, 1000 * 2 ** Math.min(req.attempts, 6))).toISOString() : null, this.now(), req.request_id]);
-      if (!retryable) await this.db.run("UPDATE topup_requests SET status='failed',updated_at=? WHERE request_id=?", [this.now(), req.request_id]);
+        [code, exhausted ? null : retryAtIso(this.now(), req.attempts), this.now(), req.request_id]);
+      if (exhausted) await this.db.run("UPDATE topup_requests SET status='failed',updated_at=? WHERE request_id=?", [this.now(), req.request_id]);
       fail(retryable ? 502 : 400, code === 'invoice_failed' ? 'invoice_failed' : code, retryable ? 'Pembuatan invoice gagal sementara. Coba lagi dengan request yang sama.' : 'Pembuatan invoice ditolak bot.');
     }
   }
@@ -204,7 +212,9 @@ export class WalletService {
       const pendingInvoice = await this.db.get("SELECT invoice_id FROM topup_invoices WHERE user_id=? AND status='pending'", [userId]);
       const pendingRequest = await this.db.get("SELECT request_id FROM topup_requests WHERE user_id=? AND status='pending'", [userId]);
       if (pendingInvoice || pendingRequest) {
-        await this.db.run("UPDATE mesh_wallets SET merge_error_code='pending_topup',updated_at=? WHERE user_id=?", [this.now(), userId]);
+        // Topup pending menghalangi merge: jadwalkan pemeriksaan
+        // berikutnya dengan backoff agar poller tidak memindai tiap 5 dtk.
+        await this.db.run("UPDATE mesh_wallets SET merge_error_code='pending_topup',merge_next_retry_at=?,updated_at=? WHERE user_id=?", [retryAtIso(this.now(), w.merge_attempts ?? 0), this.now(), userId]);
         return;
       }
       await this.db.run("UPDATE mesh_wallets SET merge_request_id=?,merge_amount_astac=?,merge_telegram_id=?,merge_status='pending',merge_error_code=NULL,frozen=1,updated_at=? WHERE user_id=? AND merge_request_id IS NULL",
@@ -216,7 +226,7 @@ export class WalletService {
       const r = await this.bot.merge({ tg: w.merge_telegram_id!, mesh_user_id: userId, request_id: w.merge_request_id!, amount_astac: snapshot });
       if (r.ok === false) {
         if (r.merged_astac !== snapshot) {
-          await this.db.run("UPDATE mesh_wallets SET merge_status='error',merge_error_code='merge_mismatch',updated_at=? WHERE user_id=?", [this.now(), userId]);
+          await this.db.run("UPDATE mesh_wallets SET merge_status='error',merge_error_code='merge_mismatch',merge_next_retry_at=NULL,updated_at=? WHERE user_id=?", [this.now(), userId]);
           return;
         }
       }
@@ -228,15 +238,16 @@ export class WalletService {
             [randomUUID(), userId, -snapshot, `merge:${userId}`, this.now()]);
           if (led.changes) await db.run('UPDATE mesh_wallets SET balance_astac=balance_astac-?,updated_at=? WHERE user_id=?', [snapshot, this.now(), userId]);
         }
-        await db.run("UPDATE mesh_wallets SET merge_status='merged',merge_error_code=NULL,frozen=0,merged_at=?,updated_at=? WHERE user_id=?", [this.now(), this.now(), userId]);
+        await db.run("UPDATE mesh_wallets SET merge_status='merged',merge_error_code=NULL,frozen=0,merge_attempts=0,merge_next_retry_at=NULL,merged_at=?,updated_at=? WHERE user_id=?", [this.now(), this.now(), userId]);
       });
     } catch (e) {
       const code = e instanceof CommerceBotError ? e.code : 'unavailable';
       const retryable = !(e instanceof CommerceBotError) || e.retryable;
       if (retryable) {
-        await this.db.run("UPDATE mesh_wallets SET merge_status='pending',merge_error_code=?,updated_at=? WHERE user_id=?", [code, this.now(), userId]);
+        await this.db.run("UPDATE mesh_wallets SET merge_status='pending',merge_error_code=?,merge_attempts=merge_attempts+1,merge_next_retry_at=?,updated_at=? WHERE user_id=?", [code, retryAtIso(this.now(), w.merge_attempts ?? 0), this.now(), userId]);
       } else {
-        await this.db.run("UPDATE mesh_wallets SET merge_status='error',merge_error_code=?,frozen=0,updated_at=? WHERE user_id=?", [code, this.now(), userId]);
+        // Non-retryable: terminal untuk poller; merge manual tetap bisa.
+        await this.db.run("UPDATE mesh_wallets SET merge_status='error',merge_error_code=?,frozen=0,merge_next_retry_at=NULL,updated_at=? WHERE user_id=?", [code, this.now(), userId]);
       }
     }
   }
@@ -246,10 +257,10 @@ export class WalletService {
     return this.track((async () => {
       const reqs = await this.db.all<RequestRow>("SELECT * FROM topup_requests WHERE status='pending' AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT 20", [this.now()]);
       for (const r of reqs) { if (this.stopping) break; await this.driveRequest(r, r.client_request_id).catch(() => {}); }
-      const wallets = await this.db.all<{ user_id: string }>("SELECT user_id FROM mesh_wallets WHERE merge_status IN ('pending','error') AND merge_request_id IS NOT NULL ORDER BY updated_at LIMIT 20");
+      const wallets = await this.db.all<{ user_id: string }>("SELECT user_id FROM mesh_wallets WHERE merge_status='pending' AND merge_request_id IS NOT NULL AND (merge_next_retry_at IS NULL OR merge_next_retry_at<=?) ORDER BY updated_at LIMIT 20", [this.now()]);
       for (const w of wallets) { if (this.stopping) break; await this.mergeOnce(w.user_id).catch(() => {}); }
       // Wallet belum merged dengan link aktif (hook pasca-link): coba merge berkala.
-      const unmerged = await this.db.all<{ user_id: string }>("SELECT user_id FROM mesh_wallets WHERE merge_status='none' ORDER BY updated_at LIMIT 20");
+      const unmerged = await this.db.all<{ user_id: string }>("SELECT user_id FROM mesh_wallets WHERE merge_status='none' AND (merge_next_retry_at IS NULL OR merge_next_retry_at<=?) ORDER BY updated_at LIMIT 20", [this.now()]);
       for (const w of unmerged) {
         if (this.stopping) break;
         const link = await this.astac.getLink(w.user_id);

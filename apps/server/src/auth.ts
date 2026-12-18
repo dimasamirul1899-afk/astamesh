@@ -202,6 +202,22 @@ const requestCounts = new Map<string, { count: number; resetAt: number }>();
  * Count one request against `key`; returns true when the caller is over the
  * limit (and should be rejected with 429).
  */
+function retryAfterFrom(map: Map<string, { resetAt: number }>, key: string): number {
+  const entry = map.get(key);
+  if (!entry) return 1;
+  return Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000));
+}
+
+/** Detik tersisa lockout kegagalan auth (header Retry-After). */
+export async function rateLimitRetryAfterSeconds(key: string): Promise<number> {
+  return retryAfterFrom(failures, key);
+}
+
+/** Detik tersisa jendela requestLimited (header Retry-After). */
+export async function requestRetryAfterSeconds(key: string): Promise<number> {
+  return retryAfterFrom(requestCounts, key);
+}
+
 export async function requestLimited(key: string, max: number, windowMs: number): Promise<boolean> {
   const now = Date.now();
   const entry = requestCounts.get(key);

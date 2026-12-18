@@ -33,6 +33,16 @@ export class TokenBucketLimiter {
     return true;
   }
 
+  /** Detik sampai satu token tersedia lagi (untuk header Retry-After). */
+  retryAfterSeconds(key: string, now = Date.now()): number {
+    const bucket = this.buckets.get(key);
+    if (!bucket) return 1;
+    const elapsed = (now - bucket.updatedAt) / 1000;
+    const tokens = Math.min(this.capacity, bucket.tokens + Math.max(0, elapsed) * this.refillPerSecond);
+    if (tokens >= 1) return 1;
+    return Math.max(1, Math.ceil((1 - tokens) / this.refillPerSecond));
+  }
+
   /** Buang bucket lama agar peta tidak tumbuh tanpa batas. */
   prune(now = Date.now()): void {
     for (const [key, bucket] of this.buckets) {

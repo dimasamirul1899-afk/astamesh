@@ -16,6 +16,15 @@ describe('TokenBucketLimiter', () => {
     expect(limiter.allow('k', t0 + 2000)).toBe(true);
     expect(limiter.allow('k', t0 + 2000)).toBe(false);
   });
+
+  it('retryAfterSeconds: detik sampai token berikutnya tersedia', () => {
+    const limiter = new TokenBucketLimiter(1, 0.5); // 1 token, isi ulang 0,5/detik
+    const t0 = 2_000_000;
+    expect(limiter.allow('k', t0)).toBe(true);
+    expect(limiter.retryAfterSeconds('k', t0)).toBe(2);
+    expect(limiter.retryAfterSeconds('k', t0 + 1000)).toBe(1);
+    expect(limiter.retryAfterSeconds('tidak-ada', t0)).toBe(1);
+  });
 });
 
 describe('HTTP: kompresi + cache + rate limit', () => {
@@ -77,7 +86,7 @@ describe('HTTP: kompresi + cache + rate limit', () => {
     expect(res.headers['content-encoding']).toBe('gzip');
   });
 
-  it('auth: melewati batas per IP → 429', async () => {
+  it('auth: melewati batas per IP → 429 + header Retry-After', async () => {
     let saw429 = false;
     for (let i = 0; i < 8; i++) {
       const res = await built.app.inject({
@@ -85,7 +94,12 @@ describe('HTTP: kompresi + cache + rate limit', () => {
         url: '/api/auth/login',
         payload: { email: 'tidakada@uji.id', password: 'salah' },
       });
-      if (res.statusCode === 429) saw429 = true;
+      if (res.statusCode === 429) {
+        saw429 = true;
+        const retryAfter = Number(res.headers['retry-after']);
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThanOrEqual(1);
+      }
     }
     expect(saw429).toBe(true);
   });
@@ -124,6 +138,16 @@ describe('HTTP: kompresi + cache + rate limit', () => {
       }
       expect(statuses.slice(0, 3)).toEqual([201, 201, 201]);
       expect(statuses[3]).toBe(429);
+      const limited = await fresh.app.inject({
+        method: 'POST',
+        url: `/api/rooms/${roomId}/messages`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { text: 'pesan lagi' },
+      });
+      expect(limited.statusCode).toBe(429);
+      const retryAfter = Number(limited.headers['retry-after']);
+      expect(Number.isInteger(retryAfter)).toBe(true);
+      expect(retryAfter).toBeGreaterThanOrEqual(1);
     } finally {
       await fresh.close();
     }

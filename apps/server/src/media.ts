@@ -10,6 +10,10 @@ import type { Db } from './db.js';
 import type { Vault } from './vault.js';
 import { filePart, saveAttachment, MAX_ATTACHMENT_BYTES, type Attachment } from './attachments.js';
 import { DEFAULT_TTS_VOICE, LocalTts } from './tts.js';
+import { retryAtIso } from './backoff.js';
+
+/** Batas percobaan poll job media sebelum status failed terminal. */
+const MAX_MEDIA_ATTEMPTS = 5;
 
 export type MediaKind = 'image' | 'voice' | 'video';
 export type MediaProviderId = 'fal' | 'openai' | 'cloudflare';
@@ -452,7 +456,8 @@ export class MediaService {
     this.polling = true;
     try {
       const rows = (await this.db.all(
-        "SELECT * FROM media_jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 20",
+        "SELECT * FROM media_jobs WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY created_at ASC LIMIT 20",
+        [nowIso()],
       )) as Record<string, unknown>[];
       for (const row of rows) {
         await this.pollOne(row);
@@ -484,20 +489,33 @@ export class MediaService {
         data: result.data,
         source: 'generated',
       });
-      await this.db.run(
-        "UPDATE media_jobs SET status = 'done', attachment_id = ?, updated_at = ? WHERE id = ?",
+      const done = await this.db.run(
+        "UPDATE media_jobs SET status = 'done', attachment_id = ?, next_retry_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending'",
         [att.id, nowIso(), jobId],
       );
+      // Instance lain sudah menyelesaikan job ini: jangan poster ganda.
+      if (!done.changes) return;
       await this.poster(roomId, senderId, [
         { type: 'text', text: 'Video selesai dibuat.' },
         filePart(att),
       ]);
     } catch (err) {
       const message = String((err as Error)?.message ?? err).slice(0, 300);
-      await this.db.run(
-        "UPDATE media_jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
-        [message, nowIso(), jobId],
+      // Kegagalan poll sesaat (provider/jaringan) dicoba lagi dengan
+      // backoff; status failed + poster hanya sesudah batas percobaan.
+      const attempts = Number(row.attempts ?? 0) + 1;
+      if (attempts < MAX_MEDIA_ATTEMPTS) {
+        await this.db.run(
+          "UPDATE media_jobs SET attempts = ?, next_retry_at = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+          [attempts, retryAtIso(nowIso(), attempts - 1), message, nowIso(), jobId],
+        );
+        return;
+      }
+      const failed = await this.db.run(
+        "UPDATE media_jobs SET status = 'failed', attempts = ?, next_retry_at = NULL, error = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+        [attempts, message, nowIso(), jobId],
       );
+      if (!failed.changes) return;
       await this.poster(roomId, senderId, [{ type: 'text', text: `Generate video gagal: ${message}` }]).catch(() => undefined);
     }
   }

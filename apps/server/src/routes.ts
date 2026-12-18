@@ -63,11 +63,13 @@ import {
   clearAuthFailures,
   issueToken,
   rateLimitExceeded,
+  rateLimitRetryAfterSeconds,
   recordAuthFailure,
   requestLimited,
+  requestRetryAfterSeconds,
   type AuthContext,
 } from './auth.js';
-import { consumeEmailToken, countRecentEmailTokens, createEmailToken } from './email-tokens.js';
+import { consumeEmailToken, countRecentEmailTokens, createEmailToken, emailTokenRetryAfterSeconds } from './email-tokens.js';
 import type { Mailer } from './mailer.js';
 import type { Turnstile } from './turnstile.js';
 import type { GoogleAuthService } from './google-auth.js';
@@ -222,7 +224,11 @@ declare module 'fastify' {
   }
 }
 
-async function fail(reply: FastifyReply, status: number, message: string): Promise<FastifyReply> {
+async function fail(reply: FastifyReply, status: number, message: string, retryAfterSeconds?: number): Promise<FastifyReply> {
+  // Respons 429 membawa Retry-After agar klien tahu kapan mencoba lagi.
+  if (status === 429 && retryAfterSeconds !== undefined) {
+    reply.header('Retry-After', String(Math.max(1, Math.ceil(retryAfterSeconds))));
+  }
   return (await reply.code(status).send({ error: message }));
 }
 
@@ -236,7 +242,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   /** Batas laju permintaan auth per IP (di atas lockout kegagalan). */
   const authRateGuard = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!rateLimiters.auth.allow(req.ip)) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi sebentar lagi.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi sebentar lagi.', rateLimiters.auth.retryAfterSeconds(req.ip)));
     }
   };
 
@@ -559,7 +565,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     const body = (req.body ?? {}) as { email?: unknown };
     const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
     if ((await rateLimitExceeded(rateKey))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await rateLimitRetryAfterSeconds(rateKey)));
     }
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
@@ -586,7 +592,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     if (typeof body.passphrase === 'string') {
       const rateKey = `${req.ip}:legacy`;
       if ((await rateLimitExceeded(rateKey))) {
-        return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+        return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await rateLimitRetryAfterSeconds(rateKey)));
       }
       if (!safeEqual(body.passphrase, deps.passphrase)) {
         (await recordAuthFailure(rateKey));
@@ -601,7 +607,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
     const rateKey = `${req.ip}:${typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''}`;
     if ((await rateLimitExceeded(rateKey))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await rateLimitRetryAfterSeconds(rateKey)));
     }
     const parsed = emailLoginSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
@@ -677,7 +683,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.post('/api/auth/verify', async (req, reply) => {
     if ((await requestLimited(`email-token:${req.ip}`, 10, 15 * 60 * 1000))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await requestRetryAfterSeconds(`email-token:${req.ip}`)));
     }
     const parsed = verifyEmailSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
@@ -693,7 +699,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     if (user.emailVerified) return { ok: true, alreadyVerified: true };
     // Maks 3 email verifikasi per jam (token yang diterbitkan dalam 1 jam).
     if ((await countRecentEmailTokens(db, user.id, 'verify', 60 * 60 * 1000)) >= 3) {
-      return (await fail(reply, 429, 'Terlalu banyak permintaan kirim ulang. Coba lagi dalam 1 jam.'));
+      return (await fail(reply, 429, 'Terlalu banyak permintaan kirim ulang. Coba lagi dalam 1 jam.', await emailTokenRetryAfterSeconds(db, user.id, 'verify', 60 * 60 * 1000)));
     }
     const token = (await createEmailToken(db, user.id, 'verify'));
     await mailer.sendVerificationEmail(user, token);
@@ -706,7 +712,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     if (!parsed.success) return { ok: true };
     const rateKey = `forgot:${req.ip}:${parsed.data.email}`;
     if ((await requestLimited(rateKey, 10, 15 * 60 * 1000))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await requestRetryAfterSeconds(rateKey)));
     }
     if (!(await turnstile.verify(parsed.data.turnstileToken, req.ip))) {
       return (await fail(reply, 400, TURNSTILE_FAIL));
@@ -722,7 +728,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.post('/api/auth/reset', async (req, reply) => {
     if ((await requestLimited(`email-token:${req.ip}`, 10, 15 * 60 * 1000))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan. Coba lagi dalam 15 menit.', await requestRetryAfterSeconds(`email-token:${req.ip}`)));
     }
     const parsed = resetPasswordSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
@@ -1280,6 +1286,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         : err.code === 'identity_mismatch' || err.code === 'profile_incomplete' ? 409
         : err.code === 'network' || err.code === 'bootstrap_failed' || err.code === 'csrf_failed' ? 502
         : 400;
+      // 429 dari upstream Muse: jendelanya tidak diketahui, beri
+      // Retry-After konservatif agar klien tidak membanjiri retry.
+      if (status === 429) reply.header('Retry-After', '60');
       return (await reply.code(status).send({
         error: err.message,
         code: err.code,
@@ -1493,7 +1502,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       (await remoteLogin.start(id, req.auth!.userId));
       return { ok: true };
     } catch (err) {
-      if (err instanceof RemoteLoginBusyError) return (await fail(reply, 429, err.message));
+      if (err instanceof RemoteLoginBusyError) return (await fail(reply, 429, err.message, 30));
       return (await museFail(reply, err));
     }
   });
@@ -1712,7 +1721,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.post('/api/devices/pair', async (req, reply) => {
     if ((await requestLimited(`device-pair:${req.ip}`, 20, 15 * 60 * 1000))) {
-      return (await fail(reply, 429, 'terlalu banyak percobaan pairing, coba lagi nanti'));
+      return (await fail(reply, 429, 'terlalu banyak percobaan pairing, coba lagi nanti', await requestRetryAfterSeconds(`device-pair:${req.ip}`)));
     }
     const parsed = pairDeviceSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
@@ -1954,7 +1963,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.post('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
     if (!rateLimiters.message.allow(req.auth!.userId)) {
-      return (await fail(reply, 429, 'terlalu banyak pesan. Coba lagi sebentar lagi.'));
+      return (await fail(reply, 429, 'terlalu banyak pesan. Coba lagi sebentar lagi.', rateLimiters.message.retryAfterSeconds(req.auth!.userId)));
     }
     const parsed = postMessageSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
