@@ -84,6 +84,30 @@ export class Vault {
     const row = (await db.get('SELECT 1 AS ok FROM secrets WHERE agent_id IS NOT DISTINCT FROM ? AND name = ?', [agentId, name])) as { ok: number } | undefined;
     return row !== undefined;
   }
+
+  private userScope(workspaceId: string, userId: string): string {
+    return `connector:${encodeURIComponent(workspaceId)}:${encodeURIComponent(userId)}`;
+  }
+
+  private userSecretName(name: string): string {
+    return `connector:${name}`;
+  }
+
+  async setUserSecret(db: Db, workspaceId: string, userId: string, name: string, value: string): Promise<void> {
+    await this.setSecret(db, this.userScope(workspaceId, userId), this.userSecretName(name), value);
+  }
+
+  async deleteUserSecret(db: Db, workspaceId: string, userId: string, name: string): Promise<void> {
+    await this.deleteSecret(db, this.userScope(workspaceId, userId), this.userSecretName(name));
+  }
+
+  async getUserSecret(db: Db, workspaceId: string, userId: string, name: string): Promise<string | null> {
+    return this.getSecret(db, this.userScope(workspaceId, userId), this.userSecretName(name));
+  }
+
+  async hasUserSecret(db: Db, workspaceId: string, userId: string, name: string): Promise<boolean> {
+    return this.hasSecret(db, this.userScope(workspaceId, userId), this.userSecretName(name));
+  }
 }
 
 export function safeEqual(a: string, b: string): boolean {
