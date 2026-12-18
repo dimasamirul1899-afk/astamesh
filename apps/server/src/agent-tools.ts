@@ -625,18 +625,31 @@ async function startDockerContainer(
     let timedOut = false;
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let exitGrace: ReturnType<typeof setTimeout> | null = null;
     const finish = (exitCode: number | null, spawnError?: string) => {
       if (settled) return;
       settled = true;
       if (killTimer) clearTimeout(killTimer);
+      if (exitGrace) clearTimeout(exitGrace);
       clearInterval(poll);
       resolve({ exitCode, stdout, stderr, timedOut, spawnError });
     };
     const deadline = Date.now() + 90_000;
     const poll = setInterval(() => {
-      void runProcess('docker', ['inspect', '--format', '{{.State.StartedAt}}', containerName], undefined, 10_000)
+      void runProcess('docker', ['inspect', '--format', '{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}', containerName], undefined, 10_000)
         .then((insp) => {
-          const startedAt = Date.parse(insp.stdout.trim());
+          const [status, exitCodeRaw, startedRaw] = insp.stdout.trim().split(/\s+/);
+          // Container selesai tetapi klien start -a belum menutup aliran
+          // (daemon sibuk): hasil inspect adalah kebenaran.
+          if ((status === 'exited' || status === 'dead') && !timedOut && !exitGrace) {
+            // Beri jeda singkat agar aliran stdout attach ter-flush.
+            exitGrace = setTimeout(
+              () => finish(Number.isFinite(Number(exitCodeRaw)) ? Number(exitCodeRaw) : null),
+              1_500,
+            );
+            return;
+          }
+          const startedAt = Date.parse(startedRaw ?? '');
           if (Number.isFinite(startedAt) && startedAt > 0 && !killTimer && !settled) {
             const remain = startedAt + CODE_TIMEOUT_MS - Date.now();
             killTimer = setTimeout(() => {
