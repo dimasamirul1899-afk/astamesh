@@ -147,4 +147,44 @@ describe('unduhan aplikasi', async () => {
           }));
     expect((await readDownloads(dir))).toEqual({ version: null, files: [] });
   });
+
+  it('/downloads/manifest.json → 200 manifest tersanitasi (tanpa tanda tangan)', async () => {
+    (await writeManifest({
+            version: '0.7.0',
+            notes: 'Catatan rilis uji',
+            files: [
+              {
+                platform: 'windows',
+                label: 'Windows',
+                file: 'AstaMesh-0.7.0-tauri-setup.exe',
+                updaterFile: 'AstaMesh-0.7.0-tauri-setup.exe',
+                signature: 'tanda-tangan-rahasia-uji',
+              },
+            ],
+          }));
+    const res = await fetch(`${base}/downloads/manifest.json`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = (await res.json()) as {
+      version: string;
+      notes?: string;
+      files: Array<Record<string, unknown>>;
+    };
+    expect(body.version).toBe('0.7.0');
+    expect(body.notes).toBe('Catatan rilis uji');
+    expect(body.files).toHaveLength(1);
+    expect(body.files[0]).toMatchObject({
+      platform: 'windows',
+      file: 'AstaMesh-0.7.0-tauri-setup.exe',
+      size: EXE_BODY.length,
+      url: '/downloads/AstaMesh-0.7.0-tauri-setup.exe',
+    });
+    expect(JSON.stringify(body)).not.toContain('tanda-tangan-rahasia-uji');
+  });
+
+  it('/downloads/manifest.json tanpa manifest valid → 404', async () => {
+    writeFileSync((await join(dir, 'manifest.json')), '{bukan json');
+    const res = await fetch(`${base}/downloads/manifest.json`);
+    expect(res.status).toBe(404);
+  });
 });

@@ -205,6 +205,31 @@ export async function registerDownloadRoutes(app: FastifyInstance, downloadsDir:
     return { available, version: info.version, url: apk.url, size: apk.size };
   });
 
+  // Manifest publik tersanitasi. Sebelumnya /downloads/manifest.json
+  // membalas 404 karena rute berkas di bawah hanya melayani nama yang
+  // terdaftar sebagai artefak di manifest (whitelist) — manifest itu
+  // sendiri bukan artefak. Rute eksplisit ini menyajikan manifest
+  // dari readDownloads (hanya berkas yang benar-benar ada di disk,
+  // tanpa tanda tangan updater) agar alat rilis/updater dapat
+  // membacanya; manifest hilang/rusak/kosong → 404 jujur.
+  app.get('/downloads/manifest.json', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const info = await readDownloads(downloadsDir);
+    if (!info.version) return reply.code(404).send({ error: 'not_found' });
+    return {
+      version: info.version,
+      ...(info.notes ? { notes: info.notes } : {}),
+      ...(info.pubDate ? { pubDate: info.pubDate } : {}),
+      files: info.files.map((f) => ({
+        platform: f.platform,
+        label: f.label,
+        file: f.file,
+        size: f.size,
+        url: f.url,
+      })),
+    };
+  });
+
   // compress:false — artefak biner tidak boleh terkompresi: irisan Range
   // ber-Content-Encoding membuat CDN menyajikan berkas utuh (resume gagal).
   app.get('/downloads/:file', { config: { compress: false } }, async (req, reply) => {
