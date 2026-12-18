@@ -85,6 +85,29 @@ export interface MuseHttpResponse {
 export type MuseHttpTransport = (req: MuseHttpRequest) => Promise<MuseHttpResponse>;
 
 /**
+ * Header menyerupai browser untuk permintaan ke muse.ai.
+ * Terverifikasi 18 Des 2026: edge Meta menolak permintaan native-auth
+ * ber-UA non-browser dengan 403 {"error":"Forbidden"}, sedangkan
+ * permintaan berheader browser lolos ke lapisan CSRF aplikasi.
+ * Tanpa header ini login kode email tidak pernah bisa dimulai.
+ */
+export function museBrowserHeaders(origin: string): Record<string, string> {
+  return {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+    Origin: origin,
+    Referer: `${origin}/`,
+    'sec-ch-ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty',
+  };
+}
+
+/**
  * Transport HTTP(S) ke baseUrl Muse. Bila openSocket diberikan,
  * koneksi TLS dibangun di atas soket itu (proxy/VPN akun); kegagalan
  * soket diteruskan apa adanya — tidak ada fallback koneksi langsung.
@@ -113,7 +136,7 @@ export function createMuseHttpTransport(opts: {
               Host: url.host,
               Connection: 'close',
               Accept: 'application/json',
-              'User-Agent': 'AstaMesh/0.19.1 (Muse login)',
+              ...museBrowserHeaders(base.origin),
               ...(req.body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(req.body) } : {}),
               ...req.headers,
             },
@@ -356,7 +379,7 @@ const QUOTA_CANDIDATES = [
 function errorText(json: unknown, text: string): string {
   const rec = asRecord(json);
   const fromJson =
-    pickString(rec, ['error', 'message', 'detail', 'code', 'error_code']) ??
+    pickString(rec, ['error', 'message', 'detail', 'code', 'error_code', 'type', 'title']) ??
     pickString(asRecord(rec?.error), ['message', 'code']);
   return (fromJson ?? text ?? '').slice(0, 300);
 }
@@ -407,11 +430,26 @@ export class MuseNativeAuth {
     return res;
   }
 
-  /** Langkah 1: siapkan sesi native-auth (cookie CSRF). */
+  /**
+   * Langkah 1: siapkan sesi native-auth (token CSRF).
+   * Alur web muse.ai memulai dari POST /api/auth/native/restart yang
+   * mengembalikan csrf_token di body + cookie hatch_native_auth_*;
+   * tanpa langkah ini send-otp ditolak 403 csrfFailed (terverifikasi
+   * 18 Des 2026). Endpoint /bootstrap milik klien mobile dan 404 di
+   * web — dipakai hanya sebagai fallback bila restart tidak ada.
+   */
   async bootstrap(): Promise<void> {
-    const res = await this.call({ method: 'POST', path: '/api/auth/native/bootstrap', body: '{}' });
-    const rec = asRecord(res.json);
-    const csrfBody = pickString(rec, ['csrf_token', 'csrfToken', 'csrf']);
+    const res = await this.call({ method: 'POST', path: '/api/auth/native/restart', body: '{}' });
+    if (res.status === 404) {
+      const legacy = await this.call({ method: 'POST', path: '/api/auth/native/bootstrap', body: '{}' });
+      const legacyCsrf = pickString(asRecord(legacy.json), ['csrf_token', 'csrfToken', 'csrf']);
+      if (legacyCsrf) this.csrf = legacyCsrf;
+      if (legacy.status >= 400) {
+        throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
+      }
+      return;
+    }
+    const csrfBody = pickString(asRecord(res.json), ['csrf_token', 'csrfToken', 'csrf']);
     if (csrfBody) this.csrf = csrfBody;
     if (res.status >= 400) {
       throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
@@ -428,6 +466,7 @@ export class MuseNativeAuth {
     if (res.status === 429) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
     if (res.status >= 400) {
       const msg = errorText(res.json, res.text);
+      if (/csrf/i.test(msg)) throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
       if (/rate|too many|throttl/i.test(msg)) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
       throw new MuseOtpError('unknown', `Kode verifikasi gagal dikirim. ${msg ? `(${msg})` : ''}`.trim());
     }
@@ -452,13 +491,14 @@ export class MuseNativeAuth {
       // Urutan penting: kode kedaluwarsa/salah harus dikenali sebelum
       // dugaan profil belum lengkap (cookie CSRF native-auth selalu
       // ada sejak bootstrap dan bukan penanda profil belum lengkap).
-      if (/expired|timeout|timed out/i.test(msg)) throw new MuseOtpError('otp_expired', museOtpErrorMessage('otp_expired'));
+      if (/csrf/i.test(msg)) throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
+      if (/expired|timeout|timed out|kedaluwarsa/i.test(msg)) throw new MuseOtpError('otp_expired', museOtpErrorMessage('otp_expired'));
       if (looksProfileIncomplete(res.status, res.json, res.text)) {
         const completed = await this.registerCompletion().catch(() => false);
         if (completed && this.jar.has('hatch_sess')) return;
         throw new MuseOtpError('profile_incomplete', museOtpErrorMessage('profile_incomplete'));
       }
-      if (/otp|code|invalid|incorrect|wrong|mismatch/i.test(msg) || res.status === 400 || res.status === 401 || res.status === 422) {
+      if (/otp|code|invalid|incorrect|wrong|mismatch|tidak valid/i.test(msg) || res.status === 400 || res.status === 401 || res.status === 422) {
         throw new MuseOtpError('otp_wrong', museOtpErrorMessage('otp_wrong'));
       }
       throw new MuseOtpError('unknown', museOtpErrorMessage('unknown'));
