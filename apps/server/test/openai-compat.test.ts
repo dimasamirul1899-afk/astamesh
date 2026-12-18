@@ -3,6 +3,7 @@ import type { Agent, BrainContext, BrainEvent, Message, Room, ToolSpec } from '@
 import {
   chatCompletionsUrl,
   OpenAiCompatBrain,
+  pruneToolResultsForContext,
   summarizeProviderError,
 } from '../src/brains/openai-compat.js';
 import { buildToolNameMap } from '../src/brains/shared.js';
@@ -194,6 +195,61 @@ describe('buildToolNameMap', async () => {
     for (const s of safes) expect(s).toMatch(TOOL_NAME_RE);
     expect((await map.fromProvider.get((await map.toProvider.get('a.b'))!))).toBe('a.b');
     expect((await map.fromProvider.get((await map.toProvider.get('a_b'))!))).toBe('a_b');
+  });
+});
+
+describe('pruneToolResultsForContext', () => {
+  it('memangkas hasil tool terpanjang lebih dulu sampai muat cap', () => {
+    const messages: Record<string, unknown>[] = [
+      { role: 'system', content: 'sistem' },
+      { role: 'tool', content: 'a'.repeat(4000) },
+      { role: 'tool', content: 'b'.repeat(12000) },
+      { role: 'user', content: 'pertanyaan' },
+    ];
+    pruneToolResultsForContext(messages, 1200);
+    expect(Math.ceil(JSON.stringify(messages).length / 4)).toBeLessThanOrEqual(1200);
+    expect(String(messages[2].content)).toContain('[hasil tool dipangkas agar muat konteks]');
+    expect(String(messages[1].content)).toHaveLength(4000);
+    expect(messages[3].content).toBe('pertanyaan');
+  });
+});
+
+describe('OpenAiCompatBrain tool rounds', () => {
+  it('berhenti setelah maks putaran tool dan memangkas hasil tool besar', async () => {
+    let requestCount = 0;
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      requestCount++;
+      bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return sseResponse([
+        {
+          choices: [{
+            delta: { tool_calls: [{ index: 0, id: `call_${requestCount}`, function: { name: 'memory_search', arguments: '{"q":"pln"}' } }] },
+            finish_reason: null,
+          }],
+        },
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+      ]);
+    }));
+    let executions = 0;
+    const brain = new OpenAiCompatBrain({
+      baseUrl: 'https://provider.example/v1',
+      model: 'mock',
+      maxToolRounds: 2,
+      contextCapTokens: 1200,
+      toolResultMaxChars: 8000,
+    });
+    const events = await collect(brain, makeCtx(async () => {
+      executions++;
+      return { ok: true, result: 'x'.repeat(8000) };
+    }));
+    expect(executions).toBe(2);
+    expect(requestCount).toBe(3);
+    expect(events.at(-1)).toMatchObject({ type: 'brain.error', message: 'tool loop melebihi 2 putaran' });
+    const secondMessages = bodies[1].messages as Record<string, unknown>[];
+    const toolMessage = secondMessages.find((m) => m.role === 'tool');
+    expect(String(toolMessage?.content)).toContain('[hasil tool dipangkas agar muat konteks]');
+    expect(Math.ceil(JSON.stringify(secondMessages).length / 4)).toBeLessThanOrEqual(1200);
   });
 });
 

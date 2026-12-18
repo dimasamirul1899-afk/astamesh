@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type BuiltApp } from '../src/app.js';
 import { truncateContext } from '../src/brains/astac-free.js';
-import { hashLinkCode } from '../src/astac-link.js';
+import { ensureAstacFreeToolCapabilities, hashLinkCode } from '../src/astac-link.js';
+import { getAgent, updateAgent } from '../src/store.js';
 import type { BrainContext, Message } from '@astamesh/core';
 
 const SECRET = 'rahasia-uji-tautan';
@@ -98,6 +99,7 @@ async function startBotStub(state: BotState): Promise<{ server: Server; base: st
 interface DsState {
   calls: { body: Record<string, unknown> }[];
   balanceUsd: number;
+  toolMode: boolean;
 }
 
 function startDeepSeekStub(state: DsState): Promise<{ server: Server; base: string }> {
@@ -114,10 +116,22 @@ function startDeepSeekStub(state: DsState): Promise<{ server: Server; base: stri
       let body = '';
       req.on('data', (c) => { body += c; });
       req.on('end', () => {
-        state.calls.push({ body: JSON.parse(body) as Record<string, unknown> });
+        const parsed = JSON.parse(body) as { messages?: { role?: string; content?: unknown }[] };
+        state.calls.push({ body: parsed as Record<string, unknown> });
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Halo dari DeepSeek stub.' }, finish_reason: null }] })}\n\n`);
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } })}\n\n`);
+        const toolMessage = parsed.messages?.find((m) => m.role === 'tool');
+        if (state.toolMode && !toolMessage) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_astac_file', type: 'function', function: { name: 'file_list', arguments: '{}' } }] }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 } })}\n\n`);
+        } else if (state.toolMode && toolMessage) {
+          const content = typeof toolMessage.content === 'string' ? toolMessage.content : '';
+          const text = content.includes('"files":[]') ? 'Lampiran workspace: 0 berkas.' : 'Lampiran workspace terbaca.';
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Halo dari DeepSeek stub.' }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } })}\n\n`);
+        }
         res.write('data: [DONE]\n\n');
         res.end();
       });
@@ -153,20 +167,20 @@ describe('truncateContext', () => {
     signal: new AbortController().signal,
   });
 
-  it('membuang pesan tertua, mempertahankan pemicu, dan mematikan tools', () => {
+  it('membuang pesan tertua, mempertahankan pemicu dan tools', () => {
     const history = Array.from({ length: 20 }, (_, i) => msg(`m${i}`, 'x'.repeat(4000)));
     const out = truncateContext(ctx(history), 16000);
-    expect(out.tools).toEqual([]);
+    expect(out.tools).toEqual([{ name: 'memory.search' }]);
     expect(out.history[out.history.length - 1].id).toBe('m19');
     expect(out.history.length).toBeLessThan(20);
     const est = out.history.reduce((s, m) => s + Math.ceil(4000 / 4), 0);
     expect(est).toBeLessThanOrEqual(16000);
   });
 
-  it('konteks kecil tidak berubah selain tools dimatikan', () => {
+  it('konteks kecil tidak berubah dan tools dipertahankan', () => {
     const out = truncateContext(ctx([msg('m0', 'halo')]), 16000);
     expect(out.history).toHaveLength(1);
-    expect(out.tools).toEqual([]);
+    expect(out.tools).toEqual([{ name: 'memory.search' }]);
   });
 });
 
@@ -182,7 +196,7 @@ const bot: BotState = {
   balanceStatus: 200, debitFailures: 0, debitCalls: [], debited: new Map(),
   unlinkCalls: [], notifyCalls: [],
 };
-const ds: DsState = { calls: [], balanceUsd: 25 };
+const ds: DsState = { calls: [], balanceUsd: 25, toolMode: false };
 
 let ani: { token: string; user: { id: string } };
 let budi: { token: string; user: { id: string } };
@@ -382,10 +396,33 @@ describe('provision ASTA Free', async () => {
     expect(priv).toBeTruthy();
     privateRoomId = priv!.id;
 
-    const agents = await api<{ agents: { id: string; source: string | null; astac?: { balance: number | null } }[] }>('GET', '/api/agents', ani.token);
+    const agents = await api<{ agents: { id: string; source: string | null; permissionLevel: number; card: { description?: string; capabilities: Record<string, boolean> }; astac?: { balance: number | null } }[] }>('GET', '/api/agents', ani.token);
     const free = agents.json.agents.find((a) => a.id === freeAgentId);
     expect(free?.source).toBe('astac-free');
     expect(free?.astac).toBeTruthy();
+    expect(free?.permissionLevel).toBe(3);
+    expect(free?.card.description).toContain('tools web, file, dan kode sandbox');
+    expect(free?.card.capabilities).toMatchObject({ tools: true, web: true, files: true, code: true });
+  });
+
+  it('backfill kapabilitas ASTA Free lama idempoten', async () => {
+    const current = await getAgent(built.db, freeAgentId);
+    expect(current).toBeTruthy();
+    await updateAgent(built.db, freeAgentId, {
+      permissionLevel: 1,
+      card: {
+        ...current!.card,
+        description: 'Agent gratis berbahan ASTAC — DeepSeek Flash, chat polos tanpa tools. Pemakaian token didebit dari saldo ASTAC.',
+        capabilities: { streaming: true, tools: false, handoff: true, memory: true },
+      },
+    });
+    const downgraded = await getAgent(built.db, freeAgentId);
+    const once = await ensureAstacFreeToolCapabilities(built.db, downgraded!);
+    const twice = await ensureAstacFreeToolCapabilities(built.db, once);
+    expect(twice.permissionLevel).toBe(3);
+    expect(twice.card.description).toContain('tools web, file, dan kode sandbox');
+    expect(twice.card.capabilities).toMatchObject({ tools: true, web: true, files: true, code: true });
+    expect(twice).toEqual(once);
   });
 
   it('provision telegram tidak cocok → 409; pengguna tanpa tautan → 409', async () => {
@@ -435,7 +472,10 @@ describe('eksekusi agent gratis', async () => {
     expect(body.model).toBe('deepseek-flash');
     expect(body.max_tokens).toBe(2000);
     expect(body.thinking).toEqual({ type: 'disabled' });
-    expect(body.tools).toBeUndefined();
+    const toolNames = (body.tools as { function: { name: string } }[]).map((t) => t.function.name);
+    expect(toolNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'file_list', 'file_read', 'code_run']));
+    expect(toolNames).not.toContain('media_image');
+    expect(body.tool_choice).toBe('auto');
     expect(bot.debitCalls).toHaveLength(1);
     expect(bot.debitCalls[0].totalTokens).toBe(150);
     expect((await bot.debited.get(bot.debitCalls[0].requestId))).toBe(1500);
@@ -446,6 +486,28 @@ describe('eksekusi agent gratis', async () => {
     expect(status.json.meter.balance).toBe(250000 - 1500);
     expect(status.json.meter.today_tokens).toBe(150);
     expect(status.json.meter.last_debit_astac).toBe(1500);
+  }, 60_000);
+
+  it('tool-calling: hasil tool masuk jawaban dan debit tetap sekali per run', async () => {
+    ds.toolMode = true;
+    const callsBefore = ds.calls.length;
+    const debitsBefore = bot.debitCalls.length;
+    try {
+      const reply = await sendAndWaitReply('Ada lampiran apa di workspace ini?');
+      expect(reply).toContain('Lampiran workspace: 0 berkas');
+      expect(ds.calls).toHaveLength(callsBefore + 2);
+      expect(bot.debitCalls).toHaveLength(debitsBefore + 1);
+      const debit = bot.debitCalls[bot.debitCalls.length - 1];
+      expect(debit.totalTokens).toBe(250);
+      expect(bot.debited.get(debit.requestId)).toBe(1500);
+      const usage = await built.db.get(
+        "SELECT count FROM tool_usage_daily WHERE user_id = ? AND tool = 'files'",
+        [ani.user.id],
+      ) as { count: number } | undefined;
+      expect(Number(usage?.count)).toBe(1);
+    } finally {
+      ds.toolMode = false;
+    }
   }, 60_000);
 
   it('saldo tidak cukup → pesan panduan, DeepSeek tidak dipanggil', async () => {
@@ -531,6 +593,12 @@ describe('kunci edit + putuskan + peringatan saldo', async () => {
     });
     expect(persona.status).toBe(200);
     expect(persona.json.agent.card.soul).toBe('Ramah dan ringkas.');
+    const caps = await api<{ agent: { permissionLevel: number; card: { capabilities: Record<string, boolean> } } }>('PATCH', `/api/agents/${freeAgentId}`, ani.token, {
+      card: { capabilities: { streaming: true, tools: false, handoff: true, memory: true, web: false, files: false, code: false } },
+    });
+    expect(caps.status).toBe(200);
+    expect(caps.json.agent.permissionLevel).toBe(3);
+    expect(caps.json.agent.card.capabilities).toMatchObject({ tools: true, web: true, files: true, code: true });
   });
 
   it('peringatan saldo DeepSeek < $2 terkirim sekali per nilai', async () => {

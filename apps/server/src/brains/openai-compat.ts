@@ -25,6 +25,45 @@ export interface OpenAiCompatConfig {
   disableThinking?: boolean;
   /** Kirim lampiran gambar sebagai image_url. Matikan untuk model teks saja. */
   vision?: boolean;
+  /** Maks putaran eksekusi tool per run (default 5; ASTA Free 4). */
+  maxToolRounds?: number;
+  /** Cap estimasi token prompt; hasil tool terpanjang dipangkas lebih dulu. */
+  contextCapTokens?: number;
+  /** Batas karakter satu hasil tool sebelum pemangkasan konteks. */
+  toolResultMaxChars?: number;
+}
+
+const TOOL_TRIM_SUFFIX = '\n[hasil tool dipangkas agar muat konteks]';
+
+function estimateMessageTokens(messages: Record<string, unknown>[]): number {
+  return Math.ceil(JSON.stringify(messages).length / 4);
+}
+
+/**
+ * Jaga prompt tetap dalam cap dengan memangkas hasil tool terpanjang
+ * lebih dulu. Pesan sistem dan percakapan pengguna tidak disentuh.
+ */
+export function pruneToolResultsForContext(
+  messages: Record<string, unknown>[],
+  capTokens: number | undefined,
+): void {
+  if (!capTokens || capTokens <= 0) return;
+  while (estimateMessageTokens(messages) > capTokens) {
+    let longest: Record<string, unknown> | null = null;
+    let longestLen = 240;
+    for (const m of messages) {
+      if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+      if (m.content.length > longestLen) {
+        longest = m;
+        longestLen = m.content.length;
+      }
+    }
+    if (!longest || typeof longest.content !== 'string') return;
+    const excessChars = (estimateMessageTokens(messages) - capTokens) * 4;
+    const nextLen = Math.max(240, longest.content.length - excessChars - TOOL_TRIM_SUFFIX.length);
+    if (nextLen >= longest.content.length) return;
+    longest.content = longest.content.slice(0, nextLen) + TOOL_TRIM_SUFFIX;
+  }
 }
 
 /**
@@ -105,7 +144,10 @@ export class OpenAiCompatBrain implements Brain {
     let estTokensIn = 0;
     let estTokensOut = 0;
 
-    for (let iter = 0; iter < 5; iter++) {
+    const maxToolRounds = Math.max(0, Math.floor(this.cfg.maxToolRounds ?? 5));
+    let toolRounds = 0;
+    for (;;) {
+      pruneToolResultsForContext(messages, this.cfg.contextCapTokens);
       let res: Response;
       try {
         res = await fetch(url, {
@@ -214,6 +256,10 @@ export class OpenAiCompatBrain implements Brain {
         };
         return;
       }
+      if (toolRounds >= maxToolRounds) {
+        yield { type: 'brain.error', message: `tool loop melebihi ${maxToolRounds} putaran` };
+        return;
+      }
 
       // Tool loop: record assistant tool calls, execute, append results.
       // DeepSeek thinking mode requires reasoning_content to be passed back
@@ -242,10 +288,10 @@ export class OpenAiCompatBrain implements Brain {
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
-          content: JSON.stringify(result).slice(0, 4000),
+          content: JSON.stringify(result).slice(0, this.cfg.toolResultMaxChars ?? 4000),
         });
       }
+      toolRounds++;
     }
-    yield { type: 'brain.error', message: 'tool loop melebihi 5 iterasi' };
   }
 }

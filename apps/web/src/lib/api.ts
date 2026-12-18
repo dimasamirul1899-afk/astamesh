@@ -285,7 +285,7 @@ export interface UpdateAgentInput {
   soul?: string;
   instructions?: string;
   guardrails?: string;
-  capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media?: boolean };
+  capabilities?: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media?: boolean; web?: boolean; files?: boolean; code?: boolean };
 }
 
 export interface MessagePageResult {

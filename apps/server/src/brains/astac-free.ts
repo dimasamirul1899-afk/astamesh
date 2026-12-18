@@ -1,8 +1,8 @@
 // Brain agent gratis ASTAC (ASTA Free): DeepSeek Flash dengan kunci
 // operator server-side, parameter terkunci (thinking mati, output maks
-// 2.000 token, konteks 16 ribu token, tanpa tools). Setiap eksekusi
-// melewati gerbang saldo ASTAC fail-closed dan melaporkan pemakaian
-// riil ke bot untuk didebit.
+// 2.000 token, konteks 16 ribu token, maks 4 putaran tool). Setiap
+// eksekusi melewati gerbang saldo ASTAC fail-closed dan melaporkan
+// pemakaian riil ke bot untuk didebit.
 import { messageText, uuidv7, type Brain, type BrainCapabilities, type BrainContext, type BrainEvent, type QuotaSnapshot } from '@astamesh/core';
 import { ASTAC_CONTEXT_CAP_TOKENS, ASTAC_MAX_OUTPUT_TOKENS } from '../astac-bot.js';
 import { ASTAC_MESSAGES, type AstacService } from '../astac-link.js';
@@ -23,14 +23,23 @@ export function truncateContext(ctx: BrainContext, capTokens = ASTAC_CONTEXT_CAP
   const budget = Math.max(500, capTokens - SYSTEM_ALLOWANCE_TOKENS);
   const memory = [...ctx.memory];
   const history = [...ctx.history];
+  const attachmentTokens = (ctx.attachments ?? []).reduce(
+    (sum, a) => sum + estimateTokens(a.textExcerpt ?? ''),
+    0,
+  );
+  const toolTokens = estimateTokens(JSON.stringify(ctx.tools));
   const total = () =>
     history.reduce((sum, m) => sum + estimateTokens(messageText(m)), 0) +
-    memory.reduce((sum, m) => sum + estimateTokens(m.text), 0);
+    memory.reduce((sum, m) => sum + estimateTokens(m.text), 0) +
+    attachmentTokens +
+    toolTokens;
   while (history.length > 1 && total() > budget) history.shift();
   while (memory.length > 0 && total() > budget) memory.pop();
   // Pesan pemicu tunggal yang sangat panjang tetap dipangkas isinya oleh
   // provider; di sini cukup pastikan tidak ada yang lain ikut terbawa.
-  return { ...ctx, history, memory, tools: [] };
+  // Tools dipertahankan; hasil tool dipangkas OpenAiCompatBrain agar
+  // prompt tetap dalam cap konteks.
+  return { ...ctx, history, memory, tools: ctx.tools };
 }
 
 export class AstacFreeBrain implements Brain {
@@ -39,7 +48,7 @@ export class AstacFreeBrain implements Brain {
   constructor(private readonly astac: AstacService | null) {}
 
   capabilities(): BrainCapabilities {
-    return { streaming: true, tools: false };
+    return { streaming: true, tools: true };
   }
 
   async quota(): Promise<QuotaSnapshot | null> {
@@ -72,6 +81,9 @@ export class AstacFreeBrain implements Brain {
       maxTokens: ASTAC_MAX_OUTPUT_TOKENS,
       disableThinking: true,
       vision: false, // DeepSeek flash jalur gratis = teks; gambar jadi catatan metadata
+      maxToolRounds: 4,
+      contextCapTokens: ASTAC_CONTEXT_CAP_TOKENS,
+      toolResultMaxChars: 8000,
     });
     const requestId = uuidv7();
     let usage: { tokensIn: number; tokensOut: number; estTokensIn?: number; estTokensOut?: number } | undefined;

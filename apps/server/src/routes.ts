@@ -144,7 +144,7 @@ import {
 import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError, isInternalSecretName } from './brain-policy.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
-import { ASTAC_FREE_SOURCE, type AstacService } from './astac-link.js';
+import { ASTAC_FREE_CAPABILITIES, ASTAC_FREE_SOURCE, type AstacService } from './astac-link.js';
 import type { RateLimiters } from './rate-limit.js';
 import { isLoopbackIp, secretMatches } from './astac-bot.js';
 import { RemoteLoginBusyError, type RemoteLoginManager } from './muse-remote-login.js';
@@ -871,7 +871,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         return (await fail(reply, 400, 'handle ASTA Free terkunci'));
       }
       if (parsed.data.permissionLevel !== undefined && parsed.data.permissionLevel !== current.permissionLevel) {
-        return (await fail(reply, 400, 'izin ASTA Free terkunci (chat polos tanpa tools)'));
+        return (await fail(reply, 400, 'izin ASTA Free terkunci (level 3 dengan tools web/file/kode)'));
       }
       if (typeof parsed.data.apiKey === 'string' && parsed.data.apiKey.length > 0) {
         return (await fail(reply, 400, 'ASTA Free memakai kunci operator; API key pribadi tidak dapat dipasang'));
@@ -954,6 +954,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       handle: nextHandle,
       brainType: nextBrain,
     } as AgentCard;
+    if (current.source === ASTAC_FREE_SOURCE) {
+      card.capabilities = { ...card.capabilities, ...ASTAC_FREE_CAPABILITIES };
+    }
     const brainTouched = parsed.data.brainConfig !== undefined;
     let agent: Agent | null;
     try {

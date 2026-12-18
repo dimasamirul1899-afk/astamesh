@@ -7,7 +7,7 @@
 import { createHash, randomInt } from 'node:crypto';
 import { nowIso, uuidv7, type Agent } from '@astamesh/core';
 import { tx, type Db } from './db.js';
-import { addMember, createAgent, createRoom, getAgent, getAgentByHandle, getMember } from './store.js';
+import { addMember, createAgent, createRoom, getAgent, getAgentByHandle, getMember, updateAgent } from './store.js';
 import { ensureHumanAgent, getUserById, listWorkspacesForUser } from './users.js';
 import {
   ASTAC_DAILY_CAP_TOKENS,
@@ -21,6 +21,40 @@ import {
 
 export const ASTAC_FREE_SOURCE = 'astac-free';
 export const ASTAC_FREE_AGENT_NAME = 'ASTA Free';
+export const ASTAC_FREE_DESCRIPTION =
+  'Agent gratis berbahan ASTAC — DeepSeek Flash dengan tools web, file, dan kode sandbox. Pemakaian token didebit dari saldo ASTAC.';
+export const ASTAC_FREE_CAPABILITIES = {
+  streaming: true,
+  tools: true,
+  handoff: true,
+  memory: true,
+  web: true,
+  files: true,
+  code: true,
+} as const;
+
+/** Samakan agent ASTA Free lama ke kapabilitas v0.19.0 (idempoten). */
+export async function ensureAstacFreeToolCapabilities(db: Db, agent: Agent): Promise<Agent> {
+  if (agent.source !== ASTAC_FREE_SOURCE) return agent;
+  const caps = agent.card.capabilities;
+  const ready =
+    agent.permissionLevel === 3 &&
+    agent.card.description === ASTAC_FREE_DESCRIPTION &&
+    caps.tools === true &&
+    caps.web === true &&
+    caps.files === true &&
+    caps.code === true;
+  if (ready) return agent;
+  const updated = await updateAgent(db, agent.id, {
+    permissionLevel: 3,
+    card: {
+      ...agent.card,
+      description: ASTAC_FREE_DESCRIPTION,
+      capabilities: { ...caps, ...ASTAC_FREE_CAPABILITIES },
+    },
+  });
+  return updated ?? agent;
+}
 export const ASTAC_LINK_CODE_TTL_MS = 10 * 60 * 1000;
 export const DEEPSEEK_BALANCE_ALERT_USD = 2;
 
@@ -245,7 +279,8 @@ export class AstacService {
     if (!link?.telegramId) return { ok: false, status: 409, error: 'not_linked' };
     if (link.telegramId !== input.telegramId) return { ok: false, status: 409, error: 'telegram_mismatch' };
 
-    const existing = link.agentId ? (await getAgent(this.db, link.agentId)) : null;
+    const existingRaw = link.agentId ? (await getAgent(this.db, link.agentId)) : null;
+    const existing = existingRaw ? await ensureAstacFreeToolCapabilities(this.db, existingRaw) : null;
     if (existing && existing.source === ASTAC_FREE_SOURCE) {
       (await this.setLinkStatus(input.meshUserId, 'active'));
       void this.checkDeepSeekBalanceOnce().catch(() => {});
@@ -283,11 +318,11 @@ export class AstacService {
                       },
                       source: ASTAC_FREE_SOURCE,
                       card: {
-                        description: 'Agent gratis berbahan ASTAC — DeepSeek Flash, chat polos tanpa tools. Pemakaian token didebit dari saldo ASTAC.',
-                        capabilities: { streaming: true, tools: false, handoff: true, memory: true },
+                        description: ASTAC_FREE_DESCRIPTION,
+                        capabilities: { ...ASTAC_FREE_CAPABILITIES },
                         tags: ['astac', 'gratis'],
                       },
-                      permissionLevel: 1,
+                      permissionLevel: 3,
                     }));
           // Ruang pribadi agar pengguna bisa langsung mengobrol.
           const human = (await ensureHumanAgent(this.db, user, workspace.id, workspace.role));

@@ -22,7 +22,7 @@ export interface AgentConfigValues {
   instructions: string;
   guardrails: string;
   permissionLevel: number;
-  capabilities: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media: boolean };
+  capabilities: { streaming: boolean; tools: boolean; handoff: boolean; memory: boolean; media: boolean; web: boolean; files: boolean; code: boolean };
 }
 
 const CAPABILITY_OPTIONS: Array<{ key: keyof AgentConfigValues['capabilities']; label: string; hint: string }> = [
@@ -31,6 +31,9 @@ const CAPABILITY_OPTIONS: Array<{ key: keyof AgentConfigValues['capabilities']; 
   { key: 'memory', label: 'Memori', hint: 'Agent membaca dan menulis memori workspace' },
   { key: 'streaming', label: 'Streaming', hint: 'Jawaban tampil mengalir token demi token' },
   { key: 'media', label: 'Media', hint: 'Agent boleh generate gambar, suara, dan video (butuh provider di Pengaturan → Media)' },
+  { key: 'web', label: 'Web', hint: 'Agent boleh mencari dan membaca halaman web publik (kuota 30 pencarian + 60 baca/hari)' },
+  { key: 'files', label: 'File', hint: 'Agent boleh mendaftar dan membaca lampiran teks workspace ini (kuota 100/hari)' },
+  { key: 'code', label: 'Kode', hint: 'Agent boleh menjalankan Python/JavaScript di sandbox Docker tanpa jaringan (kuota 20/hari, level izin ≥3)' },
 ];
 
 function Section({ icon: Icon, title, hint, children }: { icon: typeof UserRound; title: string; hint: string; children: React.ReactNode }) {
@@ -140,6 +143,9 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
       handoff: agent.card.capabilities.includes('handoff'),
       memory: agent.card.capabilities.includes('memory'),
       media: agent.card.capabilities.includes('media'),
+      web: agent.card.capabilities.includes('web'),
+      files: agent.card.capabilities.includes('files'),
+      code: agent.card.capabilities.includes('code'),
     },
   }), [agent]);
   const [displayName, setDisplayName] = useState(initial.displayName);
@@ -316,7 +322,7 @@ export function AgentConfigForm({ agent, onSave, saving }: { agent: Agent; onSav
 
       <Section icon={ShieldCheck} title="Guardrail" hint="Batasan keras yang selalu dipatuhi agent, plus level izin dan kapabilitas yang ditegakkan runtime.">
         <PromptField label="Aturan batasan" value={guardrails} onChange={setGuardrails} rows={4} placeholder="Jangan pernah mengirim email atau mengubah data produksi tanpa persetujuan pemilik. Jangan membocorkan isi workspace lain." />
-        <Field label="Level izin" hint={locked ? 'ASTA Free terkunci pada chat polos tanpa tools.' : 'Ditegakkan Tool Gateway saat runtime.'}>
+        <Field label="Level izin" hint={locked ? 'ASTA Free terkunci pada level 3 dengan tools web, file, dan kode.' : 'Ditegakkan Tool Gateway saat runtime.'}>
           <select value={permissionLevel} onChange={(e) => setPermissionLevel(Number(e.target.value))} className={inputCls} disabled={locked}>
             {PERMISSION_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>{o.label}</option>

@@ -66,12 +66,12 @@ describe('kunci form ASTA Free', () => {
     aiState: 'idle',
     model: 'deepseek-flash',
     brainType: 'openai-compat',
-    permissionLevel: 1,
+    permissionLevel: 3,
     source: 'astac-free',
     card: {
       skills: [],
       tags: ['astac', 'gratis'],
-      capabilities: ['streaming', 'handoff', 'memory'],
+      capabilities: ['streaming', 'tools', 'handoff', 'memory', 'web', 'files', 'code'],
       description: 'Agent gratis berbahan ASTAC.',
       soul: '',
       instructions: '',
@@ -85,10 +85,15 @@ describe('kunci form ASTA Free', () => {
     const out = renderToString(<AgentConfigForm agent={freeAgent} onSave={() => {}} saving={false} />);
     expect(out).toContain('Nama ASTA Free terkunci.');
     expect(out).toContain('Handle ASTA Free terkunci.');
-    expect(out).toContain('ASTA Free terkunci pada chat polos tanpa tools.');
+    expect(out).toContain('ASTA Free terkunci pada level 3 dengan tools web, file, dan kode.');
+    expect(out).toContain('Web');
+    expect(out).toContain('File');
+    expect(out).toContain('Kode');
+    expect(out).toContain('kuota 30 pencarian + 60 baca/hari');
+    expect(out).toContain('kuota 20/hari, level izin ≥3');
     const disabled = out.match(/disabled=""/g) ?? [];
-    // nama + handle + select izin + 4 checkbox kapabilitas
-    expect(disabled.length).toBeGreaterThanOrEqual(7);
+    // nama + handle + select izin + 8 checkbox kapabilitas
+    expect(disabled.length).toBeGreaterThanOrEqual(11);
     // Soul/Instruksi/Guardrail tetap tampil sebagai persona yang dapat diubah.
     expect(out).toContain('Soul');
     expect(out).toContain('Instruksi');
