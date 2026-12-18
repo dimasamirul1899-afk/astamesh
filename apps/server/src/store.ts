@@ -486,8 +486,12 @@ export async function listMessagesPage(
     hasMore = rows.length > limit;
     rows = rows.slice(0, limit);
   } else {
-    const before = opts.mode === 'before' ? (opts.cursor ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
-    rows = (await db.all('SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?', [roomId, before, limit + 1])) as Record<string, unknown>[];
+    // Tanpa kursor: jangan pakai sentinel MAX_SAFE_INTEGER — kolom seq
+    // PostgreSQL menolak nilai di luar rentang integer (bug login 18 Des 2026).
+    const cursor = opts.mode === 'before' ? opts.cursor : undefined;
+    rows = (cursor === undefined
+      ? await db.all('SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?', [roomId, limit + 1])
+      : await db.all('SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?', [roomId, cursor, limit + 1])) as Record<string, unknown>[];
     hasMore = rows.length > limit;
     rows = rows.slice(0, limit).reverse();
   }

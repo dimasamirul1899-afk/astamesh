@@ -269,7 +269,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     (await getRoomInWorkspace(db, req.auth!.workspaceId, id));
   (await registerAttachmentRoutes(app, { db, root: deps.attachmentsDir, authGuard, roomInWs, fail }));
 
-  // ---- media (v0.18.0): konfigurasi provider BYO key + generate manusia ----
+  // ---- media (v0.18.1): konfigurasi provider BYO key + generate manusia ----
   app.get('/api/media/config', { preHandler: authGuard }, async (req) => {
     const cfg = await getMediaConfig(db, vault, req.auth!.workspaceId);
     return { config: cfg, localVoices: PIPER_VOICES.map((v) => ({ id: v.id, label: v.label, lang: v.lang })) };
@@ -362,7 +362,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.18.0' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.18.1' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -659,7 +659,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.get('/.well-known/agent-card.json', async () => ({
         name: 'AstaMesh Engine',
         description: 'Multi-agent workspace engine',
-        version: '0.18.0',
+        version: '0.18.1',
         capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
       }));
