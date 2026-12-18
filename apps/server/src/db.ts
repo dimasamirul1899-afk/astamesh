@@ -279,6 +279,9 @@ async function runPgMigrations(db: PgDb): Promise<void> {
     if (applied.has(file)) continue;
     const sql = await readFile(new URL(file, dir), 'utf8');
     await db.tx(async () => {
+      // DDL migrasi (mis. CREATE INDEX tabel besar) tidak boleh
+      // terpotong statement_timeout pool.
+      await db.run('SET LOCAL statement_timeout = 0');
       await db.exec(sql);
       await db.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', [file, nowIso()]);
     });
@@ -308,14 +311,21 @@ async function openPgDb(
       await boot.end();
     }
   }
+  // Timeout keras pool: koneksi/query yang menggantung menjadi error
+  // terbatas, bukan menahan antrean ruang selamanya. statement_timeout
+  // 10 detik cukup untuk query aplikasi; migrasi mematikan batas ini
+  // per transaksi (SET LOCAL) agar DDL besar tidak terpotong.
+  const statementTimeoutMs = Math.floor(Number(process.env.ASTAMESH_PG_STATEMENT_TIMEOUT_MS ?? 10_000));
+  const connectTimeoutMs = Math.floor(Number(process.env.ASTAMESH_PG_CONNECT_TIMEOUT_MS ?? 5_000));
   const pool = new pg.Pool({
     connectionString: url,
     // Pool lebih besar: jalur WS/run agent menjalankan banyak query
     // pendek konkuren; pool 10 menjadi antrean global di bawah beban.
     max: Math.max(2, Number(process.env.ASTAMESH_PG_POOL_MAX ?? 20) || 20),
     idleTimeoutMillis: 30_000,
+    ...(connectTimeoutMs > 0 ? { connectionTimeoutMillis: connectTimeoutMs } : {}),
     allowExitOnIdle: true,
-    options: `-c search_path=${schema}`,
+    options: `-c search_path=${schema}${statementTimeoutMs > 0 ? ` -c statement_timeout=${statementTimeoutMs}` : ''}`,
   });
   const db = new PgDb(pool, mode.dropOnClose ? schema : null);
   await runPgMigrations(db);

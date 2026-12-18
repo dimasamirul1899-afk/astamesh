@@ -198,10 +198,20 @@ export class Hub implements ToolHost {
    */
   private async runWithRoomLock(roomId: string, fn: () => Promise<void>): Promise<void> {
     if (!this.bus?.distributed) return fn();
+    // Deadline akuisisi kunci: outage Redis menjadi error jujur yang
+    // terukur, bukan polling selamanya yang membekukan ruang.
+    const deadlineMs = Math.max(200, Math.floor(Number(process.env.ASTAMESH_ROOM_LOCK_DEADLINE_MS ?? 30_000)) || 30_000);
+    const deadline = Date.now() + deadlineMs;
     let token: string | null = null;
     while (!token) {
       token = await this.bus.acquireRoomLock(roomId);
-      if (!token) await new Promise((r) => setTimeout(r, 200));
+      if (!token) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error(`kunci ruang tidak didapat dalam ${Math.round(deadlineMs / 1000)} detik — pemrosesan ruang gagal, coba lagi`);
+        }
+        await new Promise((r) => setTimeout(r, Math.min(200, remaining)));
+      }
     }
     try {
       await fn();
