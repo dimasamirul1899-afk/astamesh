@@ -4,6 +4,11 @@ import type { Db } from './db.js';
 export async function migrateCommerce(db: Db): Promise<void> {
   if (db.dialect !== 'sqlite') return;
   await db.exec(COMMERCE_SCHEMA);
+  // Paritas PG 0010 pada DB lama: kolom backoff merge wallet.
+  const cols = (await db.all('PRAGMA table_info(mesh_wallets)')) as { name: string }[];
+  const have = new Set(cols.map((c) => String(c.name)));
+  if (!have.has('merge_attempts')) await db.exec('ALTER TABLE mesh_wallets ADD COLUMN merge_attempts INTEGER NOT NULL DEFAULT 0');
+  if (!have.has('merge_next_retry_at')) await db.exec('ALTER TABLE mesh_wallets ADD COLUMN merge_next_retry_at TEXT');
 }
 
 const COMMERCE_SCHEMA = `
@@ -15,6 +20,7 @@ CREATE TABLE IF NOT EXISTS skill_listings (
  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','unlisted','removed')),
  sales_count BIGINT NOT NULL DEFAULT 0 CHECK (sales_count BETWEEN 0 AND 9007199254740991 AND sales_count = CAST(sales_count AS BIGINT)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_skill_listings_status_created ON skill_listings(status, created_at DESC);
 CREATE TABLE IF NOT EXISTS skill_purchases (
  id TEXT PRIMARY KEY, listing_id TEXT NOT NULL REFERENCES skill_listings(id), buyer_user_id TEXT NOT NULL REFERENCES users(id),
  price_astac BIGINT NOT NULL CHECK (price_astac BETWEEN 100 AND 9007199254740991 AND price_astac = CAST(price_astac AS BIGINT)), txid TEXT NOT NULL UNIQUE,
@@ -29,7 +35,7 @@ CREATE TABLE IF NOT EXISTS mesh_wallets (
  user_id TEXT PRIMARY KEY REFERENCES users(id), balance_astac BIGINT NOT NULL DEFAULT 0 CHECK (balance_astac BETWEEN 0 AND 9007199254740991 AND balance_astac = CAST(balance_astac AS BIGINT)),
  frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0,1)),
  merge_request_id TEXT UNIQUE, merge_amount_astac BIGINT CHECK (merge_amount_astac BETWEEN 0 AND 9007199254740991 AND merge_amount_astac = CAST(merge_amount_astac AS BIGINT)), merge_telegram_id TEXT,
- merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none','pending','merged','error')), merge_error_code TEXT, merged_at TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+ merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none','pending','merged','error')), merge_error_code TEXT, merged_at TEXT, merge_attempts INTEGER NOT NULL DEFAULT 0, merge_next_retry_at TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS mesh_wallet_ledger (
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), delta_astac BIGINT NOT NULL CHECK (delta_astac BETWEEN -9007199254740991 AND 9007199254740991 AND delta_astac = CAST(delta_astac AS BIGINT)),

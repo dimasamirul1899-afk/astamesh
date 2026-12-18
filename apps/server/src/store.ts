@@ -423,19 +423,32 @@ export interface InsertMessageInput {
 /** Penulisan pesan tanpa transaksi sendiri — untuk digabung dalam tx pemanggil (B03). */
 export async function insertMessageTx(db: Db, input: InsertMessageInput): Promise<Message> {
     const id = uuidv7();
-    // Alokasi seq MAX+1 balapan di PG (tx konkuren membaca MAX sama ->
-    // tabrakan unik (room_id, seq)). Kunci advisory per ruang di dalam
-    // tx menyerialkan alokasi; SQLite sudah serial lewat penulis tunggal.
-    if (db.dialect === 'postgres') {
-      await db.get('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked', [input.roomId]);
-    }
-    const row = (await db.get('SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE room_id = ?', [input.roomId])) as {
-      m: number;
-    };
-    const seq = Number(row.m) + 1;
     const createdAt = nowIso();
-    (await db.run(`INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at, client_message_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.roomId, seq, input.senderId, input.kind, JSON.stringify(input.parts), input.replyTo ?? null, input.taskId ?? null, input.hop ?? 0, input.stretchId ?? id, input.audience === undefined || input.audience === null ? null : JSON.stringify(input.audience), input.causationId ?? null, JSON.stringify(input.meta ?? {}), createdAt, input.clientMessageId ?? null]));
+    const audienceJson = input.audience === undefined || input.audience === null ? null : JSON.stringify(input.audience);
+    // Alokasi seq tanpa MAX scan terpisah:
+    // - PG: penghitung rooms.next_seq dinaikkan atomik; kunci baris
+    //   rooms menyerialkan penulis per ruang di dalam tx (pengganti
+    //   advisory lock + MAX, dua statement total).
+    // - SQLite: satu INSERT..SELECT menghitung MAX+1 dan menulis
+    //   sekaligus (penulis tunggal + statement atomik), RETURNING
+    //   mengembalikan seq teralokasi.
+    let seq: number;
+    if (db.dialect === 'postgres') {
+      const alloc = (await db.get('UPDATE rooms SET next_seq = next_seq + 1 WHERE id = ? RETURNING next_seq AS seq', [input.roomId])) as
+        | { seq: number }
+        | undefined;
+      if (!alloc) throw new Error('room tidak ditemukan');
+      seq = Number(alloc.seq);
+      (await db.run(`INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at, client_message_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.roomId, seq, input.senderId, input.kind, JSON.stringify(input.parts), input.replyTo ?? null, input.taskId ?? null, input.hop ?? 0, input.stretchId ?? id, audienceJson, input.causationId ?? null, JSON.stringify(input.meta ?? {}), createdAt, input.clientMessageId ?? null]));
+    } else {
+      const inserted = (await db.get(`INSERT INTO messages (id, room_id, seq, sender_id, kind, parts, reply_to, task_id, hop, stretch_id, audience, causation_id, meta, created_at, client_message_id)
+       SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       FROM messages WHERE room_id = ?
+       RETURNING seq`, [id, input.roomId, input.senderId, input.kind, JSON.stringify(input.parts), input.replyTo ?? null, input.taskId ?? null, input.hop ?? 0, input.stretchId ?? id, audienceJson, input.causationId ?? null, JSON.stringify(input.meta ?? {}), createdAt, input.clientMessageId ?? null, input.roomId])) as { seq: number } | undefined;
+      if (!inserted) throw new Error('gagal mengalokasikan seq pesan');
+      seq = Number(inserted.seq);
+    }
     // Semua field diketahui: hindari baca ulang baris yang baru ditulis.
     return {
       id,

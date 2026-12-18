@@ -426,6 +426,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_created ON sessions(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
@@ -502,7 +503,6 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL,
   UNIQUE (room_id, seq)
 );
-CREATE INDEX IF NOT EXISTS idx_messages_room_seq ON messages(room_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_causation ON messages(causation_id);
 
 CREATE TABLE IF NOT EXISTS routing_decisions (
@@ -855,6 +855,8 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   status TEXT NOT NULL DEFAULT 'pending',
   attachment_id TEXT,
   error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -1187,6 +1189,11 @@ async function migrate(db: Db, opts: OpenDbOptions): Promise<void> {
   (await ensureColumn(db, 'rooms', 'kind', "TEXT NOT NULL DEFAULT 'room' CHECK (kind IN ('room','dm'))"));
   (await ensureColumn(db, 'rooms', 'dm_pair_key', 'TEXT'));
   (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_dm_pair ON rooms(dm_pair_key) WHERE dm_pair_key IS NOT NULL'));
+  // Audit v22 (paritas PG 0010): buang indeks duplikat UNIQUE(room_id,
+  // seq), kolom retry media_jobs pada DB lama.
+  (await db.exec('DROP INDEX IF EXISTS idx_messages_room_seq'));
+  (await ensureColumn(db, 'media_jobs', 'attempts', 'INTEGER NOT NULL DEFAULT 0'));
+  (await ensureColumn(db, 'media_jobs', 'next_retry_at', 'TEXT'));
   (await ensureColumn(db, 'agents', 'workspace_id', 'TEXT'));
   (await ensureColumn(db, 'agents', 'user_id', 'TEXT'));
   for (const t of WORKSPACE_TABLES) {
