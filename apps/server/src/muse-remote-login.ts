@@ -259,7 +259,14 @@ export class RemoteLoginManager {
     session.handle = null;
     session.cdp = null;
     try {
-      const account = await this.muse.completeRemoteLogin(session.accountId, session.userId);
+      // Verifikasi berjalan di latar belakang; pantau status akun
+      // sampai final agar status WS yang dikirim jujur.
+      let account = await this.muse.completeRemoteLogin(session.accountId, session.userId);
+      const deadline = Date.now() + 6 * 60_000;
+      while (account.status === 'verifying' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        account = (await this.muse.getAccount(session.accountId, session.userId)) ?? account;
+      }
       this.sessions.delete(session.accountId);
       if (account.status === 'connected') {
         (await this.sendStatus(session, 'connected'));

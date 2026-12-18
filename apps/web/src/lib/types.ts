@@ -387,7 +387,7 @@ export interface DeviceExec {
   finishedAt: string | null;
 }
 
-export type MuseAccountStatus = 'disconnected' | 'connecting' | 'connected' | 'expired' | 'quota_exhausted' | 'error';
+export type MuseAccountStatus = 'disconnected' | 'connecting' | 'verifying' | 'connected' | 'expired' | 'quota_exhausted' | 'error';
 
 /** Identitas akun Muse terverifikasi dari probe sesi. */
 export interface MuseIdentityInfo {

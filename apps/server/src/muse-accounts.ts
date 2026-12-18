@@ -507,6 +507,12 @@ export interface MuseManagerOptions {
   otpTtlMs?: number;
   /** Interval heartbeat sesi Muse; 0 = mati. Bawaan 15 menit. */
   heartbeatMs?: number;
+  /** Batas waktu satu percobaan verifikasi browser. Bawaan 150 dtk. */
+  verifyDeadlineMs?: number;
+  /** Jumlah percobaan verifikasi latar (timeout/gagal diulang). Bawaan 2. */
+  verifyAttempts?: number;
+  /** Jeda antar percobaan verifikasi latar. Bawaan 10 dtk. */
+  verifyRetryDelayMs?: number;
 }
 
 export interface MuseSendOptions {
@@ -695,6 +701,8 @@ export class MuseSessionManager {
   private ephemeralOpen = new Set<string>();
   private launching = new Map<string, Promise<LiveSession>>();
   private remoteLoginOpen = new Set<string>();
+  /** Akun dengan verifikasi browser latar yang sedang berjalan. */
+  private verifying = new Set<string>();
   private queue = new SerialQueue();
   /** Pending login OTP per pendingId (memori saja; kode tidak disimpan). */
   private otpPending = new Map<string, {
@@ -1894,10 +1902,9 @@ export class MuseSessionManager {
       );
     }
     await this.closeLiveSession(id);
-    (await this.setStatus(id, 'connecting'));
     (await this.writeCookieSecret(id, JSON.stringify(filtered)));
     (await this.setSessionMode(id, 'cookie'));
-    return (await this.verify(id));
+    return (await this.startVerification(id));
   }
 
   /**
@@ -2160,17 +2167,14 @@ export class MuseSessionManager {
       throw new MuseOtpError('session_rejected', museOtpErrorMessage('session_rejected'));
     }
     await this.closeLiveSession(pending.accountId);
-    (await this.setStatus(pending.accountId, 'connecting'));
     (await this.writeCookieSecret(pending.accountId, JSON.stringify(filtered)));
     (await this.setSessionMode(pending.accountId, 'cookie'));
     await this.storeIdentity(pending.accountId, fresh);
     await cancel();
-    const verified = await this.verify(pending.accountId, userId);
-    if (verified.status === 'connected') {
-      await this.refreshQuota(pending.accountId).catch(() => null);
-      return (await this.getAccount(pending.accountId, userId))!;
-    }
-    return verified;
+    // Verifikasi browser berjalan di latar belakang: request confirm
+    // tidak boleh menahan koneksi sampai 150 dtk (Cloudflare memutus
+    // di ~100 dtk → 524, padahal sesi sudah tersimpan dan hidup).
+    return (await this.startVerification(pending.accountId, userId));
   }
 
   /**
@@ -2237,7 +2241,10 @@ export class MuseSessionManager {
         if (probe.identity && !this.identityMismatch(row, probe.identity)) {
           await this.storeIdentity(id, probe.identity);
         }
-        if (row.status === 'expired' || row.status === 'error') {
+        // Probe hidup memulihkan akun 'expired' (cookie kembali),
+        // tetapi akun 'error' (verifikasi gagal/timeout) hanya pulih
+        // lewat "Verifikasi ulang" — connected butuh bukti balasan tes.
+        if (row.status === 'expired') {
           (await this.setStatus(id, 'connected'));
         }
         await this.refreshQuota(id).catch(() => null);
@@ -2311,7 +2318,7 @@ export class MuseSessionManager {
       rmSync(staging, { recursive: true, force: true });
     }
     (await this.setSessionMode(id, 'profile'));
-    return (await this.verify(id));
+    return (await this.startVerification(id));
   }
 
   /**
@@ -2397,7 +2404,7 @@ export class MuseSessionManager {
     });
     (await this.writeCookieSecret(id, JSON.stringify(filtered)));
     (await this.setSessionMode(id, 'profile'));
-    return (await this.verify(id));
+    return (await this.startVerification(id));
   }
 
   // ---- remote login (browser engine ditayangkan ke pemilik akun) ----
@@ -2482,7 +2489,7 @@ export class MuseSessionManager {
   /** Selesaikan login jarak jauh: sesi hidup di profil engine. */
   async completeRemoteLogin(id: string, userId: string): Promise<MuseAccountInfo> {
     (await this.setSessionMode(id, 'profile'));
-    return (await this.verify(id, userId));
+    return (await this.startVerification(id, userId));
   }
 
   /**
@@ -2562,6 +2569,62 @@ export class MuseSessionManager {
     return 'unknown';
   }
 
+  /**
+   * Mulai verifikasi browser di latar belakang dan balas segera.
+   * Request HTTP tidak boleh menahan koneksi selama verifikasi
+   * (150 dtk): Cloudflare memutus di ~100 dtk (524) padahal sesi
+   * sudah tersimpan. Status akun 'verifying' selama berjalan;
+   * UI memantau lewat polling daftar akun. Idempoten: panggilan
+   * kedua saat verifikasi berjalan tidak menggandakan pekerjaan.
+   */
+  async startVerification(id: string, userId?: string): Promise<MuseAccountInfo> {
+    (await this.ownedRow(id, userId));
+    (await this.setStatus(id, 'verifying'));
+    if (!this.verifying.has(id)) {
+      this.verifying.add(id);
+      void this.runVerification(id)
+        .catch(() => {})
+        .finally(() => this.verifying.delete(id));
+    }
+    return (await this.getAccount(id, userId))!;
+  }
+
+  /**
+   * Verifikasi latar: percobaan penuh (batas verifyDeadlineMs) yang
+   * diulang sekali bila gagal/timeout — di VPS berbeban satu
+   * percobaan bisa timeout padahal sesi hidup. Status akhir yang
+   * tidak diulang: connected, expired, quota_exhausted.
+   */
+  private async runVerification(id: string): Promise<void> {
+    const attempts = this.opts.verifyAttempts ?? 2;
+    // Pagar terakhir: satu percobaan tidak boleh menahan status
+    // 'verifying' selamanya, apa pun yang macet di dalam verify().
+    const attemptCapMs = (this.opts.verifyDeadlineMs ?? 150_000) + 30_000;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (this.closed) return;
+      const result = await Promise.race([
+        this.verify(id).catch(() => null),
+        new Promise<null>((r) => setTimeout(() => r(null), attemptCapMs)),
+      ]);
+      if (result?.status === 'connected') {
+        await this.refreshQuota(id).catch(() => null);
+        return;
+      }
+      if (result && (result.status === 'expired' || result.status === 'quota_exhausted')) return;
+      if (!result) {
+        await this.setStatus(
+          id,
+          'error',
+          'Verifikasi melewati batas waktu (server sibuk atau jaringan lambat). Sesi sudah tersimpan — klik "Verifikasi ulang" untuk mencoba lagi tanpa login ulang.',
+        ).catch(() => {});
+      }
+      if (attempt < attempts) {
+        (await this.setStatus(id, 'verifying'));
+        await new Promise((r) => setTimeout(r, this.opts.verifyRetryDelayMs ?? 10_000));
+      }
+    }
+  }
+
   /** Verify session + a real test reply. Updates and returns account status. */
   async verify(id: string, userId?: string): Promise<MuseAccountInfo> {
     (await this.ownedRow(id, userId));
@@ -2625,14 +2688,20 @@ export class MuseSessionManager {
               await releaseBox.current?.().catch(() => {});
             }
           })();
-          const deadline = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 150_000));
+          const deadline = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), this.opts.verifyDeadlineMs ?? 150_000));
           const winner = await Promise.race([work, deadline]);
           if (winner !== 'timeout') return winner;
           timedOut = true;
           if (sessionBox.current) await this.captureDebug(sessionBox.current.page, id, 'verify-timeout').catch(() => {});
-          (await this.setStatus(id, 'error', 'Verifikasi melewati batas waktu (server sibuk atau jaringan lambat). Coba hubungkan lagi.'));
-          await releaseBox.current?.().catch(() => {});
-          await this.closeLiveSession(id).catch(() => {});
+          (await this.setStatus(id, 'error', 'Verifikasi melewati batas waktu (server sibuk atau jaringan lambat). Sesi sudah tersimpan — klik "Verifikasi ulang" untuk mencoba lagi tanpa login ulang.'));
+          // Penutupan sesi dibatasi waktu: di server berbeban context.close
+          // bisa menggantung dan menahan percobaan verifikasi berikutnya.
+          const bounded = async (p: Promise<void> | undefined) => {
+            if (!p) return;
+            await Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, 5000))]);
+          };
+          await bounded(releaseBox.current?.());
+          await bounded(this.closeLiveSession(id));
           return (await this.getAccount(id))!;
         }));
   }
@@ -2642,6 +2711,11 @@ export class MuseSessionManager {
     const info = (await this.getAccount(id));
     if (!info) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
     if (info.status === 'quota_exhausted') return info;
+    // Akun yang sedang diverifikasi tidak dipakai agent sampai
+    // verifikasi membuktikan sesi + balasan tes (status connected).
+    if (info.status === 'verifying') {
+      throw new MuseBrainError('busy', 'Akun Muse sedang diverifikasi. Tunggu sampai statusnya terhubung, lalu coba lagi.');
+    }
     // Mode cookie: cukup periksa vault — tidak perlu membuka browser
     // hanya untuk cek awal; kirim efemeral yang membuktikan sesi hidup.
     if (info.sessionMode === 'cookie') {
@@ -2747,30 +2821,42 @@ export class MuseSessionManager {
   }
 
   private async captureDebug(page: Page, id: string, tag: string): Promise<void> {
+    // Semua langkah capture dibatasi waktu: evaluate/screenshot pada
+    // halaman macet tidak boleh menahan jalur timeout verifikasi.
+    const bounded = async <T>(p: Promise<T>, fallback: T): Promise<T> =>
+      Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), 5000))]);
     try {
       const dir = (await join(this.opts.profileRoot, '..', 'muse-debug'));
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const stamp = `${id}-${tag}-${Date.now()}`;
-      const sessionStatus = await page
-        .evaluate(async (url: string) => {
-          const r = await fetch(url, { credentials: 'include' });
-          return r.status;
-        }, `${this.baseUrl()}/api/session`)
-        .catch(() => -1);
-      const bodyText = await page
-        .evaluate(() => document.body?.innerText?.slice(0, 3000) ?? '')
-        .catch(() => '');
+      const sessionStatus = await bounded(
+        page.evaluate(async (url: string) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 4000);
+          try {
+            const r = await fetch(url, { credentials: 'include', signal: ctrl.signal });
+            return r.status;
+          } finally {
+            clearTimeout(timer);
+          }
+        }, `${this.baseUrl()}/api/session`),
+        -1,
+      );
+      const bodyText = await bounded(
+        page.evaluate(() => document.body?.innerText?.slice(0, 3000) ?? ''),
+        '',
+      );
       const meta = {
         at: new Date().toISOString(),
         tag,
         url: page.url(),
-        title: await page.title().catch(() => ''),
+        title: await bounded(page.title(), ''),
         sessionStatus,
         navError: this.navErrors.get(page) ?? null,
         bodyText,
       };
       writeFileSync((await join(dir, `${stamp}.json`)), JSON.stringify(meta, null, 2), { mode: 0o600 });
-      await page.screenshot({ path: (await join(dir, `${stamp}.png`)) }).catch(() => {});
+      await bounded(page.screenshot({ path: (await join(dir, `${stamp}.png`)) }), undefined);
       this.opts.log?.(`muse-debug capture ${stamp} session=${sessionStatus} url=${meta.url}`);
     } catch {
       // diagnosis must never break the flow it observes

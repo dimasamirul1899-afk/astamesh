@@ -123,6 +123,19 @@ async function importSession(token: string, id: string, cookies: unknown) {
   return api<{ account: AccountView; error?: string }>('POST', `/api/muse-accounts/${id}/session-import`, token, { cookies });
 }
 
+/** Tunggu akun mencapai status final (verifikasi kini asinkron). */
+async function waitAccount(token: string, id: string, timeoutMs = 90_000): Promise<AccountView> {
+  const deadline = Date.now() + timeoutMs;
+  let last: AccountView | undefined;
+  while (Date.now() < deadline) {
+    const list = await api<{ accounts: AccountView[] }>('GET', '/api/muse-accounts', token);
+    last = list.json.accounts.find((a) => a.id === id);
+    if (last && last.status !== 'verifying' && last.status !== 'connecting') return last;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`akun ${id} tidak mencapai status final (terakhir: ${last?.status})`);
+}
+
 async function syncProfile(token: string, id: string, archive: Buffer) {
   const res = await fetch(`${base}/api/muse-accounts/${id}/profile-sync`, {
     method: 'POST',
@@ -264,9 +277,10 @@ describe('impor sesi dari aplikasi (mode cookie)', async () => {
       { name: 'hatch_native_auth_x', value: 'abaikan', domain: '127.0.0.1', path: '/' },
     ]);
     expect(imported.status).toBe(200);
-    expect(imported.json.account.status).toBe('connected');
+    expect(imported.json.account.status).toBe('verifying');
     expect(imported.json.account.sessionMode).toBe('cookie');
     expect(JSON.stringify(imported.json)).not.toContain('fixture-valid');
+    expect((await waitAccount(ownerToken, accountId)).status).toBe('connected');
 
     // Kirim pesan lewat brain efemeral.
     const reply = await built.muse.send(accountId, 'Balas persis: OK', { timeoutMs: 60_000 });
@@ -286,8 +300,9 @@ describe('impor sesi dari aplikasi (mode cookie)', async () => {
       { name: 'hatch_sess', value: 'fixture-salah', domain: '127.0.0.1', path: '/', secure: false },
     ]);
     expect(imported.status).toBe(200);
-    expect(imported.json.account.status).toBe('expired');
+    expect(imported.json.account.status).toBe('verifying');
     expect(imported.json.account.sessionMode).toBe('cookie');
+    expect((await waitAccount(ownerToken, accountId)).status).toBe('expired');
     await api('DELETE', `/api/muse-accounts/${accountId}`, ownerToken);
   }, 120_000);
 
@@ -308,8 +323,9 @@ describe('sinkron profil dari aplikasi (mode profile)', async () => {
     const archive = (await archiveProfileDir(userProfile));
     const synced = await syncProfile(ownerToken, accountId, archive);
     expect(synced.status).toBe(200);
-    expect(synced.json.account?.status).toBe('connected');
+    expect(synced.json.account?.status).toBe('verifying');
     expect(synced.json.account?.sessionMode).toBe('profile');
+    expect((await waitAccount(ownerToken, accountId)).status).toBe('connected');
 
     const reply = await built.muse.send(accountId, 'Balas persis: OK', { timeoutMs: 60_000 });
     expect(reply).toContain('OK');

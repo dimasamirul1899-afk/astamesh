@@ -289,7 +289,14 @@ async function connectAccount(id: string): Promise<void> {
   const imported = await built.muse.importCookies(id, JSON.stringify([
     { name: 'hatch_sess', value: 'fixture-valid', domain: '127.0.0.1', path: '/' },
   ]));
-  expect(imported.status).toBe('connected');
+  expect(imported.status).toBe('verifying');
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    const info = await built.muse.getAccount(id);
+    if (info?.status === 'connected') return;
+    if (Date.now() > deadline) throw new Error(`akun ${id} tidak connected (terakhir: ${info?.status})`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
 }
 
 beforeAll(async () => {

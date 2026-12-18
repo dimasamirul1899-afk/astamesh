@@ -279,6 +279,14 @@ async function waitFor<T>(fn: () => Promise<T | null>, timeoutMs = 45_000): Prom
   }
 }
 
+/** Tunggu akun mencapai status final (verifikasi kini asinkron). */
+async function waitFinal(id: string) {
+  return waitFor(async () => {
+    const info = await built.muse.getAccount(id);
+    return info && info.status !== 'verifying' && info.status !== 'connecting' ? info : null;
+  }, 420_000);
+}
+
 beforeAll(async () => {
   fixture = createServer((req, res) => {
     if (req.url === '/api/session') {
@@ -303,7 +311,7 @@ beforeAll(async () => {
   built = (await buildApp({
       dbPath: (await join(tmp, 'test.db')),
       passphrase: 'uji-pass',
-      muse: { profileRoot: (await join(tmp, 'profiles')), baseUrl: fixtureBase, headless: true, pollMs: 120 },
+      muse: { profileRoot: (await join(tmp, 'profiles')), baseUrl: fixtureBase, headless: true, pollMs: 120, verifyDeadlineMs: 60_000, verifyAttempts: 3, verifyRetryDelayMs: 1000 },
     }));
   await built.app.listen({ port: 0, host: '127.0.0.1' });
   const addr = built.app.server.address() as { port: number };
@@ -351,14 +359,16 @@ describe('E2E fixture muse-session', async () => {
       { name: 'asing', value: 'buang-saya', domain: '.example.com', path: '/' },
     ]);
     const imported = await built.muse.importCookies(accountId, cookies);
-    expect(imported.status).toBe('connected');
+    expect(imported.status).toBe('verifying');
     expect(JSON.stringify(imported)).not.toContain('fixture-valid');
     expect(JSON.stringify(imported)).not.toContain('buang-saya');
     expect(existsSync(profileDir)).toBe(true);
 
+    const final = await waitFinal(accountId);
+    expect(final.status).toBe('connected');
     const list = await api<{ accounts: Array<{ id: string; status: string }> }>('GET', '/api/muse-accounts', ownerToken);
     expect(list.json.accounts.find((a) => a.id === accountId)?.status).toBe('connected');
-  }, 90_000);
+  }, 900_000);
 
   it('agent Sesi Muse menjawab di room dan usage tercatat', async () => {
     const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
@@ -411,7 +421,7 @@ describe('E2E fixture muse-session', async () => {
     expect(row!.estTokensIn).toBeGreaterThan(0);
     expect(row!.estimated).toBe(true);
     expect(row!.runs).toBeGreaterThan(0);
-  }, 90_000);
+  }, 900_000);
 
   it('sesi kedaluwarsa fixture → status expired', async () => {
     const id = (await built.muse.createAccount('Fixture Kedaluwarsa', (await bootstrapOwnerId(built.db))!)).id;
@@ -419,10 +429,12 @@ describe('E2E fixture muse-session', async () => {
     const imported = await built.muse.importCookies(id, JSON.stringify([
       { name: 'hatch_sess', value: 'expired', domain: '127.0.0.1', path: '/' },
     ]));
-    expect(imported.status).toBe('expired');
-    expect(imported.lastError).toContain('kedaluwarsa');
+    expect(imported.status).toBe('verifying');
+    const final = await waitFinal(id);
+    expect(final.status).toBe('expired');
+    expect(final.lastError).toContain('kedaluwarsa');
     await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
-  }, 90_000);
+  }, 900_000);
 
   it('rute cookies/test: akun otak jalan, akun manual 410', async () => {
     const ownerId = (await bootstrapOwnerId(built.db))!;
@@ -438,12 +450,14 @@ describe('E2E fixture muse-session', async () => {
       cookies: JSON.stringify([{ name: 'hatch_sess', value: 'fixture-valid', domain: '127.0.0.1', path: '/' }]),
     });
     expect(imported.status).toBe(200);
-    expect(imported.json.account.status).toBe('connected');
+    expect(imported.json.account.status).toBe('verifying');
     expect(JSON.stringify(imported.json)).not.toContain('fixture-valid');
+    expect((await waitFinal(brainId)).status).toBe('connected');
 
     const tested = await api<{ account: { status: string } }>('POST', `/api/muse-accounts/${brainId}/test`, ownerToken, {});
     expect(tested.status).toBe(200);
-    expect(tested.json.account.status).toBe('connected');
+    expect(tested.json.account.status).toBe('verifying');
+    expect((await waitFinal(brainId)).status).toBe('connected');
 
     const manual = await api<{ account: { id: string; manualOnly: boolean } }>('POST', '/api/muse-accounts', ownerToken, { label: 'Rute Manual', mode: 'manual' });
     expect(manual.status).toBe(201);
@@ -462,7 +476,7 @@ describe('E2E fixture muse-session', async () => {
     expect(ownerId).toBeTruthy();
     await api('DELETE', `/api/muse-accounts/${brainId}`, ownerToken);
     await api('DELETE', `/api/muse-accounts/${manualId}`, ownerToken);
-  }, 90_000);
+  }, 900_000);
 
   it('adopsi sesi manual: tanpa sesi error jelas, dengan sesi fixture terhubung', async () => {
     const ownerId = (await bootstrapOwnerId(built.db))!;
@@ -482,10 +496,11 @@ describe('E2E fixture muse-session', async () => {
     await ctx.close();
 
     const adopted = await built.muse.adoptManualSession(id, ownerId);
-    expect(adopted.status).toBe('connected');
+    expect(adopted.status).toBe('verifying');
     expect(JSON.stringify(adopted)).not.toContain('fixture-valid');
+    expect((await waitFinal(id)).status).toBe('connected');
     await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
-  }, 90_000);
+  }, 900_000);
 
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {
     const roomList = await api<{ rooms: Array<{ id: string; name: string }> }>('GET', '/api/rooms', ownerToken);
@@ -507,7 +522,7 @@ describe('E2E fixture muse-session', async () => {
 
     const list = await api<{ accounts: Array<{ id: string; status: string }> }>('GET', '/api/muse-accounts', ownerToken);
     expect(list.json.accounts.find((a) => a.id === accountId)?.status).toBe('quota_exhausted');
-  }, 90_000);
+  }, 900_000);
 
   it('DELETE menghapus akun dan profilnya', async () => {
     const del = await api('DELETE', `/api/muse-accounts/${accountId}`, ownerToken);

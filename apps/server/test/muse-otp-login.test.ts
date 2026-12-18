@@ -92,6 +92,8 @@ const stub = {
   // flag ini untuk menguji fallback bootstrap klien mobile.
   restartEnabled: true,
   lastNativeUa: '',
+  // Balasan chat fixture diperlambat (uji timeout verifikasi).
+  slowReply: false,
 };
 
 function hit(path: string): void {
@@ -151,6 +153,19 @@ async function otpConfirm(token: string, pendingId: string, code: string) {
   return api<{ account?: AccountView; error?: string; code?: string; attemptsLeft?: number; upstreamType?: string | null }>(
     'POST', '/api/muse-accounts/otp/confirm', token, { pendingId, code },
   );
+}
+
+/** Tunggu akun mencapai status final (verifikasi kini asinkron). */
+async function waitAccount(token: string, id: string, timeoutMs = 90_000): Promise<AccountView> {
+  const deadline = Date.now() + timeoutMs;
+  let last: AccountView | undefined;
+  while (Date.now() < deadline) {
+    const list = await api<{ accounts: AccountView[] }>('GET', '/api/muse-accounts', token);
+    last = list.json.accounts.find((a) => a.id === id);
+    if (last && last.status !== 'verifying' && last.status !== 'connecting') return last;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`akun ${id} tidak mencapai status final (terakhir: ${last?.status})`);
 }
 
 beforeAll(async () => {
@@ -231,7 +246,8 @@ beforeAll(async () => {
       }
       const name = sessionName(cookie);
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(name && !stub.revoked.has(name) ? CHAT_HTML : LOGIN_HTML);
+      const html = stub.slowReply ? CHAT_HTML.replace('}, 120);', '}, 60000);') : CHAT_HTML;
+      res.end(name && !stub.revoked.has(name) ? html : LOGIN_HTML);
     });
   });
   await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
@@ -249,6 +265,8 @@ beforeAll(async () => {
       pollMs: 120,
       heartbeatMs: 0,
       otpTtlMs: 1500,
+      verifyDeadlineMs: 20000,
+      verifyRetryDelayMs: 500,
     },
   });
   await built.app.listen({ port: 0, host: '127.0.0.1' });
@@ -387,7 +405,9 @@ describe('transport native-auth (hotfix 403)', () => {
       const started = await otpStart(token, 'fallback@example.com');
       expect(started.status).toBe(200);
       const confirmed = await otpConfirm(token, started.json.pendingId!, '123456');
-      expect(confirmed.json.account?.status).toBe('connected');
+      expect(confirmed.json.account?.status).toBe('verifying');
+      const final = await waitAccount(token, confirmed.json.account!.id);
+      expect(final.status).toBe('connected');
     } finally {
       stub.restartEnabled = true;
     }
@@ -403,13 +423,25 @@ describe('login OTP native', () => {
     expect(Number.isNaN(Date.parse(started.json.sentAt!))).toBe(false);
     const confirmed = await otpConfirm(ownerToken, started.json.pendingId!, '123456');
     expect(confirmed.status).toBe(200);
-    expect(confirmed.json.account?.status).toBe('connected');
+    // Confirm membalas segera dengan status verifying (verifikasi
+    // browser berjalan di latar belakang, request tidak ditahan).
+    expect(confirmed.json.account?.status).toBe('verifying');
     expect(confirmed.json.account?.sessionMode).toBe('cookie');
     expect(confirmed.json.account?.identity?.id).toBe('user-bung');
     expect(confirmed.json.account?.identity?.email).toBe('bung@example.com');
-    expect(confirmed.json.account?.quota?.remainingTokens).toBe(123456);
     // Cookie sesi tidak pernah muncul di respons API.
     expect(JSON.stringify(confirmed.json)).not.toContain('sess-bung');
+    const final = await waitAccount(ownerToken, confirmed.json.account!.id);
+    expect(final.status).toBe('connected');
+    // Kuota disegarkan tepat setelah connected; tunggu angkanya tiba.
+    let quotaTokens: number | null | undefined;
+    for (let i = 0; i < 60; i++) {
+      const list = await api<{ accounts: AccountView[] }>('GET', '/api/muse-accounts', ownerToken);
+      quotaTokens = list.json.accounts.find((a) => a.id === final.id)?.quota?.remainingTokens;
+      if (quotaTokens === 123456) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(quotaTokens).toBe(123456);
   }, 120_000);
 
   it('kode salah 5× → pending batal; kode kedaluwarsa dari Muse diteruskan', async () => {
@@ -456,9 +488,11 @@ describe('login OTP native', () => {
     const still = after.json.accounts.find((a) => a.id === bung!.id);
     expect(still?.status).toBe('connected');
     expect(still?.identity?.id).toBe('user-bung');
-    // Sesi lama masih bekerja (Tes membalas OK).
+    // Sesi lama masih bekerja (Tes memicu verifikasi latar → connected).
     const tested = await api<{ account: AccountView }>('POST', `/api/muse-accounts/${bung!.id}/test`, ownerToken, {});
-    expect(tested.json.account.status).toBe('connected');
+    expect(tested.json.account.status).toBe('verifying');
+    const retested = await waitAccount(ownerToken, bung!.id);
+    expect(retested.status).toBe('connected');
   }, 120_000);
 
   it('profil belum lengkap → 409 profile_incomplete dengan arahan browser', async () => {
@@ -491,7 +525,8 @@ describe('heartbeat + kuota nyata', () => {
     const started = await otpStart(sehatToken, 'sehat@example.com');
     const confirmed = await otpConfirm(sehatToken, started.json.pendingId!, '123456');
     const accountId = confirmed.json.account!.id;
-    expect(confirmed.json.account?.status).toBe('connected');
+    expect(confirmed.json.account?.status).toBe('verifying');
+    expect((await waitAccount(sehatToken, accountId)).status).toBe('connected');
 
     const beat = await api<{ account: AccountView }>('POST', `/api/muse-accounts/${accountId}/heartbeat`, sehatToken, {});
     expect(beat.json.account.health.status).toBe('ok');
@@ -529,4 +564,43 @@ describe('heartbeat + kuota nyata', () => {
       stub.quotaEnabled = true;
     }
   }, 120_000);
+});
+
+describe('verifikasi asinkron (hotfix 524)', () => {
+  it('confirm membalas cepat (<2 dtk) dengan verifying, lalu connected via polling', async () => {
+    const token = await makeUser('asinkron-user@example.com');
+    const started = await otpStart(token, 'asinkron@example.com');
+    const t0 = Date.now();
+    const confirmed = await otpConfirm(token, started.json.pendingId!, '123456');
+    const elapsed = Date.now() - t0;
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.json.account?.status).toBe('verifying');
+    // Verifikasi browser fixture butuh beberapa detik; confirm tidak
+    // boleh menahannya (bukti: balas jauh sebelum verifikasi selesai).
+    expect(elapsed).toBeLessThan(2000);
+    const final = await waitAccount(token, confirmed.json.account!.id);
+    expect(final.status).toBe('connected');
+  }, 120_000);
+
+  it('verifikasi timeout → error jujur; Verifikasi ulang (POST /test) → connected tanpa login ulang', async () => {
+    const token = await makeUser('timeout-user@example.com');
+    stub.slowReply = true;
+    try {
+      const started = await otpStart(token, 'timeout@example.com');
+      const confirmed = await otpConfirm(token, started.json.pendingId!, '123456');
+      expect(confirmed.json.account?.status).toBe('verifying');
+      const accountId = confirmed.json.account!.id;
+      const failed = await waitAccount(token, accountId, 240_000);
+      expect(failed.status).toBe('error');
+      expect(failed.lastError).toContain('Verifikasi ulang');
+      // Sesi tersimpan: verifikasi ulang tanpa OTP baru.
+      stub.slowReply = false;
+      const retest = await api<{ account: AccountView }>('POST', `/api/muse-accounts/${accountId}/test`, token, {});
+      expect(retest.json.account.status).toBe('verifying');
+      const recovered = await waitAccount(token, accountId, 240_000);
+      expect(recovered.status).toBe('connected');
+    } finally {
+      stub.slowReply = false;
+    }
+  }, 600_000);
 });

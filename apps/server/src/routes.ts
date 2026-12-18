@@ -1434,7 +1434,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       if (existing.manualOnly) {
         return (await fail(reply, 410, 'Tes otomatis tidak tersedia untuk akun slot manual. Gunakan akun mode otak agent.'));
       }
-      return { account: await muse.verify(id, req.auth!.userId) };
+      // Verifikasi berjalan di latar belakang (status 'verifying');
+      // request tidak menahan koneksi sampai 150 dtk (524 Cloudflare).
+      return { account: await muse.startVerification(id, req.auth!.userId) };
     } catch (err) {
       return (await museFail(reply, err));
     }

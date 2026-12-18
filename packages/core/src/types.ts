@@ -404,6 +404,7 @@ export interface WorkspaceMemberInfo {
 export const MUSE_ACCOUNT_STATUSES = [
   'disconnected',
   'connecting',
+  'verifying',
   'connected',
   'expired',
   'quota_exhausted',

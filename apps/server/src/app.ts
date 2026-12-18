@@ -91,6 +91,10 @@ export interface AppOptions {
     otpTtlMs?: number;
     /** Interval heartbeat sesi Muse; 0 = mati (tes). */
     heartbeatMs?: number;
+    /** Batas waktu verifikasi browser (tes memendekkan ini). */
+    verifyDeadlineMs?: number;
+    verifyAttempts?: number;
+    verifyRetryDelayMs?: number;
     /** Remote-login overrides (tests shrink these). */
     remoteLoginPollMs?: number;
     remoteLoginTimeoutMs?: number;
@@ -196,6 +200,9 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     egressProbes: opts.muse?.egressProbes,
     otpTtlMs: opts.muse?.otpTtlMs,
     heartbeatMs: opts.muse?.heartbeatMs,
+    verifyDeadlineMs: opts.muse?.verifyDeadlineMs,
+    verifyAttempts: opts.muse?.verifyAttempts,
+    verifyRetryDelayMs: opts.muse?.verifyRetryDelayMs,
     log: (msg) => app.log.info(msg),
   });
   const remoteLogin = new RemoteLoginManager(muse, {

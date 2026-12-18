@@ -55,7 +55,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
   const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
   const [networkNote, setNetworkNote] = useState('');
   const [nativeApp] = useState(() => detectNativeApp());
-  const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer' | 'otp'>('idle');
+  const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer' | 'otp' | 'verifying'>('idle');
   const [otpEmail, setOtpEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpPendingId, setOtpPendingId] = useState<string | null>(null);
@@ -118,17 +118,65 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     return false;
   };
 
+  // Pantau akun yang sedang diverifikasi di latar belakang server:
+  // polling tiap 3 dtk sampai status final (maks ±5 menit). Selesai
+  // connected → alur tuntas; error/expired → pesan persis tampil dan
+  // langkah verifikasi menawarkan "Verifikasi ulang".
   const pollUntilConnected = (id: string) => {
     if (pollRef.current) clearInterval(pollRef.current);
     let tries = 0;
     pollRef.current = setInterval(() => {
       tries++;
-      if (tries > 40) { if (pollRef.current) clearInterval(pollRef.current); return; }
+      if (tries > 100) {
+        if (pollRef.current) clearInterval(pollRef.current);
+        setError('Verifikasi belum selesai dalam 5 menit. Sesi sudah tersimpan — klik "Verifikasi ulang" untuk melanjutkan tanpa login ulang.');
+        return;
+      }
       void refresh().then((list) => {
         const found = list.find((a) => a.id === id);
-        if (found && finishIfConnected(found) && pollRef.current) clearInterval(pollRef.current);
+        if (!found) return;
+        if (finishIfConnected(found)) {
+          if (pollRef.current) clearInterval(pollRef.current);
+          return;
+        }
+        if (found.status === 'error' || found.status === 'expired' || found.status === 'quota_exhausted') {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setError(found.lastError ?? 'Verifikasi sesi gagal. Klik "Verifikasi ulang" untuk mencoba lagi.');
+        }
       }).catch(() => {});
     }, 3000);
+  };
+
+  // Tunggu status final akun (untuk jalur impor/adopsi/sinkron yang
+  // kini membalas 'verifying' segera). Mengembalikan akun final atau
+  // akun terakhir yang diketahui bila batas polling tercapai.
+  const waitFinalStatus = async (id: string): Promise<MuseAccount | null> => {
+    for (let i = 0; i < 100; i++) {
+      const list = await refresh().catch(() => null);
+      const found = list?.find((a) => a.id === id) ?? null;
+      if (found && found.status !== 'verifying' && found.status !== 'connecting') return found;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    const list = await refresh().catch(() => null);
+    return list?.find((a) => a.id === id) ?? null;
+  };
+
+  // Jalankan ulang verifikasi latar untuk sesi yang sudah tersimpan
+  // (tanpa login ulang), lalu pantau sampai final.
+  const reverify = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const account = await s.client.testMuseAccount(pending.id);
+      setPending(account);
+      setStep('verifying');
+      await refresh().catch(() => {});
+      if (!finishIfConnected(account)) pollUntilConnected(account.id);
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      setError(e.message ?? 'Verifikasi ulang gagal dimulai.');
+    } finally { setBusy(false); }
   };
 
   const ensureAccount = async (): Promise<MuseAccount> => {
@@ -167,8 +215,11 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
         )),
       ]);
       const imported = await s.client.importMuseSession(account.id, cookies);
+      // Impor membalas 'verifying' segera; tunggu status final dulu
+      // sebelum menawarkan sinkron profil.
+      const final = imported.status === 'verifying' ? await waitFinalStatus(account.id) : imported;
       await refresh().catch(() => {});
-      if (!finishIfConnected(imported)) {
+      if (!final || !finishIfConnected(final)) {
         setStep('sync-offer');
         setError('Login di aplikasi berhasil, tetapi cookie sesinya tidak diterima server. ' +
           (nativeProfileSyncAvailable()
@@ -189,8 +240,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     try {
       const { baseUrl, token } = s.client.engineConnection();
       await nativeProfileSync(pending.id, baseUrl, token);
-      const list = await refresh();
-      const account = list.find((a) => a.id === pending.id);
+      const account = await waitFinalStatus(pending.id);
       if (!account || !finishIfConnected(account)) {
         setError(account?.lastError ?? 'Profil tersinkron tetapi sesi belum terhubung. Coba login lagi.');
       }
@@ -232,8 +282,14 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     try {
       const account = await s.client.confirmMuseOtp(otpPendingId, otpCode.trim());
       setOtpCode('');
+      setPending(account);
       await refresh().catch(() => {});
-      if (!finishIfConnected(account)) {
+      if (account.status === 'verifying') {
+        // Sesi tersimpan; verifikasi browser berjalan di latar
+        // belakang server. Pantau statusnya, jangan tahan request.
+        setStep('verifying');
+        pollUntilConnected(account.id);
+      } else if (!finishIfConnected(account)) {
         setError(account.lastError ?? 'Sesi belum terhubung. Coba lagi atau pakai Login lewat browser.');
         pollUntilConnected(account.id);
       }
@@ -281,10 +337,11 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     setBusy(true);
     setError('');
     try {
-      const account = await s.client.adoptManualMuse(pending.id);
-      if (!finishIfConnected(account)) {
-        setError(account.lastError ?? 'Sesi belum terhubung. Pastikan login di browser slot selesai, lalu coba lagi.');
-        pollUntilConnected(account.id);
+      const started = await s.client.adoptManualMuse(pending.id);
+      const account = started.status === 'verifying' ? await waitFinalStatus(pending.id) : started;
+      if (!account || !finishIfConnected(account)) {
+        setError(account?.lastError ?? 'Sesi belum terhubung. Pastikan login di browser slot selesai, lalu coba lagi.');
+        pollUntilConnected(pending.id);
       }
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -299,11 +356,11 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     const cookies = cookieText;
     setCookieText('');
     try {
-      let account = await s.client.importMuseCookies(pending.id, cookies);
-      if (account.status !== 'connected') account = await s.client.testMuseAccount(pending.id);
-      if (!finishIfConnected(account)) {
-        setError(account.lastError ?? 'Sesi belum terhubung. Periksa cookie yang ditempel lalu coba lagi.');
-        pollUntilConnected(account.id);
+      const started = await s.client.importMuseCookies(pending.id, cookies);
+      const account = started.status === 'verifying' ? await waitFinalStatus(pending.id) : started;
+      if (!account || !finishIfConnected(account)) {
+        setError(account?.lastError ?? 'Sesi belum terhubung. Periksa cookie yang ditempel lalu coba lagi.');
+        pollUntilConnected(pending.id);
       }
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -403,7 +460,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
             </Button>
             {busy && busySeconds >= 5 && (
               <span className="font-body text-body-sm text-on-surface-variant" role="status">
-                Server sedang memverifikasi sesi Muse — biasanya di bawah 1 menit, maksimal 2,5 menit.
+                Mengirim kode ke muse.ai…
               </span>
             )}
           </div>
@@ -417,6 +474,23 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
               Buat akun Muse baru untuk email ini
             </Button>
           )}
+        </>
+      )}
+      {step === 'verifying' && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant" role="status">
+            Memverifikasi sesi… Sesi Muse sudah tersimpan; server sedang membuktikannya lewat
+            browser (biasanya di bawah 1 menit, maksimal ±5 menit). Status di halaman ini
+            diperbarui otomatis — tidak perlu menunggu di sini.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" disabled={busy || pending?.status === 'verifying'} onClick={() => void reverify()}>
+              {pending?.status === 'verifying' ? 'Memverifikasi…' : 'Verifikasi ulang'}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => { setStep('idle'); setError(''); }}>
+              Login lewat browser
+            </Button>
+          </div>
         </>
       )}
       {step === 'native' && (
@@ -633,8 +707,10 @@ export function MuseAccountsSection() {
     try {
       const { baseUrl, token } = s.client.engineConnection();
       const cookies = await nativeLoginCookies(account.id, { engineUrl: baseUrl, token });
-      const imported = await s.client.importMuseSession(account.id, cookies);
-      setAccounts((list) => (list ?? []).map((x) => (x.id === imported.id ? imported : x)));
+      const started = await s.client.importMuseSession(account.id, cookies);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === started.id ? started : x)));
+      // Impor membalas 'verifying' segera; tunggu status final dulu.
+      const imported = started.status === 'verifying' ? ((await watchVerification(account.id)) ?? started) : started;
       if (imported.status === 'connected') {
         s.toast(`Akun "${imported.label}" terhubung sebagai otak agent.`, 'success');
         return;
@@ -642,9 +718,7 @@ export function MuseAccountsSection() {
       if (nativeProfileSyncAvailable() && window.confirm('Cookie sesi tidak diterima server. Sinkronkan profil browser aplikasi agar sesi terbawa utuh?')) {
         const { baseUrl, token } = s.client.engineConnection();
         await nativeProfileSync(account.id, baseUrl, token);
-        const list = await s.client.listMuseAccounts();
-        setAccounts(list);
-        const synced = list.find((x) => x.id === account.id);
+        const synced = await watchVerification(account.id);
         s.toast(synced?.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (synced?.lastError ?? 'Sesi belum terhubung.'), synced?.status === 'connected' ? 'success' : 'error');
         return;
       }
@@ -659,8 +733,12 @@ export function MuseAccountsSection() {
   const adopt = async (id: string) => {
     setBusyId(id);
     try {
-      const account = await s.client.adoptManualMuse(id);
+      let account = await s.client.adoptManualMuse(id);
       setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      if (account.status === 'verifying') {
+        s.toast('Memverifikasi sesi di latar belakang…', 'info');
+        account = (await watchVerification(id)) ?? account;
+      }
       if (account.status === 'connected') setOpenedLocalId(null);
       s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
     } catch (err) {
@@ -669,11 +747,27 @@ export function MuseAccountsSection() {
     } finally { setBusyId(null); }
   };
 
+  // Pantau akun 'verifying' sampai status final lalu beri toast hasil.
+  const watchVerification = async (id: string): Promise<MuseAccount | null> => {
+    for (let i = 0; i < 100; i++) {
+      const list = await s.client.listMuseAccounts().catch(() => null);
+      if (list) setAccounts(list);
+      const found = list?.find((a) => a.id === id) ?? null;
+      if (found && found.status !== 'verifying' && found.status !== 'connecting') return found;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return null;
+  };
+
   const testAccount = async (id: string) => {
     setBusyId(id);
     try {
-      const account = await s.client.testMuseAccount(id);
+      let account = await s.client.testMuseAccount(id);
       setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      if (account.status === 'verifying') {
+        s.toast('Memverifikasi sesi di latar belakang…', 'info');
+        account = (await watchVerification(id)) ?? account;
+      }
       s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -728,8 +822,12 @@ export function MuseAccountsSection() {
   const importCookie = async (id: string, cookies: string) => {
     setBusyId(id);
     try {
-      const account = await s.client.importMuseCookies(id, cookies);
+      let account = await s.client.importMuseCookies(id, cookies);
       setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      if (account.status === 'verifying') {
+        s.toast('Memverifikasi sesi di latar belakang…', 'info');
+        account = (await watchVerification(id)) ?? account;
+      }
       s.toast(account.status === 'connected' ? `Akun "${account.label}" terhubung sebagai otak agent.` : (account.lastError ?? 'Sesi belum terhubung.'), account.status === 'connected' ? 'success' : 'error');
     } catch (err) {
       const e = err as { message?: string; errorId?: string };
@@ -839,10 +937,21 @@ export function MuseAccountsSection() {
                   <Chip tone="primary">Sisa {a.quota.remainingTokens.toLocaleString('id-ID')} token</Chip>
                 )}
                 <span className="ml-auto flex flex-wrap items-center gap-2">
-                  {a.status !== 'connected' ? (
-                    <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile) || (a.network.mode === 'proxy' && !a.network.proxy.source)} onClick={() => void open(a.id)}>
-                      {busy ? 'Memproses…' : !a.manualOnly && loginAvailable && openedLocalId === a.id ? 'Saya sudah login' : 'Hubungkan'}
+                  {a.status === 'verifying' ? (
+                    <Button size="sm" variant="primary" disabled>
+                      Memverifikasi…
                     </Button>
+                  ) : a.status !== 'connected' ? (
+                    <>
+                      {!a.manualOnly && a.status === 'error' && (
+                        <Button size="sm" variant="primary" disabled={busy} onClick={() => void testAccount(a.id)}>
+                          <PlugZap size={13} aria-hidden /> {busy ? 'Memverifikasi…' : 'Verifikasi ulang'}
+                        </Button>
+                      )}
+                      <Button size="sm" variant={a.status === 'error' && !a.manualOnly ? 'ghost' : 'primary'} disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile) || (a.network.mode === 'proxy' && !a.network.proxy.source)} onClick={() => void open(a.id)}>
+                        {busy ? 'Memproses…' : !a.manualOnly && loginAvailable && openedLocalId === a.id ? 'Saya sudah login' : 'Hubungkan'}
+                      </Button>
+                    </>
                   ) : (
                     !a.manualOnly && (
                       <>
@@ -956,6 +1065,7 @@ export function MuseAccountsSection() {
 const MUSE_STATUS: Record<string, { label: string; tone: 'success' | 'warning' | 'error' | 'primary' | 'neutral' }> = {
   connected: { label: 'Terhubung', tone: 'success' },
   connecting: { label: 'Menghubungkan…', tone: 'primary' },
+  verifying: { label: 'Memverifikasi sesi…', tone: 'primary' },
   expired: { label: 'Sesi kedaluwarsa', tone: 'warning' },
   quota_exhausted: { label: 'Kuota habis', tone: 'error' },
   disconnected: { label: 'Belum terhubung', tone: 'neutral' },
