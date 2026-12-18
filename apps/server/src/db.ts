@@ -310,6 +310,11 @@ async function openPgDb(
   const db = new PgDb(pool, mode.dropOnClose ? schema : null);
   await runPgMigrations(db);
   await bootstrapTenancy(db, opts);
+  // Paritas SQLite: adopsi baris Muse lama + kolom leak-guard juga
+  // ditegakkan di PG (idempoten; migrasi PG baseline sudah membuat
+  // kolomnya, ini menjaga baris lama tanpa user_id tetap teradopsi).
+  await migrateMuseAccountsOwner(db);
+  await migrateMuseLeakGuard(db);
   await migrateMuseAttribution(db);
   return db;
 }
@@ -824,6 +829,13 @@ const WORKSPACE_TABLES = [
 ] as const;
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {
+  if (db.dialect === 'postgres') {
+    const rows = (await db.all(
+      'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?',
+      [table],
+    )) as { name: string }[];
+    return new Set(rows.map((r) => String(r.name)));
+  }
   const rows = (await db.all(`PRAGMA table_info(${table})`)) as { name: string }[];
   return new Set(rows.map((r) => String(r.name)));
 }
