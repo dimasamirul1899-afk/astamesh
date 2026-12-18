@@ -235,6 +235,22 @@ export function parsePublicHttpUrl(raw: string): URL {
   return url;
 }
 
+/**
+ * Lookup ter-pin untuk http(s).request. Node modern (autoSelectFamily)
+ * memanggil lookup dengan { all: true } dan mengharapkan array alamat;
+ * bentuk tunggal membuat net gagal "Invalid IP address: undefined".
+ */
+export function buildPinnedLookup(pinned: DnsAddress) {
+  return (
+    _hostname: string,
+    opts: { all?: boolean } | undefined,
+    cb: (err: Error | null, address: string | DnsAddress[], family?: number) => void,
+  ) => {
+    if (opts?.all) cb(null, [{ address: pinned.address, family: pinned.family }]);
+    else cb(null, pinned.address, pinned.family);
+  };
+}
+
 async function defaultPublicHttpRequest(url: URL, pinned: DnsAddress, timeoutMs: number): Promise<PublicHttpResponse> {
   const isHttps = url.protocol === 'https:';
   const requestFn = isHttps ? httpsRequest : httpRequest;
@@ -253,9 +269,7 @@ async function defaultPublicHttpRequest(url: URL, pinned: DnsAddress, timeoutMs:
           'user-agent': 'AstaMesh/0.19 (+https://mesh.astastore.id)',
         },
         // Pin hasil resolusi yang sudah divalidasi publik (anti DNS-rebinding).
-        lookup: (_hostname: string, _opts: unknown, cb: (err: Error | null, address: string, family: number) => void) => {
-          cb(null, pinned.address, pinned.family);
-        },
+        lookup: buildPinnedLookup(pinned),
         ...(isHttps ? { servername: url.hostname } : {}),
       },
       (res) => {

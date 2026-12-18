@@ -9,6 +9,7 @@ import type { Agent, BrainContext, Message, Room } from '@astamesh/core';
 import {
   AgentToolsService,
   buildDockerRunArgs,
+  buildPinnedLookup,
   consumeToolQuota,
   extractHtmlText,
   fetchPublicUrl,
@@ -130,6 +131,16 @@ describe('SSRF guard', () => {
       httpRequest: request,
     })).rejects.toThrow(/bukan alamat publik/);
     expect(called).toBe(false);
+  });
+
+  it('lookup ter-pin mendukung mode all (autoSelectFamily Node modern)', () => {
+    const lookup = buildPinnedLookup({ address: '93.184.216.34', family: 4 });
+    let single: unknown;
+    lookup('example.com', {}, (_err, address, family) => { single = [address, family]; });
+    expect(single).toEqual(['93.184.216.34', 4]);
+    let all: unknown;
+    lookup('example.com', { all: true }, (_err, address) => { all = address; });
+    expect(all).toEqual([{ address: '93.184.216.34', family: 4 }]);
   });
 
   it('redirect ke alamat privat ditolak pada hop berikutnya', async () => {
