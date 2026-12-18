@@ -439,6 +439,26 @@ export async function getMember(db: Db, roomId: string, agentId: string): Promis
   return row ? rowToMember(row) : null;
 }
 
+/** Beberapa anggota sekaligus dalam satu query (revalidasi kandidat routing). */
+export async function getMembersByIds(
+  db: Db,
+  roomId: string,
+  agentIds: string[],
+): Promise<Map<string, RoomMember>> {
+  const out = new Map<string, RoomMember>();
+  const unique = [...new Set(agentIds)];
+  if (unique.length === 0) return out;
+  const rows = (await db.all(
+    `SELECT * FROM room_members WHERE room_id = ? AND agent_id IN (${unique.map(() => '?').join(', ')})`,
+    [roomId, ...unique],
+  )) as Record<string, unknown>[];
+  for (const row of rows) {
+    const member = rowToMember(row);
+    out.set(member.agentId, member);
+  }
+  return out;
+}
+
 export async function listMembers(db: Db, roomId: string): Promise<RoomMember[]> {
   return (
     (await db.all('SELECT * FROM room_members WHERE room_id = ? ORDER BY joined_at', [roomId])) as Record<
@@ -661,28 +681,56 @@ export async function activeHandoffTargets(db: Db, roomId: string): Promise<stri
 
 /**
  * Masukan routing per pesan dalam satu query UNION: peserta stretch
- * (threadParticipants) + target handoff aktif (activeHandoffTargets).
+ * (threadParticipants) + target handoff aktif (activeHandoffTargets)
+ * + status kuota agen anggota (quotaExhausted). Kuota per agen tidak
+ * bergantung hasil routing, jadi dibaca untuk seluruh agen anggota
+ * dalam query yang sama — menghemat satu query per siklus routing
+ * dibanding quotaExhaustedMany terpisah. Semantik exhausted sama
+ * persis: snapshot terbaru, remaining <= 0, reset_at belum lewat.
  */
 export async function routingInputs(
   db: Db,
   roomId: string,
   stretchId: string | null,
-): Promise<{ participants: string[]; handoffTargets: string[] }> {
-  const rows = (await db.all(
-    `SELECT sender_id AS v, 'p' AS k FROM messages WHERE stretch_id = ?
+  agentIds: string[] = [],
+): Promise<{ participants: string[]; handoffTargets: string[]; quotaExhausted: Map<string, boolean> }> {
+  const uniqueAgents = [...new Set(agentIds)];
+  const quotaBranch =
+    uniqueAgents.length > 0
+      ? `
      UNION
-     SELECT h.to_agent AS v, 't' AS k FROM handoffs h
+     SELECT q.agent_id AS v, 'q' AS k, q.remaining AS n, q.reset_at AS t FROM quota_snapshots q
+       WHERE q.agent_id IN (${uniqueAgents.map(() => '?').join(', ')})
+         AND q.taken_at = (SELECT MAX(taken_at) FROM quota_snapshots WHERE agent_id = q.agent_id)`
+      : '';
+  const rows = (await db.all(
+    `SELECT sender_id AS v, 'p' AS k, NULL AS n, NULL AS t FROM messages WHERE stretch_id = ?
+     UNION
+     SELECT h.to_agent AS v, 't' AS k, NULL AS n, NULL AS t FROM handoffs h
        JOIN messages m ON m.id = h.message_id
-       WHERE m.room_id = ? AND h.status IN ('stored','delivered','acknowledged')`,
-    [stretchId ?? '', roomId],
-  )) as { v: string; k: string }[];
+       WHERE m.room_id = ? AND h.status IN ('stored','delivered','acknowledged')${quotaBranch}`,
+    [stretchId ?? '', roomId, ...uniqueAgents],
+  )) as { v: string; k: string; n: unknown; t: unknown }[];
   const participants: string[] = [];
   const handoffTargets: string[] = [];
+  const quotaExhausted = new Map<string, boolean>();
+  for (const id of uniqueAgents) quotaExhausted.set(id, false);
+  const quotaSeen = new Set<string>();
   for (const r of rows) {
     if (r.k === 'p') participants.push(String(r.v));
-    else handoffTargets.push(String(r.v));
+    else if (r.k === 't') handoffTargets.push(String(r.v));
+    else if (r.k === 'q') {
+      const agentId = String(r.v);
+      if (quotaSeen.has(agentId)) continue;
+      quotaSeen.add(agentId);
+      const remaining = r.n === null ? null : Number(r.n);
+      if (remaining === null) continue;
+      const resetAt = r.t === null ? null : String(r.t);
+      if (resetAt && Date.parse(resetAt) <= Date.now()) continue;
+      quotaExhausted.set(agentId, remaining <= 0);
+    }
   }
-  return { participants, handoffTargets };
+  return { participants, handoffTargets, quotaExhausted };
 }
 
 export async function recordRouting(

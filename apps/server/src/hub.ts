@@ -26,7 +26,7 @@ import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import type { AstacService } from './astac-link.js';
-import { estimateTokens, quotaExhaustedMany, release, reserve, settle } from './budget.js';
+import { estimateTokens, release, reserve, settle } from './budget.js';
 import { recordAgentUsage, splitUsage } from './agent-usage.js';
 import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
 import {
@@ -58,6 +58,7 @@ import {
   insertMessage,
   insertMessageTx,
   getMember,
+  getMembersByIds,
   listMembersWithAgents,
   recordRouting,
   roomHistory,
@@ -524,11 +525,16 @@ export class Hub implements ToolHost {
         ? routerMembers.filter((m) => audience.includes(m.agentId) || m.agentId === msg.senderId)
         : routerMembers;
 
-    const [replyToSenderId, { participants, handoffTargets }] = await Promise.all([
+    const [replyToSenderId, { participants, handoffTargets, quotaExhausted }] = await Promise.all([
       preload?.replyToSenderId !== undefined
         ? Promise.resolve(preload.replyToSenderId)
         : msg.replyTo ? getMessage(this.db, msg.replyTo).then((m) => m?.senderId ?? null) : Promise.resolve(null),
-      routingInputs(this.db, msg.roomId, msg.stretchId),
+      routingInputs(
+        this.db,
+        msg.roomId,
+        msg.stretchId,
+        scopedMembers.filter((m) => !m.isHuman).map((m) => m.agentId),
+      ),
     ]);
     const out = selectSpeakers({
       message: msg,
@@ -555,9 +561,10 @@ export class Hub implements ToolHost {
       // Anggota preload berasal dari routing pemicu (sebelum run
       // agent): buang kandidat yang sudah keluar/dijeda sejak itu.
       const queueIds = [...new Set([...chosen, ...candidates.map((c) => c.agentId)])];
+      const freshMembers = await getMembersByIds(this.db, msg.roomId, queueIds);
       const departed = new Set<string>();
       for (const id of queueIds) {
-        const m = await getMember(this.db, msg.roomId, id);
+        const m = freshMembers.get(id);
         if (!m || m.paused) departed.add(id);
       }
       if (departed.size > 0) {
@@ -579,9 +586,9 @@ export class Hub implements ToolHost {
 
     // Run chosen agents; on pass/error/quota, fall through to next candidates.
     const queue = [...chosen, ...candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
-    // Kuota seluruh antrean dalam satu query; agen kandidat diambil
-    // dari memberAgents yang sudah dimuat (tanpa getAgent ulang).
-    const exhausted = await quotaExhaustedMany(this.db, queue);
+    // Kuota sudah terbaca bersama routingInputs (satu query UNION);
+    // agen kandidat diambil dari memberAgents yang sudah dimuat.
+    const exhausted = quotaExhausted;
     let runs = 0;
     for (const agentId of queue) {
       if (r.stopRequested) break;
