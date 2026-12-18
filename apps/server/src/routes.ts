@@ -182,6 +182,7 @@ export interface ConnectorRouteService {
   test(id: string, workspaceId: string, userId: string): Promise<unknown>;
   whatsappStart(id: string, workspaceId: string, userId: string): Promise<unknown>;
   whatsappLogout(id: string, workspaceId: string, userId: string): Promise<unknown>;
+  whatsappStatus(id: string, workspaceId: string, userId: string): Promise<unknown>;
   whatsappSendTest(id: string, workspaceId: string, userId: string, input: { to: string; text: string }): Promise<unknown>;
   sendTest(id: string, workspaceId: string, userId: string, input: { chatId: string; text: string }): Promise<unknown>;
 }
@@ -334,6 +335,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.post('/api/connectors/:id/whatsapp/logout', { preHandler: sessionOnly }, async (req, reply) => {
     const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
     return (await reply.send(await connectorService.whatsappLogout((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
+  });
+  app.get('/api/connectors/:id/whatsapp/status', { preHandler: sessionOnly }, async (req, reply) => {
+    const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
+    return (await reply.send(await connectorService.whatsappStatus((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
   });
   app.post('/api/connectors/:id/whatsapp/send-test', { preHandler: sessionOnly }, async (req, reply) => {
     const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));

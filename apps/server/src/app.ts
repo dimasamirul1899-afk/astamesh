@@ -268,10 +268,10 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.setAttachmentsRoot(attachmentsDir);
   media.start();
   const connectorStore = new ConnectorStore(db);
-  const connectorSessionDir = opts.connectorSessionDir ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR ?? join(dirname(opts.dbPath === ':memory:' ? (process.env.TEMP ?? process.env.TMPDIR ?? '.') : opts.dbPath), 'connector-sessions');
+  const connectorSessionDir = opts.connectorSessionDir ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR ?? join(process.env.TEMP ?? process.env.TMPDIR ?? '.', 'astamesh-connector-sessions');
   mkdirSync(connectorSessionDir, { recursive: true });
-  const whatsapp = new StubWhatsAppAdapter();
-  const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp });
+  const whatsapp = new StubWhatsAppAdapter(connectorSessionDir);
+  const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp, sessionDir: connectorSessionDir });
   const connectorService: ConnectorRouteService = opts.connectorService ?? {
     list: (w, u) => connectorCore.list(w, u),
     kinds: () => Object.values(CONNECTOR_KINDS),
@@ -281,6 +281,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     test: (id, w, u) => connectorCore.test(id, w, u),
     whatsappStart: (id, w, u) => connectorCore.whatsappStart(id, w, u),
     whatsappLogout: (id, w, u) => connectorCore.whatsappLogout(id, w, u),
+    whatsappStatus: (id, w, u) => connectorCore.whatsappStatus(id, w, u),
     whatsappSendTest: (id, w, u, input) => connectorCore.whatsappSendTest(id, w, u, input),
     sendTest: (id, w, u, input) => connectorCore.sendTest(id, w, u, input),
   };

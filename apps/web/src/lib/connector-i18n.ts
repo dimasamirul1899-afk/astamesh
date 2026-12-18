@@ -8,7 +8,7 @@ const kindCopy: Record<ConnectorKind, Record<Locale, string>> = {
 };
 const statusCopy: Record<ConnectorStatus, Record<Locale, string>> = {
   disconnected: { id: 'Terputus', en: 'Disconnected' }, connecting: { id: 'Menghubungkan', en: 'Connecting' },
-  connected: { id: 'Terhubung', en: 'Connected' }, error: { id: 'Error', en: 'Error' },
+  pairing: { id: 'Menautkan', en: 'Pairing' }, connected: { id: 'Terhubung', en: 'Connected' }, error: { id: 'Error', en: 'Error' },
 };
 export function connectorKindLabel(kind: ConnectorKind, locale: Locale = 'id') { return kindCopy[kind][locale]; }
 export function connectorStatusLabel(status: ConnectorStatus, locale: Locale = 'id') { return statusCopy[status][locale]; }

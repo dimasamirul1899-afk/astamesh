@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectorKindLabel, connectorStatusLabel, connectorKinds, type ConnectorKind } from '../src/lib/connector-i18n';
-import { mapConnector, type Connector } from '../src/lib/api';
+import { createClient, mapConnector, type Connector } from '../src/lib/api';
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('connector web models', () => {
   it('exposes all v1 connector kinds with Indonesian and English copy', () => {
@@ -34,5 +36,22 @@ describe('connector web models', () => {
   it('keeps connector kind typing narrow', () => {
     const kind: ConnectorKind = 'whatsapp';
     expect(kind).toBe('whatsapp');
+  });
+
+  it('parses direct connector responses for create and WhatsApp lifecycle', async () => {
+    const responses = [
+      { id: 'c1', kind: 'whatsapp', label: 'WA', status: 'disconnected' },
+      { qr: 'data:image/png;base64,qr', status: 'connecting' },
+      { status: 'pairing' },
+      { status: 'connected' },
+      { status: 'disconnected' },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(responses.shift()), { status: 200 })));
+    const client = createClient({ baseUrl: 'http://engine.test', token: 't' });
+    await expect(client.createConnector('whatsapp', 'WA', { phone: '62812' })).resolves.toMatchObject({ id: 'c1' });
+    await expect(client.startWhatsAppConnector('c1')).resolves.toMatchObject({ qr: 'data:image/png;base64,qr', status: 'connecting' });
+    await expect(client.whatsappStatusConnector('c1')).resolves.toMatchObject({ status: 'pairing' });
+    await expect(client.whatsappStatusConnector('c1')).resolves.toMatchObject({ status: 'connected' });
+    await expect(client.logoutWhatsAppConnector('c1')).resolves.toMatchObject({ status: 'disconnected' });
   });
 });

@@ -5,7 +5,7 @@ import type {
 } from './types';
 
 export type ConnectorKind = 'whatsapp' | 'telegram_bot' | 'youtube' | 'github' | 'facebook_page';
-export type ConnectorStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export type ConnectorStatus = 'disconnected' | 'connecting' | 'pairing' | 'connected' | 'error';
 export interface ConnectorKindDefinition { kind: ConnectorKind; label: string; description: string; credentialFields: string[]; }
 export interface Connector {
   id: string; kind: ConnectorKind; label: string; status: ConnectorStatus;
@@ -16,7 +16,7 @@ export interface ConnectorCredentials { [key: string]: string; }
 export interface ConnectorTestResult { ok: boolean; summary?: string; status?: ConnectorStatus; }
 
 const connectorKinds = new Set<ConnectorKind>(['whatsapp', 'telegram_bot', 'youtube', 'github', 'facebook_page']);
-const connectorStatuses = new Set<ConnectorStatus>(['disconnected', 'connecting', 'connected', 'error']);
+const connectorStatuses = new Set<ConnectorStatus>(['disconnected', 'connecting', 'pairing', 'connected', 'error']);
 export function mapConnector(raw: Record<string, unknown>): Connector {
   return {
     id: typeof raw.id === 'string' ? raw.id : '',
@@ -356,6 +356,7 @@ export interface AstaClient {
   deleteConnector(id: string): Promise<void>;
   startWhatsAppConnector(id: string): Promise<Connector>;
   logoutWhatsAppConnector(id: string): Promise<Connector>;
+  whatsappStatusConnector(id: string): Promise<Connector>;
   sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult>;
   sendTelegramTest(id: string, chatId: string, text: string): Promise<ConnectorTestResult>;
   listAgents(): Promise<Agent[]>;
@@ -995,8 +996,8 @@ class EngineClient implements AstaClient {
   }
 
   async createConnector(kind: ConnectorKind, label: string, credentials: ConnectorCredentials): Promise<Connector> {
-    const r = await this.req<{ connector: Raw }>('/api/connectors', { method: 'POST', body: JSON.stringify({ kind, label, credentials }) });
-    return mapConnector(r.connector ?? {});
+    const r = await this.req<Raw>('/api/connectors', { method: 'POST', body: JSON.stringify({ kind, label, credentials }) });
+    return mapConnector(r);
   }
 
   async testConnector(id: string): Promise<ConnectorTestResult> {
@@ -1015,6 +1016,11 @@ class EngineClient implements AstaClient {
   async logoutWhatsAppConnector(id: string): Promise<Connector> {
     const r = await this.req<{ connector: Raw }>(`/api/connectors/${id}/whatsapp/logout`, { method: 'POST', body: '{}' });
     return mapConnector(r.connector ?? r as Raw);
+  }
+
+  async whatsappStatusConnector(id: string): Promise<Connector> {
+    const r = await this.req<Raw>(`/api/connectors/${id}/whatsapp/status`);
+    return mapConnector(r);
   }
 
   async sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult> {

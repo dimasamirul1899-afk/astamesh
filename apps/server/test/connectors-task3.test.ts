@@ -51,16 +51,19 @@ describe('connector task 3 contracts', () => {
     const adapters = createHttpAdapters(http);
     expect((await adapters.telegram_bot.test({ token: 'secret' }, {})).summary).toEqual({ username: 'bot' });
     expect((await adapters.youtube.test({ apiKey: 'secret' }, {})).summary).toEqual({ items: 1 });
-    expect((await adapters.github.test({ token: 'secret' }, {})).summary).toEqual({ login: 'octo' });
+    expect((await adapters.github.test({ token: 'secret' }, {})).summary).toEqual({ login: 'octo', publicRepos: 0 });
     expect((await adapters.facebook_page.test({ token: 'secret', pageId: 'p' }, {})).summary).toEqual({ name: 'Page' });
-    expect(http).toHaveBeenCalledTimes(4);
+    expect(http).toHaveBeenCalledTimes(5);
   });
 
-  it('keeps WhatsApp lifecycle behind a stub boundary', async () => {
+  it('keeps WhatsApp lifecycle behind a deterministic stub boundary', async () => {
     const adapter = new StubWhatsAppAdapter();
     expect((await adapter.start('c1')).qr).toMatch(/^data:image\/png;base64,/);
     expect(adapter.status('c1')).toBe('connecting');
     await expect(adapter.sendTest('c1', '62812', 'hai')).rejects.toThrow('belum terhubung');
+    expect(adapter.status('c1')).toBe('pairing');
+    expect(adapter.status('c1')).toBe('connected');
+    await expect(adapter.sendTest('c1', '62812', 'hai')).resolves.toMatchObject({ connected: true });
     await adapter.logout('c1');
     expect(adapter.status('c1')).toBe('disconnected');
   });
@@ -94,6 +97,8 @@ describe('connector task 3 contracts', () => {
   it('distinguishes timeout from upstream HTTP errors', async () => {
     const timeout = createHttpAdapters(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
     await expect(timeout.github.test({ token: 'x' }, {})).rejects.toThrow('Waktu tunggu layanan eksternal habis');
+    const timedOut = createHttpAdapters(async () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); });
+    await expect(timedOut.github.test({ token: 'x' }, {})).rejects.toThrow('Waktu tunggu layanan eksternal habis');
     const upstream = createHttpAdapters(async () => new Response('{}', { status: 503 }));
     await expect(upstream.github.test({ token: 'x' }, {})).rejects.toThrow('Layanan eksternal menolak permintaan');
   });
