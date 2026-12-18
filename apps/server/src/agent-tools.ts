@@ -18,6 +18,7 @@ import {
   type Attachment,
 } from './attachments.js';
 import { tx, type Db } from './db.js';
+import { codeRunSemaphoreFromEnv, RunSemaphore, SemaphoreBusyError } from './run-semaphore.js';
 
 export const AGENT_TOOL_NAMES = ['web.search', 'web.fetch', 'file.list', 'file.read', 'code.run'] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
@@ -67,6 +68,8 @@ export interface AgentToolsDeps {
   httpRequest?: PublicHttpRequest;
   dockerAvailable?: () => Promise<boolean>;
   dockerRun?: (language: CodeLanguage, code: string) => Promise<CodeRunResult>;
+  /** Gate konkurensi code.run (default dari env, maks 2 simultan). */
+  codeRunGate?: RunSemaphore;
   now?: () => Date;
 }
 
@@ -730,6 +733,9 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
 export class AgentToolsService {
   private attachmentsRoot: string | null;
   private dockerAvailableCache: Promise<boolean> | null = null;
+  /** Batas container code.run simultan: Docker adalah sumber daya
+   * terberat per run, jadi gate-nya lebih kecil dari gate run agent. */
+  private readonly codeRunGate: RunSemaphore;
 
   constructor(
     private readonly db: Db,
@@ -737,6 +743,7 @@ export class AgentToolsService {
     private readonly deps: AgentToolsDeps = {},
   ) {
     this.attachmentsRoot = attachmentsRoot;
+    this.codeRunGate = deps.codeRunGate ?? codeRunSemaphoreFromEnv();
   }
 
   setAttachmentsRoot(root: string | null): void {
@@ -891,11 +898,26 @@ export class AgentToolsService {
     if (!(await this.dockerAvailable())) {
       return { ok: true, result: { status: 'unavailable', message: 'eksekusi kode tidak tersedia di engine ini (Docker tidak ditemukan)' } };
     }
-    const denied = await this.consume(agent, room, 'code.run');
-    if (denied) return denied;
-    const result = this.deps.dockerRun
-      ? await this.deps.dockerRun(language, code)
-      : await defaultDockerRun(language, code);
-    return { ok: true, result };
+    // Gate diambil sebelum kuota dikonsumsi agar penolakan "sibuk"
+    // tidak membakar kuota harian pengguna.
+    let releaseGate: () => void;
+    try {
+      releaseGate = await this.codeRunGate.acquire();
+    } catch (err) {
+      if (err instanceof SemaphoreBusyError) {
+        return { ok: false, error: 'server sibuk: antrean eksekusi kode penuh, coba lagi sebentar lagi' };
+      }
+      throw err;
+    }
+    try {
+      const denied = await this.consume(agent, room, 'code.run');
+      if (denied) return denied;
+      const result = this.deps.dockerRun
+        ? await this.deps.dockerRun(language, code)
+        : await defaultDockerRun(language, code);
+      return { ok: true, result };
+    } finally {
+      releaseGate();
+    }
   }
 }

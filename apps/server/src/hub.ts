@@ -67,6 +67,7 @@ import {
   USER_AGENT_ID,
 } from './store.js';
 import { ToolGateway, type ToolHost } from './tools.js';
+import { agentRunSemaphoreFromEnv, RunSemaphore, SemaphoreBusyError } from './run-semaphore.js';
 import { resolveAttachmentsForBrain } from './attachments.js';
 import type { GenerateResult, MediaKind, MediaService } from './media.js';
 
@@ -133,6 +134,8 @@ export class Hub implements ToolHost {
     return this.media.generate({ workspaceId: room.workspaceId, roomId: room.id, senderId: agent.id, kind, prompt });
   }
   private queues = new Map<string, Promise<void>>();
+  /** Batas run agent simultan lintas ruang (antrean terbatas). */
+  private readonly runGate: RunSemaphore;
   private runtime = new Map<string, RoomRuntime>();
   /** Agents whose runs were canceled for deletion — suppress error noise. */
   private canceledAgents = new Set<string>();
@@ -146,7 +149,9 @@ export class Hub implements ToolHost {
     private geminiAccounts: GeminiAccountsManager | null = null,
     private astac: AstacService | null = null,
     private bus: EventBus | null = null,
+    runGate?: RunSemaphore,
   ) {
+    this.runGate = runGate ?? agentRunSemaphoreFromEnv();
     this.tools = new ToolGateway(db, emit, this);
     // Kontrol dari instance lain: hentikan rantai ruang / batalkan run
     // agent yang sedang berjalan di instance ini.
@@ -606,6 +611,11 @@ export class Hub implements ToolHost {
           r.passEndedStretchId = msg.stretchId ?? msg.id;
           break;
         }
+      } else if (outcome === 'server_busy') {
+        // Server penuh: kandidat berikutnya menghadapi antrean yang
+        // sama — berhenti untuk pemicu ini tanpa hukuman error.
+        (await updateAdmission(this.db, msg.id, agentId, 'skip', 'server_busy'));
+        break;
       } else if (outcome === 'stopped') {
         // B06: Stop pengguna mengakhiri rantai tanpa hukuman error/pass.
         (await updateAdmission(this.db, msg.id, agentId, 'skip', 'stopped'));
@@ -675,6 +685,43 @@ export class Hub implements ToolHost {
       return 'approval_pending';
     }
 
+    // Batas konkurensi global: slot diambil sebelum kerja berat
+    // (history/memory/reserve/brain). Antrean penuh/timeout → penolakan
+    // jujur ke user, bukan tumpukan tanpa batas; run berjalan tidak
+    // dibatalkan.
+    let releaseRun: () => void;
+    try {
+      releaseRun = await this.runGate.acquire();
+    } catch (err) {
+      if (err instanceof SemaphoreBusyError) {
+        (await this.postSystem(
+          room.id,
+          `${agent.displayName} tidak dijalankan: server sibuk, coba lagi sebentar lagi.`,
+          'error',
+          { agentId: agent.id },
+        ));
+        return 'server_busy';
+      }
+      throw err;
+    }
+    try {
+      // Stop pengguna yang tiba saat menunggu antrean: batalkan
+      // sebelum kerja berat dimulai.
+      if ((await this.rt(room.id)).stopRequested) return 'stopped';
+      return await this.runAgentBody(room, agent, trigger, passed, handoff);
+    } finally {
+      releaseRun();
+    }
+  }
+
+  private async runAgentBody(
+    room: Room,
+    agent: Agent,
+    trigger: Message,
+    passed: { members: RoomMember[]; memberAgents: Map<string, Agent> } | undefined,
+    handoff: Handoff | null,
+  ): Promise<'replied' | 'pass' | 'error' | string> {
+    const isHandoffTarget = handoff && handoff.toAgent === agent.id;
     const history = (await roomHistory(this.db, room.id, 30));
     // Scope-isolated memory: private rooms see only their own room
     // scope; approved Knowledge is shared with every room. Status
