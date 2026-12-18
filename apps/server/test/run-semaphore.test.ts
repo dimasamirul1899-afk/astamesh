@@ -88,7 +88,7 @@ describe('Hub: gate run global', () => {
             displayName: handle,
             brainType: 'mock',
             permissionLevel: 3,
-            brainConfig: { delayMs: 700, defaultReply: 'Siap.' },
+            brainConfig: { delayMs: 2500, defaultReply: 'Siap.' },
           },
         });
         expect(res.statusCode).toBe(201);
@@ -104,11 +104,19 @@ describe('Hub: gate run global', () => {
         expect(res.statusCode).toBe(201);
         return (res.json() as { room: { id: string } }).room.id;
       };
-      const roomA = await mkRoom('Ruang A', await mkAgent('botgatea'));
+      const agentA = await mkAgent('botgatea');
+      const roomA = await mkRoom('Ruang A', agentA);
       const roomB = await mkRoom('Ruang B', await mkAgent('botgateb'));
 
       await built.hub.postMessage(roomA, 'user', { kind: 'chat', text: 'halo A' });
-      await sleep(150); // run A memegang satu-satunya slot
+      // Tunggu run A benar-benar memegang slot (status busy), bukan
+      // tidur tetap: di PG/di bawah beban routing A bisa lebih lambat
+      // dari jeda tetap dan urutan slot terbalik.
+      for (let i = 0; i < 200; i++) {
+        const row = await built.db.get<{ status: string }>('SELECT status FROM agents WHERE id = ?', [agentA]);
+        if (row?.status === 'busy') break;
+        await sleep(50);
+      }
       await built.hub.postMessage(roomB, 'user', { kind: 'chat', text: 'halo B' });
       await built.hub.whenIdle();
 
