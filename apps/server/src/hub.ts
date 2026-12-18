@@ -57,6 +57,7 @@ import {
   getRoom,
   insertMessage,
   insertMessageTx,
+  getMember,
   listMembersWithAgents,
   recordRouting,
   roomHistory,
@@ -76,6 +77,12 @@ export const CIRCUIT_BREAKER_ERRORS = 5;
 export const MAX_SPEAKERS = 4;
 /** Two passes in a row end the stretch immediately. */
 export const PASS_BRAKE = 2;
+
+interface RoutingPreload {
+  members: RoomMember[];
+  memberAgents: Map<string, Agent>;
+  replyToSenderId?: string | null;
+}
 
 interface RoomRuntime {
   consecutiveErrors: number;
@@ -375,13 +382,13 @@ export class Hub implements ToolHost {
     return (await this.postMessage(roomId, agentId, { kind: 'chat', text }));
   }
 
-  private async maybeProcess(msg: Message): Promise<void> {
+  private async maybeProcess(msg: Message, preload?: RoutingPreload): Promise<void> {
     if (msg.audience !== null && msg.audience.length === 0) return; // state-only
     if (['tool_trace', 'error', 'approval_request', 'approval_result', 'system'].includes(msg.kind)) return;
     // DM: routing agent tidak pernah berjalan (tidak ada agen peserta).
     const room = (await this.room(msg.roomId));
     if (room?.kind === 'dm') return;
-    (await this.enqueue(msg.roomId, async () => (await this.processMessage(msg))));
+    (await this.enqueue(msg.roomId, async () => (await this.processMessage(msg, preload))));
   }
 
   private async postSystem(roomId: string, text: string, kind: MessageKind = 'system', meta: Record<string, unknown> = {}): Promise<Message> {
@@ -399,11 +406,11 @@ export class Hub implements ToolHost {
 
   // ---------- routing + runs ----------
 
-  private async processMessage(msg: Message): Promise<void> {
+  private async processMessage(msg: Message, preload?: RoutingPreload): Promise<void> {
     const r = (await this.rt(msg.roomId));
     r.processing = true;
     try {
-      await this.processMessageInner(msg);
+      await this.processMessageInner(msg, preload);
     } finally {
       r.processing = false;
       (await this.flushQueuedHandoffs(msg.roomId));
@@ -435,7 +442,7 @@ export class Hub implements ToolHost {
     (await this.emit({ type: 'member.paused', roomId, agentId, paused }));
   }
 
-  private async processMessageInner(msg: Message): Promise<void> {
+  private async processMessageInner(msg: Message, preload?: RoutingPreload): Promise<void> {
     const room = (await this.room(msg.roomId));
     if (!room) return;
     const r = (await this.rt(msg.roomId));
@@ -483,7 +490,10 @@ export class Hub implements ToolHost {
       return;
     }
 
-    const { members, memberAgents } = await listMembersWithAgents(this.db, msg.roomId);
+    // Balasan agent meneruskan anggota yang sudah dimuat routing
+    // pemicunya; kandidat terpilih tetap direvalidasi segar di bawah
+    // agar anggota yang keluar di tengah run tidak ikut ter-routing.
+    const { members, memberAgents } = preload ?? (await listMembersWithAgents(this.db, msg.roomId));
     const routerMembers = members
       .filter((m) => !m.paused) // B12: agen dijeda tidak dipilih router
       .map((m) => {
@@ -510,7 +520,9 @@ export class Hub implements ToolHost {
         : routerMembers;
 
     const [replyToSenderId, { participants, handoffTargets }] = await Promise.all([
-      msg.replyTo ? getMessage(this.db, msg.replyTo).then((m) => m?.senderId ?? null) : Promise.resolve(null),
+      preload?.replyToSenderId !== undefined
+        ? Promise.resolve(preload.replyToSenderId)
+        : msg.replyTo ? getMessage(this.db, msg.replyTo).then((m) => m?.senderId ?? null) : Promise.resolve(null),
       routingInputs(this.db, msg.roomId, msg.stretchId),
     ]);
     const out = selectSpeakers({
@@ -525,23 +537,43 @@ export class Hub implements ToolHost {
     });
 
     let chosen = out.chosen;
+    let candidates = out.candidates;
+    let admissions = out.admissions;
+    let moderatorOverrode = false;
     if (room.mode === 'moderator') {
       const lead = scopedMembers.find((m) => m.role === 'lead' && !m.isHuman);
       const mentioned = out.candidates.some((c) => c.reason === 'mention');
-      if (lead && !mentioned && msg.senderId !== lead.agentId) chosen = [lead.agentId];
+      if (lead && !mentioned && msg.senderId !== lead.agentId) { chosen = [lead.agentId]; moderatorOverrode = true; }
     }
 
-    (await recordRouting(this.db, msg.id, out.candidates, chosen, out.policyVersion, out.admissions));
+    if (preload) {
+      // Anggota preload berasal dari routing pemicu (sebelum run
+      // agent): buang kandidat yang sudah keluar/dijeda sejak itu.
+      const queueIds = [...new Set([...chosen, ...candidates.map((c) => c.agentId)])];
+      const departed = new Set<string>();
+      for (const id of queueIds) {
+        const m = await getMember(this.db, msg.roomId, id);
+        if (!m || m.paused) departed.add(id);
+      }
+      if (departed.size > 0) {
+        if (moderatorOverrode && chosen.some((id) => departed.has(id))) chosen = out.chosen;
+        chosen = chosen.filter((id) => !departed.has(id));
+        candidates = candidates.filter((c) => !departed.has(c.agentId));
+        admissions = admissions.filter((a) => !departed.has(a.agentId));
+      }
+    }
+
+    (await recordRouting(this.db, msg.id, candidates, chosen, out.policyVersion, admissions));
     (await this.emit({
             type: 'routing.decided',
             roomId: msg.roomId,
             messageId: msg.id,
-            candidates: out.candidates,
+            candidates,
             chosen,
           }));
 
     // Run chosen agents; on pass/error/quota, fall through to next candidates.
-    const queue = [...chosen, ...out.candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
+    const queue = [...chosen, ...candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
     // Kuota seluruh antrean dalam satu query; agen kandidat diambil
     // dari memberAgents yang sudah dimuat (tanpa getAgent ulang).
     const exhausted = await quotaExhaustedMany(this.db, queue);
@@ -883,7 +915,7 @@ export class Hub implements ToolHost {
     }
 
     (await emitDone('completed', reply.id));
-    (await this.maybeProcess(reply));
+    (await this.maybeProcess(reply, passed ? { members: passed.members, memberAgents: passed.memberAgents, replyToSenderId: trigger.senderId } : undefined));
     return 'replied';
   }
 

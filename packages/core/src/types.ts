@@ -107,6 +107,8 @@ export interface Room {
   kind?: 'room' | 'dm';
   /** Kunci pasangan DM ternormalisasi "userA:userB" (terurut); null untuk ruang biasa. */
   dmPairKey?: string | null;
+  /** Agent pemilik ruang pribadi; null untuk ruang bersama. Internal engine, tidak diserialisasi ke API. */
+  privateAgentId?: string | null;
   createdBy: string;
   createdAt: string;
 }

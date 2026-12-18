@@ -1274,6 +1274,7 @@ export function rowToRoom(r: Row): Room {
     hopLimit: typeof r.hop_limit === 'number' ? r.hop_limit : 3,
     kind: r.kind === 'dm' ? 'dm' : 'room',
     dmPairKey: sn(r.dm_pair_key),
+    privateAgentId: sn(r.private_agent_id),
     createdBy: s(r.created_by),
     createdAt: s(r.created_at),
   };

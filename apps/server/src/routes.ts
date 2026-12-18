@@ -394,7 +394,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   /** Serialisasi ruang untuk API: dmPairKey tidak keluar; DM membawa lawan bicara + izin kirim. */
   const serializeRoom = async (req: FastifyRequest, room: Room) => {
-    const { dmPairKey: _omit, ...rest } = room;
+    const { dmPairKey: _omit, privateAgentId: _omitPrivate, ...rest } = room;
     if (room.kind !== 'dm') return { ...rest, kind: 'room' as const };
     const access = await dmAccess(db, room, req.auth!.userId);
     return {
@@ -1823,7 +1823,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         ]);
         return {
           rooms: all.map((r) => {
-            const { dmPairKey: _omit, ...rest } = r;
+            const { dmPairKey: _omit, privateAgentId: _omitPrivate, ...rest } = r;
             if (r.kind !== 'dm') {
               return { ...rest, kind: 'room' as const, members: membersByRoom.get(r.id) ?? [] };
             }

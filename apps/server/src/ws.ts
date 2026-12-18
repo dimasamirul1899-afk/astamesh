@@ -14,6 +14,7 @@ import type { Hub } from './hub.js';
 import type { RemoteLoginManager } from './muse-remote-login.js';
 import type { RateLimiters } from './rate-limit.js';
 import { ensureRoomAccess, getAgent, getRoom, listAgents } from './store.js';
+import { getMembership } from './users.js';
 import { dmAccess } from './friends.js';
 
 interface Client {
@@ -220,9 +221,11 @@ export class WsHub {
       return;
     }
     const type = String(msg.type ?? '');
-    // Typing ephemeral memakai cache (keanggotaan ruang sudah dicek
-    // saat subscribe); aksi lain (subscribe/kirim pesan) segar.
-    if (!(await this.refreshAuth(client, type !== 'room.typing'))) return;
+    // Typing + kirim pesan memakai cache auth (invalidasi sesi
+    // menutup soket seketika; kirim pesan tetap memeriksa ruang dan
+    // akses ruang secara segar di handler-nya). Subscribe dan frame
+    // lain memakai auth segar.
+    if (!(await this.refreshAuth(client, type !== 'room.typing' && type !== 'message.send'))) return;
     if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
       console.log(`[ws-timing] refreshAuth ${Date.now() - t0}ms`);
     }
@@ -273,7 +276,14 @@ export class WsHub {
           (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
           return;
         }
-        if (client.auth.workspaceRole !== 'owner' && !(await ensureRoomAccess(this.db, msg.roomId, client.auth.agentId))) {
+        // Bypass owner untuk ruang pribadi bergantung peran: baca
+        // peran segar khusus jalur itu agar penurunan peran berlaku
+        // seketika meski auth koneksi memakai cache.
+        let role = client.auth.workspaceRole;
+        if (room.privateAgentId && role === 'owner') {
+          role = (await getMembership(this.db, client.auth.workspaceId, client.auth.userId))?.role ?? 'member';
+        }
+        if (role !== 'owner' && !(await ensureRoomAccess(this.db, msg.roomId, client.auth.agentId))) {
           (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'Ruang pribadi agent lain — kamu bukan pesertanya.' }));
           return;
         }
