@@ -169,11 +169,15 @@ export function PassGroupLine({ messages }: { messages: Message[] }) {
 }
 
 export const MessageItem = memo(function MessageItem({
-  message, onHandoff, hop,
+  message, onHandoff, hop, groupStart = true, groupEnd = true,
 }: {
   message: Message;
   onHandoff: (m: Message) => void;
   hop?: number;
+  /** Awal grup pengirim: avatar + nama ditampilkan. */
+  groupStart?: boolean;
+  /** Akhir grup pengirim: cap waktu grup ditampilkan. */
+  groupEnd?: boolean;
 }) {
   const s = useStore();
   const [copied, setCopied] = useState(false);
@@ -241,34 +245,42 @@ export const MessageItem = memo(function MessageItem({
     return <TaskUpdateCard message={message} />;
   }
 
+  // Pesan sendiri: gelembung rata kanan warna aksen. Tanpa avatar/nama
+  // (sudah jelas pengirimnya); cap waktu + status kirim di akhir grup.
   if (isMe) {
     const sourceMsg = message.kind === 'handoff' && message.replyTo
       ? s.messages.find((m) => m.id === message.replyTo)
       : undefined;
+    const showMeta = groupEnd || message.sendState === 'queued' || message.sendState === 'failed';
     return (
-      <article className="glass-flat flex items-start gap-3 rounded-lg p-4" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
-        <Avatar agent={sender} size={32} />
-        <div className="min-w-0 flex-1">
-          <p className="flex items-baseline gap-2">
-            <span className="font-label text-label-lg text-on-surface">{sender?.displayName ?? 'Anda'}</span>
-            <span className="font-mono text-mono-sm text-on-surface-variant tnum">{fmtTime(message.createdAt)}</span>
-          </p>
+      <div className="flex flex-col items-end" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}>
+        <article
+          aria-label="Pesan Anda"
+          className={cx(
+            'bubble-own max-w-[82%] rounded-2xl px-3.5 py-2.5 shadow-[var(--shadow-card)] md:max-w-[70%]',
+            groupStart && 'rounded-tr-md',
+            groupEnd && 'rounded-br-md',
+          )}
+        >
           {sourceMsg && (
-            <p className="mt-0.5 truncate font-body text-body-sm text-on-surface-variant">
+            <p className="mb-1 truncate font-body text-body-sm opacity-80">
               dari pesan: {sourceMsg.text.slice(0, 120)}{sourceMsg.text.length > 120 ? '…' : ''}
             </p>
           )}
-          <div className="mt-0.5">
-            <MarkdownText text={message.text} />
-          </div>
+          <MarkdownText text={message.text} />
           <AttachmentList attachments={message.attachments} />
-          {(message.sendState === 'queued' || message.sendState === 'failed') && (
-            <p className={cx('mt-0.5 font-label text-label-sm', message.sendState === 'failed' ? 'text-error' : 'text-on-surface-variant')}>
-              {message.sendState === 'queued' ? 'Antre terkirim' : 'Gagal terkirim'}
-            </p>
-          )}
-        </div>
-      </article>
+        </article>
+        {showMeta && (
+          <p className="mt-1 flex items-center gap-1.5 pr-1 font-mono text-mono-sm text-on-surface-variant">
+            <span className="tnum">{fmtTime(message.createdAt)}</span>
+            {message.sendState === 'queued' && <span className="font-label">· Antre terkirim</span>}
+            {message.sendState === 'failed' && <span className="font-label text-error">· Gagal terkirim</span>}
+            {message.sendState === 'sent' && (
+              <span className="inline-flex items-center gap-0.5 font-label"><Check size={12} aria-hidden /> Terkirim</span>
+            )}
+          </p>
+        )}
+      </div>
     );
   }
 
@@ -277,67 +289,78 @@ export const MessageItem = memo(function MessageItem({
   const handoffSource = message.kind === 'handoff' && message.replyTo
     ? s.messages.find((m) => m.id === message.replyTo)
     : undefined;
+  const isAgentSender = Boolean(sender && sender.kind !== 'human');
+  const senderName = dmLabel ?? actorDisplayLabel(message.senderId, sender);
 
+  // Pesan lawan bicara: gelembung rata kiri warna netral; avatar + nama
+  // hanya di awal grup, cap waktu di akhir grup. Agent dibedakan oleh
+  // nama berwarna + handle + jejak alat; manusia nama polos.
   return (
-    <article
-      className="glass-flat flex flex-col gap-3 rounded-lg border-l-2 p-4"
-      style={{
-        contentVisibility: 'auto',
-        containIntrinsicSize: 'auto 96px',
-        borderLeftColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
-      }}
-      aria-label={`Pesan dari ${dmLabel ?? sender?.displayName ?? (deletedAuthor ? 'agent terhapus' : 'agent')}`}
+    <div
+      className="flex items-start gap-2.5"
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 96px' }}
     >
-      {message.toolTraces && message.toolTraces.length > 0 && (
-        <TraceGroup traces={message.toolTraces} color={color} />
-      )}
-
-      <div className="flex items-start gap-3">
-        {dmLabel && !sender ? (
+      {groupStart ? (
+        dmLabel && !sender ? (
           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-container font-label text-label-lg text-on-primary-container" aria-hidden>
             {dmLabel.trim().charAt(0).toUpperCase() || '?'}
           </span>
         ) : (
           <Avatar agent={sender} size={32} />
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <p className="flex flex-wrap items-baseline gap-2">
-              <span className="font-label text-label-lg" style={{ color }}>{dmLabel ?? actorDisplayLabel(message.senderId, sender)}</span>
-              <span className="font-mono text-mono-sm text-on-surface-variant">
-                {sender ? <>{sender.handle} · </> : null}<span className="tnum">{fmtTime(message.createdAt)}</span>
-              </span>
-            </p>
-            {message.streaming && (
-              <span className="inline-flex shrink-0 items-center gap-1.5 text-primary" role="status">
-                <Loader2 size={14} className="animate-spin" aria-hidden />
-                <span className="font-mono text-mono-sm tnum">
-                  {stateLabel ? `${stateLabel.charAt(0).toUpperCase()}${stateLabel.slice(1)}` : 'Menulis'} · {elapsed.toFixed(1).replace('.', ',')} dtk
-                </span>
-              </span>
+        )
+      ) : (
+        <span className="w-8 shrink-0" aria-hidden />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col items-start">
+        {groupStart && (
+          <p className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1">
+            <span
+              className={cx('font-label text-label-lg', !isAgentSender && 'text-on-surface')}
+              style={isAgentSender ? { color } : undefined}
+            >
+              {senderName}
+            </span>
+            {isAgentSender && sender && (
+              <span className="font-mono text-mono-sm text-on-surface-variant">{sender.handle}</span>
             )}
-          </div>
+            {deletedAuthor && !dmLabel && <span className="font-label text-label-sm text-on-surface-variant">(agent terhapus)</span>}
+          </p>
+        )}
 
+        {message.toolTraces && message.toolTraces.length > 0 && (
+          <div className="mb-1.5 w-full max-w-[82%] md:max-w-[70%]">
+            <TraceGroup traces={message.toolTraces} color={color} />
+          </div>
+        )}
+
+        <article
+          aria-label={`Pesan dari ${senderName}`}
+          className={cx(
+            'max-w-[82%] rounded-2xl bg-surface-container px-3.5 py-2.5 md:max-w-[70%]',
+            groupStart && 'rounded-tl-md',
+            groupEnd && 'rounded-bl-md',
+            isAgentSender && 'border-l-2',
+          )}
+          style={isAgentSender ? { borderLeftColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)` } : undefined}
+        >
           {message.text && (
-            <div className="mt-1" aria-live={message.streaming ? 'polite' : undefined}>
+            <div aria-live={message.streaming ? 'polite' : undefined}>
               <MarkdownText text={message.text} />
               {message.streaming && <span className="stream-caret" aria-hidden />}
             </div>
           )}
           <AttachmentList attachments={message.attachments} />
           {message.streaming && !message.text && (
-            <p className="mt-1 flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">
+            <p className="flex items-center gap-2 font-body text-body-sm text-on-surface-variant" role="status">
               <span className="pulse-dot inline-block h-2 w-2 rounded-full" style={{ background: color }} aria-hidden />
-              {sender?.displayName} sedang {stateLabel || 'bekerja'}…
+              {senderName} sedang {stateLabel || 'bekerja'}…
             </p>
           )}
-
           {handoffSource && (
             <p className="mt-1 truncate font-body text-body-sm text-on-surface-variant">
               dari pesan: {handoffSource.text.slice(0, 120)}{handoffSource.text.length > 120 ? '…' : ''}
             </p>
           )}
-
           {message.kind === 'handoff' && message.handoffTo && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 glass-flat rounded-md px-3 py-2">
               <span className="flex min-w-0 items-center gap-2">
@@ -352,32 +375,48 @@ export const MessageItem = memo(function MessageItem({
               <Chip tone="success"><Check size={12} aria-hidden /> Diterima</Chip>
             </div>
           )}
+        </article>
 
-          {!message.streaming && message.text && (
-            <div className="mt-1 flex flex-wrap items-center gap-1 pt-1 opacity-0 transition-opacity duration-[var(--motion-state)] focus-within:opacity-100 hover:opacity-100 max-md:opacity-100">
-              <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
-              </button>
-              {sender && (
-                <>
-                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                    <RotateCcw size={14} aria-hidden /> Coba Ulang
-                  </button>
-                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                    <Shuffle size={14} aria-hidden /> Buat Variasi
-                  </button>
-                  <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
-                    <Play size={14} aria-hidden /> Lanjutkan
-                  </button>
-                </>
-              )}
+        {(groupEnd || message.streaming) && (
+          <p className="mt-1 flex items-center gap-2 pl-1 font-mono text-mono-sm text-on-surface-variant">
+            <span className="tnum">{fmtTime(message.createdAt)}</span>
+            {message.streaming && (
+              <span className="inline-flex items-center gap-1.5 text-primary" role="status">
+                <Loader2 size={13} className="animate-spin" aria-hidden />
+                <span className="tnum">
+                  {stateLabel ? `${stateLabel.charAt(0).toUpperCase()}${stateLabel.slice(1)}` : 'Menulis'} · {elapsed.toFixed(1).replace('.', ',')} dtk
+                </span>
+              </span>
+            )}
+          </p>
+        )}
+
+        {!message.streaming && message.text && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-1 opacity-0 transition-opacity duration-[var(--motion-state)] focus-within:opacity-100 hover:opacity-100 max-md:opacity-100">
+            <button type="button" onClick={copy} aria-label="Salin pesan" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+              {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? 'Tersalin' : 'Salin'}
+            </button>
+            {sender && isAgentSender && (
+              <>
+                <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} ulangi jawaban terakhir`)} aria-label="Coba ulang jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                  <RotateCcw size={14} aria-hidden /> Coba Ulang
+                </button>
+                <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} buat variasi jawaban lain`)} aria-label="Buat variasi jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                  <Shuffle size={14} aria-hidden /> Buat Variasi
+                </button>
+                <button type="button" onClick={() => void s.sendMessage(`@${sender.handle.slice(1)} lanjutkan`)} aria-label="Lanjutkan jawaban" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
+                  <Play size={14} aria-hidden /> Lanjutkan
+                </button>
+              </>
+            )}
+            {isAgentSender && (
               <button type="button" onClick={() => onHandoff(message)} aria-label="Handoff ke agent lain" className="inline-flex cursor-pointer items-center gap-1 rounded-xs px-2 py-1 font-label text-label-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface max-md:min-h-10 max-md:px-2.5">
                 <ArrowRightLeft size={14} aria-hidden /> Handoff
               </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
-    </article>
+    </div>
   );
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowDown, Loader2, MessagesSquare } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { computeWindow, isNearBottom, shouldFollowToBottom } from '../lib/scroll';
+import { computeGroupFlags } from '../lib/chat-groups';
 import { MessageItem, PassGroupLine, TraceGroup, isPassMessage } from './MessageItem';
 import { Composer } from './Composer';
 import { ApprovalCard } from './ApprovalCard';
@@ -102,6 +103,9 @@ export function ChatView() {
     }
     return map;
   }, [roomMessages]);
+  // Bendera grup gelembung (awal/akhir grup + pemisah tanggal) dari
+  // daftar penuh ruang, bukan hanya jendela yang sedang dirender.
+  const groupFlags = useMemo(() => computeGroupFlags(roomMessages), [roomMessages]);
   const pendingApprovals = s.approvals.filter((a) => a.roomId === roomId && a.status === 'pending');
   const workingAgents = s.agents.filter(
     (a) => (a.aiState === 'thinking' || a.aiState === 'tool-calling') && s.rooms.find((r) => r.id === roomId)?.memberIds.includes(a.id),
@@ -259,15 +263,27 @@ export function ChatView() {
                 </div>
               )}
               {win.topSpacer > 0 && <div style={{ height: win.topSpacer }} aria-hidden />}
-              {windowItems.map((item) => (
-                <div key={itemKey(item)} ref={measure(itemKey(item))} className="pb-5">
-                  {item.type === 'pass'
-                    ? <PassGroupLine messages={item.ms} />
-                    : item.type === 'traces'
-                      ? <TraceGroup traces={item.ms.flatMap((m) => m.toolTraces ?? [])} color={agentColor(s.agentById(item.ms[0].senderId))} />
-                      : <MessageItem message={item.m} onHandoff={handoff} hop={hopByMessage.get(item.m.id)} />}
-                </div>
-              ))}
+              {windowItems.map((item) => {
+                const flags = item.type === 'message' ? groupFlags.get(item.m.id) : undefined;
+                // Jarak dalam grup rapat; antar grup lega.
+                const pad = item.type === 'message' && flags && !flags.groupEnd ? 'pb-1.5' : 'pb-5';
+                return (
+                  <div key={itemKey(item)} ref={measure(itemKey(item))} className={pad}>
+                    {flags?.dateSeparator && (
+                      <div className="flex items-center gap-3 pb-4" role="separator" aria-label={flags.dateSeparator}>
+                        <span className="h-px flex-1 bg-outline-variant" aria-hidden />
+                        <span className="rounded-full bg-surface-container px-3 py-1 font-label text-label-sm text-on-surface-variant">{flags.dateSeparator}</span>
+                        <span className="h-px flex-1 bg-outline-variant" aria-hidden />
+                      </div>
+                    )}
+                    {item.type === 'pass'
+                      ? <PassGroupLine messages={item.ms} />
+                      : item.type === 'traces'
+                        ? <TraceGroup traces={item.ms.flatMap((m) => m.toolTraces ?? [])} color={agentColor(s.agentById(item.ms[0].senderId))} />
+                        : <MessageItem message={item.m} onHandoff={handoff} hop={hopByMessage.get(item.m.id)} groupStart={flags?.groupStart ?? true} groupEnd={flags?.groupEnd ?? true} />}
+                  </div>
+                );
+              })}
               {win.bottomSpacer > 0 && <div style={{ height: win.bottomSpacer }} aria-hidden />}
               {pendingApprovals.map((a) => <div key={a.id} className="pb-5"><ApprovalCard approval={a} /></div>)}
               {workingAgents.map((a) => (

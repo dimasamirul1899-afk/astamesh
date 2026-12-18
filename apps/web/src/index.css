@@ -335,6 +335,44 @@ body {
 .tnum { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); }
 
+/* Gelembung pesan sendiri: aksen primary, teks on-primary. Isi
+   Markdown mewarisi warna gelembung (kelas warna bawaannya ditimpa
+   agar tetap terbaca di atas aksen, terang maupun gelap). */
+.bubble-own {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.bubble-own div,
+.bubble-own p,
+.bubble-own li,
+.bubble-own span { color: inherit; }
+.bubble-own a { color: var(--on-primary); }
+.bubble-own code {
+  background: color-mix(in srgb, var(--on-primary) 20%, transparent);
+  color: var(--on-primary);
+}
+.bubble-own blockquote {
+  color: color-mix(in srgb, var(--on-primary) 88%, transparent);
+  border-color: color-mix(in srgb, var(--on-primary) 55%, transparent);
+}
+.bubble-own hr { border-color: color-mix(in srgb, var(--on-primary) 40%, transparent); }
+.bubble-own th {
+  background: color-mix(in srgb, var(--on-primary) 16%, transparent);
+}
+.bubble-own th,
+.bubble-own td { border-color: color-mix(in srgb, var(--on-primary) 38%, transparent); }
+.bubble-own pre { color: var(--on-primary); }
+.bubble-own .bg-surface-container {
+  background: color-mix(in srgb, var(--on-primary) 14%, transparent);
+}
+.bubble-own .border-outline-variant {
+  border-color: color-mix(in srgb, var(--on-primary) 35%, transparent);
+}
+.bubble-own .astamesh-mention {
+  color: var(--on-primary) !important;
+  text-decoration: underline;
+}
+
 /* ---------- Layout responsif penuh ----------
    Kolom pesan fluid: melebar mengikuti ruang tengah, batas baca
    naik per breakpoint agar layar lebar tidak menyisakan area kosong. */
