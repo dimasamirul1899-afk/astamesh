@@ -4,6 +4,34 @@ import type {
   Agent, Approval, ContextItem, Device, DeviceExec, GeminiCliAccount, GeminiCliStatus, GeminiCliTestResult, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, MuseAccount, ProxyProfile, ProxyProfileInput, Room, StreamEvent, Task, UsageHistory, UsageSummary, WorkspaceMember,
 } from './types';
 
+export type ConnectorKind = 'whatsapp' | 'telegram_bot' | 'youtube' | 'github' | 'facebook_page';
+export type ConnectorStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export interface ConnectorKindDefinition { kind: ConnectorKind; label: string; description: string; credentialFields: string[]; }
+export interface Connector {
+  id: string; kind: ConnectorKind; label: string; status: ConnectorStatus;
+  hasCredentials: boolean; lastError: string | null; lastCheckedAt: string | null;
+  createdAt: string; config: Record<string, unknown>; qr?: string | null;
+}
+export interface ConnectorCredentials { [key: string]: string; }
+export interface ConnectorTestResult { ok: boolean; summary?: string; status?: ConnectorStatus; }
+
+const connectorKinds = new Set<ConnectorKind>(['whatsapp', 'telegram_bot', 'youtube', 'github', 'facebook_page']);
+const connectorStatuses = new Set<ConnectorStatus>(['disconnected', 'connecting', 'connected', 'error']);
+export function mapConnector(raw: Record<string, unknown>): Connector {
+  return {
+    id: typeof raw.id === 'string' ? raw.id : '',
+    kind: connectorKinds.has(raw.kind as ConnectorKind) ? raw.kind as ConnectorKind : 'github',
+    label: typeof raw.label === 'string' ? raw.label : '',
+    status: connectorStatuses.has(raw.status as ConnectorStatus) ? raw.status as ConnectorStatus : 'disconnected',
+    hasCredentials: raw.hasCredentials === true,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+    lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
+    config: typeof raw.config === 'object' && raw.config !== null ? raw.config as Record<string, unknown> : {},
+    qr: typeof raw.qr === 'string' ? raw.qr : null,
+  };
+}
+
 export interface MuseLoginConfig {
   manualLoginAvailable: boolean;
   hasDefaultVpn: boolean;
@@ -321,6 +349,14 @@ export interface AstaClient {
   updateProfile(displayName: string): Promise<MeInfo>;
   changePassword(currentPassword: string, newPassword: string): Promise<void>;
   resendVerification(): Promise<{ alreadyVerified: boolean }>;
+  listConnectorKinds(): Promise<ConnectorKindDefinition[]>;
+  listConnectors(): Promise<Connector[]>;
+  createConnector(kind: ConnectorKind, label: string, credentials: ConnectorCredentials): Promise<Connector>;
+  testConnector(id: string): Promise<ConnectorTestResult>;
+  deleteConnector(id: string): Promise<void>;
+  startWhatsAppConnector(id: string): Promise<Connector>;
+  logoutWhatsAppConnector(id: string): Promise<Connector>;
+  sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
@@ -945,6 +981,43 @@ class EngineClient implements AstaClient {
 
   async renameWorkspace(workspaceId: string, name: string): Promise<void> {
     await this.req(`/api/workspaces/${workspaceId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+  }
+
+  async listConnectorKinds(): Promise<ConnectorKindDefinition[]> {
+    const r = await this.req<{ kinds: ConnectorKindDefinition[] }>('/api/connectors/kinds');
+    return Array.isArray(r.kinds) ? r.kinds : [];
+  }
+
+  async listConnectors(): Promise<Connector[]> {
+    const r = await this.req<{ connectors: Raw[] }>('/api/connectors');
+    return Array.isArray(r.connectors) ? r.connectors.map(mapConnector) : [];
+  }
+
+  async createConnector(kind: ConnectorKind, label: string, credentials: ConnectorCredentials): Promise<Connector> {
+    const r = await this.req<{ connector: Raw }>('/api/connectors', { method: 'POST', body: JSON.stringify({ kind, label, credentials }) });
+    return mapConnector(r.connector ?? {});
+  }
+
+  async testConnector(id: string): Promise<ConnectorTestResult> {
+    return this.req<ConnectorTestResult>(`/api/connectors/${id}/test`, { method: 'POST', body: '{}' });
+  }
+
+  async deleteConnector(id: string): Promise<void> {
+    await this.req(`/api/connectors/${id}`, { method: 'DELETE' });
+  }
+
+  async startWhatsAppConnector(id: string): Promise<Connector> {
+    const r = await this.req<{ connector: Raw }>(`/api/connectors/${id}/whatsapp/start`, { method: 'POST', body: '{}' });
+    return mapConnector(r.connector ?? r as Raw);
+  }
+
+  async logoutWhatsAppConnector(id: string): Promise<Connector> {
+    const r = await this.req<{ connector: Raw }>(`/api/connectors/${id}/whatsapp/logout`, { method: 'POST', body: '{}' });
+    return mapConnector(r.connector ?? r as Raw);
+  }
+
+  async sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult> {
+    return this.req<ConnectorTestResult>(`/api/connectors/${id}/whatsapp/send-test`, { method: 'POST', body: JSON.stringify({ to, text }) });
   }
 
   async listMembers(workspaceId: string): Promise<WorkspaceMember[]> {

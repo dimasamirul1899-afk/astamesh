@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
+import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig, type Connector } from './api';
 import type { Agent, Approval, ContextItem, Device, DeviceExec, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
-export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery' | 'marketplace' | 'topup';
+export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery' | 'connectors' | 'marketplace' | 'topup';
 export type ThemePref = 'light' | 'dark' | 'system';
 
 interface Toast { id: string; text: string; tone: 'info' | 'error' | 'success'; errorId?: string }
@@ -95,6 +95,9 @@ interface Store {
   setMe: (m: MeInfo) => void;
   refreshMe: () => Promise<void>;
   resendVerification: () => Promise<{ alreadyVerified: boolean }>;
+  connectors: Connector[];
+  refreshConnectors: () => Promise<void>;
+  setConnectors: (connectors: Connector[]) => void;
   agentById: (id: string) => Agent | undefined;
 }
 
@@ -162,6 +165,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [connectors, setConnectors] = useState<Connector[]>([]);
   const [deviceExecs, setDeviceExecs] = useState<DeviceExec[]>([]);
   const [activeRoomId, setActiveRoomIdState] = useState<string | null>(null);
   const [view, setView] = useState<View>('chat');
@@ -173,6 +177,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePref>(() => (localStorage.getItem('astamesh.theme') as ThemePref) || 'system');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [queuedCount, setQueuedCount] = useState(0);
+  const refreshConnectors = useCallback(async () => { setConnectors(await client.listConnectors()); }, [client]);
   const [me, setMeState] = useState<MeInfo | null>(null);
   const meRef = useRef<MeInfo | null>(null);
   meRef.current = me;
@@ -868,13 +873,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     client, connection, setConnection, connected, online, loading, loadError,
     retryLoad: () => void loadAll(client),
     agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage,
-    devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec,
+    devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, connectors, refreshConnectors, setConnectors,
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
     sendMessage, sendMessageWithFiles, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, connectors, refreshConnectors, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
