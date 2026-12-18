@@ -103,6 +103,10 @@ export interface Room {
   groupMode: GroupMode;
   /** Max consecutive agent turns in one chat stretch (1–20, default 3). */
   hopLimit: number;
+  /** v0.22.0: 'room' = ruang workspace; 'dm' = chat pribadi antar pengguna (tanpa agent). */
+  kind?: 'room' | 'dm';
+  /** Kunci pasangan DM ternormalisasi "userA:userB" (terurut); null untuk ruang biasa. */
+  dmPairKey?: string | null;
   createdBy: string;
   createdAt: string;
 }

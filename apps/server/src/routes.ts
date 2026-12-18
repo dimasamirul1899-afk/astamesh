@@ -2,6 +2,8 @@ import type { MarketplaceService } from './marketplace.js';
 import { registerMarketplaceRoutes, commerceInternalGuard } from './marketplace-routes.js';
 import type { WalletService } from './wallet.js';
 import { registerWalletRoutes } from './wallet-routes.js';
+import { registerFriendsRoutes } from './friends-routes.js';
+import { dmAccess, dmPeerInfo, listDmRoomsForUser } from './friends.js';
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
 import { registerDownloadRoutes } from './downloads.js';
@@ -108,6 +110,7 @@ import {
   getAgentInWorkspace,
   ensureRoomAccess,
   getMember,
+  getRoom,
   getRoomInWorkspace,
   listAgents,
   listMembers,
@@ -290,6 +293,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   registerMarketplaceRoutes(app, { marketplace: deps.marketplace, sessionOnly, ownerOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()), hub });
   registerWalletRoutes(app, { wallet: deps.wallet, sessionOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()) });
+  registerFriendsRoutes(app, { db, sessionOnly, hub });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
 
@@ -366,7 +370,34 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
   const roomInWs = async (req: FastifyRequest, id: string): Promise<Room | null> =>
     (await getRoomInWorkspace(db, req.auth!.workspaceId, id));
-  (await registerAttachmentRoutes(app, { db, root: deps.attachmentsDir, authGuard, roomInWs, fail }));
+
+  // Akses chat: ruang workspace seperti biasa; ruang DM (workspace_id
+  // NULL) boleh dibaca pasangan DM-nya lintas workspace. Jalur non-chat
+  // (tugas, member, pengaturan) tetap memakai roomInWs sehingga DM
+  // tidak bisa diberi agen/tugas lewat API ruang.
+  const roomForChat = async (req: FastifyRequest, id: string): Promise<Room | null> => {
+    const room = await getRoom(db, id);
+    if (!room) return null;
+    if (room.kind === 'dm') {
+      return (await dmAccess(db, room, req.auth!.userId)) ? room : null;
+    }
+    return room.workspaceId === req.auth!.workspaceId ? room : null;
+  };
+
+  /** Serialisasi ruang untuk API: dmPairKey tidak keluar; DM membawa lawan bicara + izin kirim. */
+  const serializeRoom = async (req: FastifyRequest, room: Room) => {
+    const { dmPairKey: _omit, ...rest } = room;
+    if (room.kind !== 'dm') return { ...rest, kind: 'room' as const };
+    const access = await dmAccess(db, room, req.auth!.userId);
+    return {
+      ...rest,
+      kind: 'dm' as const,
+      dmPeer: await dmPeerInfo(db, room, req.auth!.userId),
+      dmCanSend: access?.canSend ?? false,
+    };
+  };
+
+  (await registerAttachmentRoutes(app, { db, root: deps.attachmentsDir, authGuard, roomInWs: roomForChat, fail }));
 
   // ---- media (v0.18.1): konfigurasi provider BYO key + generate manusia ----
   app.get('/api/media/config', { preHandler: authGuard }, async (req) => {
@@ -1739,9 +1770,19 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   // ---- rooms ----
-  app.get('/api/rooms', { preHandler: authGuard }, async (req) => ({
-        rooms: await Promise.all((await listRooms(db, req.auth!.workspaceId)).map(async (r) => ({ ...r, members: (await listMembers(db, r.id)) }))),
-      }));
+  app.get('/api/rooms', { preHandler: authGuard }, async (req) => {
+        // Ruang workspace aktif + DM milik pengguna (DM tidak terikat
+        // workspace, jadi tampil di workspace mana pun yang aktif).
+        const wsRooms = await listRooms(db, req.auth!.workspaceId);
+        const dmRooms = req.auth!.userId ? await listDmRoomsForUser(db, req.auth!.userId) : [];
+        const all = [...wsRooms, ...dmRooms.filter((d) => !wsRooms.some((w) => w.id === d.id))];
+        return {
+          rooms: await Promise.all(all.map(async (r) => ({
+            ...(await serializeRoom(req, r)),
+            members: r.kind === 'dm' ? [] : (await listMembers(db, r.id)),
+          }))),
+        };
+      });
 
   app.post('/api/rooms', { preHandler: authGuard }, async (req, reply) => {
     const parsed = createRoomSchema.safeParse(req.body);
@@ -1788,9 +1829,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   app.get('/api/rooms/:id', { preHandler: authGuard }, async (req, reply) => {
-        const room = (await roomInWs(req, (req.params as { id: string }).id));
+        const room = (await roomForChat(req, (req.params as { id: string }).id));
         if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
-        return { room, members: (await listMembers(db, room.id)) };
+        return { room: await serializeRoom(req, room), members: room.kind === 'dm' ? [] : (await listMembers(db, room.id)) };
       });
 
   // Room settings (session only): the agent-turn brake for chat stretches.
@@ -1830,7 +1871,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.get('/api/rooms/:id/messages', { preHandler: authGuard }, async (req, reply) => {
         const roomId = (req.params as { id: string }).id;
-        if (!(await roomInWs(req, roomId))) return (await fail(reply, 404, 'room tidak ditemukan'));
+        if (!(await roomForChat(req, roomId))) return (await fail(reply, 404, 'room tidak ditemukan'));
         const q = req.query as { after_seq?: string; before_seq?: string; latest?: string; limit?: string; seen?: string };
         // B05: tiga arah halaman saling eksklusif; tanpa parameter = perilaku lama.
         const modes = [q.after_seq !== undefined, q.before_seq !== undefined, q.latest !== undefined].filter(Boolean).length;
@@ -1872,8 +1913,16 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     const parsed = postMessageSchema.safeParse(req.body);
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
     const roomId = (req.params as { id: string }).id;
-    if (!(await roomInWs(req, roomId))) return (await fail(reply, 404, 'room tidak ditemukan'));
-    if (req.auth!.workspaceRole !== 'owner' && !(await ensureRoomAccess(db, roomId, req.auth!.agentId))) {
+    const room = (await roomForChat(req, roomId));
+    if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
+    if (room.kind === 'dm') {
+      // Kirim DM hanya saat friendship accepted; riwayat tetap terbaca.
+      const access = await dmAccess(db, room, req.auth!.userId);
+      if (!access?.canSend) {
+        return (await fail(reply, 403, 'Kalian tidak lagi berteman — pesan tidak bisa dikirim, riwayat tetap bisa dibaca.'));
+      }
+      if (parsed.data.taskId) return (await fail(reply, 400, 'tugas tidak bisa dilampirkan di ruang DM'));
+    } else if (req.auth!.workspaceRole !== 'owner' && !(await ensureRoomAccess(db, roomId, req.auth!.agentId))) {
       return (await fail(reply, 403, 'Ruang pribadi agent lain — kamu bukan pesertanya.'));
     }
     if (parsed.data.taskId && !(await taskInWs(req, parsed.data.taskId))) {

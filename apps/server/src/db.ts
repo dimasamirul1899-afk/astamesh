@@ -451,9 +451,29 @@ CREATE TABLE IF NOT EXISTS rooms (
   topic TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT 'open',
   group_mode TEXT NOT NULL DEFAULT 'relay',
+  kind TEXT NOT NULL DEFAULT 'room' CHECK (kind IN ('room','dm')),
+  dm_pair_key TEXT,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- v0.22.0 Friends + DM: pertemanan antar pengguna. Satu baris per
+-- pasangan ternormalisasi (indeks ekspresi min/max); blocked_by mencatat
+-- pihak yang memblokir agar hanya ia yang bisa menghapus blokirnya.
+CREATE TABLE IF NOT EXISTS friendships (
+  id TEXT PRIMARY KEY,
+  requester_id TEXT NOT NULL REFERENCES users(id),
+  addressee_id TEXT NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','blocked')),
+  blocked_by TEXT REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (requester_id <> addressee_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_friendships_pair
+  ON friendships (min(requester_id, addressee_id), max(requester_id, addressee_id));
+CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status);
+CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships(addressee_id, status);
 
 CREATE TABLE IF NOT EXISTS room_members (
   room_id TEXT NOT NULL REFERENCES rooms(id),
@@ -1163,6 +1183,10 @@ async function migrate(db: Db, opts: OpenDbOptions): Promise<void> {
   (await ensureColumn(db, 'media_providers', 'tts_source', "TEXT NOT NULL DEFAULT 'provider'"));
   (await ensureColumn(db, 'media_providers', 'tts_voice', 'TEXT'));
   (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL'));
+  // v0.22.0: kolom DM pada rooms lama + indeks unik pasangan DM.
+  (await ensureColumn(db, 'rooms', 'kind', "TEXT NOT NULL DEFAULT 'room' CHECK (kind IN ('room','dm'))"));
+  (await ensureColumn(db, 'rooms', 'dm_pair_key', 'TEXT'));
+  (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_dm_pair ON rooms(dm_pair_key) WHERE dm_pair_key IS NOT NULL'));
   (await ensureColumn(db, 'agents', 'workspace_id', 'TEXT'));
   (await ensureColumn(db, 'agents', 'user_id', 'TEXT'));
   for (const t of WORKSPACE_TABLES) {
@@ -1231,6 +1255,8 @@ export function rowToRoom(r: Row): Room {
     mode: s(r.mode) as Room['mode'],
     groupMode: s(r.group_mode) as Room['groupMode'],
     hopLimit: typeof r.hop_limit === 'number' ? r.hop_limit : 3,
+    kind: r.kind === 'dm' ? 'dm' : 'room',
+    dmPairKey: sn(r.dm_pair_key),
     createdBy: s(r.created_by),
     createdAt: s(r.created_at),
   };

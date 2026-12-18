@@ -13,6 +13,7 @@ import type { Hub } from './hub.js';
 import type { RemoteLoginManager } from './muse-remote-login.js';
 import type { RateLimiters } from './rate-limit.js';
 import { ensureRoomAccess, getAgent, getRoom, listAgents } from './store.js';
+import { dmAccess } from './friends.js';
 
 interface Client {
   ws: WebSocket;
@@ -28,6 +29,8 @@ export class WsHub {
   private clients = new Set<Client>();
   private wss: WebSocketServer;
   private roomWsCache = new Map<string, string>();
+  /** Metadata ruang untuk penyaringan event DM (kind + pasangan). */
+  private roomMetaCache = new Map<string, { workspaceId: string; kind: 'room' | 'dm'; dmPairKey: string | null }>();
   private agentWsCache = new Map<string, string>();
   // Cache auth WS 30 detik: refreshAuth berjalan per pesan klien dan
   // authenticate() menyentuh beberapa query; di bawah beban konkuren
@@ -178,7 +181,9 @@ export class WsHub {
       if (process.env.ASTAMESH_WS_TIMING === '1' && Date.now() - t0 > 1000) {
         console.log(`[ws-timing] subscribe total ${Date.now() - t0}ms`);
       }
-      if (!room || room.workspaceId !== client.auth.workspaceId) {
+      // DM: pasangan DM boleh subscribe lintas workspace (baca riwayat).
+      const dmOk = room?.kind === 'dm' && (await dmAccess(this.db, room, client.auth.userId)) !== null;
+      if (!room || (!dmOk && room.workspaceId !== client.auth.workspaceId)) {
         (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
         return;
       }
@@ -200,13 +205,25 @@ export class WsHub {
         return;
       }
       const room = (await getRoom(this.db, msg.roomId));
-      if (!room || room.workspaceId !== client.auth.workspaceId) {
-        (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
-        return;
-      }
-      if (client.auth.workspaceRole !== 'owner' && !(await ensureRoomAccess(this.db, msg.roomId, client.auth.agentId))) {
-        (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'Ruang pribadi agent lain — kamu bukan pesertanya.' }));
-        return;
+      if (room?.kind === 'dm') {
+        const access = await dmAccess(this.db, room, client.auth.userId);
+        if (!access) {
+          (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
+          return;
+        }
+        if (!access.canSend) {
+          (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'Kalian tidak lagi berteman — pesan tidak bisa dikirim, riwayat tetap bisa dibaca.' }));
+          return;
+        }
+      } else {
+        if (!room || room.workspaceId !== client.auth.workspaceId) {
+          (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'room tidak ditemukan' }));
+          return;
+        }
+        if (client.auth.workspaceRole !== 'owner' && !(await ensureRoomAccess(this.db, msg.roomId, client.auth.agentId))) {
+          (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: 'Ruang pribadi agent lain — kamu bukan pesertanya.' }));
+          return;
+        }
       }
       try {
         await this.hub.postMessage(msg.roomId, client.auth.agentId, {
@@ -224,13 +241,20 @@ export class WsHub {
     if (ws.readyState === WebSocket.OPEN) (await ws.send(JSON.stringify(ev)));
   }
 
-  private async roomWorkspace(roomId: string): Promise<string | null> {
-    const cached = this.roomWsCache.get(roomId);
+  private async roomMeta(roomId: string): Promise<{ workspaceId: string; kind: 'room' | 'dm'; dmPairKey: string | null } | null> {
+    const cached = this.roomMetaCache.get(roomId);
     if (cached) return cached;
     const room = (await getRoom(this.db, roomId));
     if (!room) return null;
+    const meta = { workspaceId: room.workspaceId, kind: room.kind === 'dm' ? 'dm' as const : 'room' as const, dmPairKey: room.dmPairKey ?? null };
+    this.roomMetaCache.set(roomId, meta);
     this.roomWsCache.set(roomId, room.workspaceId);
-    return room.workspaceId;
+    return meta;
+  }
+
+  private async roomWorkspace(roomId: string): Promise<string | null> {
+    const meta = await this.roomMeta(roomId);
+    return meta ? meta.workspaceId : null;
   }
 
   private async agentWorkspace(agentId: string): Promise<string | null> {
@@ -284,8 +308,20 @@ export class WsHub {
       ev.type === 'member.paused' ||
       ev.type === 'room.typing' ||
       ev.type === 'error';
+    // Event DM hanya untuk dua pengguna pasangannya — tidak pernah
+    // disiarkan berdasarkan workspace (DM tidak punya workspace).
+    let dmPair: [string, string] | null = null;
+    if (roomId) {
+      const meta = await this.roomMeta(roomId);
+      if (meta?.kind === 'dm' && meta.dmPairKey) {
+        const parts = meta.dmPairKey.split(':');
+        if (parts.length === 2) dmPair = [parts[0], parts[1]];
+      }
+    }
     for (const client of this.clients) {
-      if (evWs && client.auth.workspaceId !== evWs) continue;
+      if (dmPair) {
+        if (!dmPair.includes(client.auth.userId)) continue;
+      } else if (evWs && client.auth.workspaceId !== evWs) continue;
       if (roomScoped && roomId && !client.rooms.has(roomId)) continue;
       if (!(await this.refreshAuth(client))) continue;
       (await this.send(client.ws, ev));

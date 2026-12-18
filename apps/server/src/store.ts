@@ -273,7 +273,8 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
 export async function createRoom(
   db: Db,
   input: {
-    workspaceId?: string;
+    /** null eksplisit = ruang tanpa workspace (DM); undefined = workspace bawaan. */
+    workspaceId?: string | null;
     name: string;
     topic?: string;
     mode?: Room['mode'];
@@ -282,10 +283,14 @@ export async function createRoom(
     createdBy: string;
     /** Penanda ruang pribadi eksplisit (B01); pemanggil memvalidasi agen. */
     privateAgentId?: string | null;
+    /** v0.22.0: 'dm' untuk chat pribadi antar pengguna. */
+    kind?: 'room' | 'dm';
+    dmPairKey?: string | null;
   },
 ): Promise<Room> {
   const id = uuidv7();
-  (await db.run('INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, hop_limit, created_by, created_at, private_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [id, input.workspaceId ?? (await defaultWorkspaceId(db)), input.name, input.topic ?? '', input.mode ?? 'open', input.groupMode ?? 'relay', input.hopLimit ?? 3, input.createdBy, nowIso(), input.privateAgentId ?? null]));
+  const workspaceId = input.workspaceId === undefined ? (await defaultWorkspaceId(db)) : input.workspaceId;
+  (await db.run('INSERT INTO rooms (id, workspace_id, name, topic, mode, group_mode, hop_limit, created_by, created_at, private_agent_id, kind, dm_pair_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [id, workspaceId, input.name, input.topic ?? '', input.mode ?? 'open', input.groupMode ?? 'relay', input.hopLimit ?? 3, input.createdBy, nowIso(), input.privateAgentId ?? null, input.kind ?? 'room', input.dmPairKey ?? null]));
   return (await getRoom(db, id))!;
 }
 
@@ -352,10 +357,12 @@ export async function joinSharedRooms(db: Db, workspaceId: string, agentId: stri
  */
 export async function ensureRoomAccess(db: Db, roomId: string, agentId: string): Promise<boolean> {
   if ((await getMember(db, roomId, agentId))) return true;
-  const row = (await db.get('SELECT private_agent_id FROM rooms WHERE id = ?', [roomId])) as
-    | { private_agent_id: string | null }
+  const row = (await db.get('SELECT private_agent_id, kind FROM rooms WHERE id = ?', [roomId])) as
+    | { private_agent_id: string | null; kind: string | null }
     | undefined;
-  if (!row || row.private_agent_id) return false;
+  // DM tidak pernah menggabungkan agen secara otomatis: akses DM diatur
+  // pasangan pengguna (friends.ts), bukan keanggotaan agen.
+  if (!row || row.private_agent_id || row.kind === 'dm') return false;
   (await addMember(db, roomId, agentId));
   return true;
 }

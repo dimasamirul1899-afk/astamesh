@@ -280,9 +280,22 @@ export class Hub implements ToolHost {
     (await this.emit({ type: 'room.created', roomId }, workspaceId));
   }
 
+  /** User dengan koneksi WS aktif (untuk presence Friends). */
+  async onlineUserIds(): Promise<Set<string>> {
+    return (await this.bus?.presenceUserIds()) ?? new Set<string>();
+  }
+
   async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
     const room = (await this.room(roomId));
     if (!room) throw new Error('room tidak ditemukan');
+    // DM hanya antar manusia: agen (termasuk lewat tool) tidak pernah
+    // menulis ke ruang DM.
+    if (room.kind === 'dm') {
+      const senderAgent = (await getAgent(this.db, senderId));
+      if (!senderAgent || senderAgent.kind !== 'human') {
+        throw new DomainError('agent tidak ikut di ruang DM', 403);
+      }
+    }
     const parts: Part[] =
       input.parts && input.parts.length > 0
         ? input.parts
@@ -347,6 +360,9 @@ export class Hub implements ToolHost {
   private async maybeProcess(msg: Message): Promise<void> {
     if (msg.audience !== null && msg.audience.length === 0) return; // state-only
     if (['tool_trace', 'error', 'approval_request', 'approval_result', 'system'].includes(msg.kind)) return;
+    // DM: routing agent tidak pernah berjalan (tidak ada agen peserta).
+    const room = (await this.room(msg.roomId));
+    if (room?.kind === 'dm') return;
     (await this.enqueue(msg.roomId, async () => (await this.processMessage(msg))));
   }
 

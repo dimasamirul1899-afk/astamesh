@@ -35,6 +35,8 @@ export interface EventBus {
   presenceUp(connId: string, info: { userId: string; workspaceId: string }): Promise<void>;
   presenceDown(connId: string): Promise<void>;
   presenceCount(): Promise<number>;
+  /** User dengan koneksi WS aktif saat ini (bukti kehadiran, bukan tebakan). */
+  presenceUserIds(): Promise<Set<string>>;
   close(): Promise<void>;
 }
 
@@ -86,6 +88,10 @@ class LocalBus implements EventBus {
 
   async presenceCount(): Promise<number> {
     return this.presence.size;
+  }
+
+  async presenceUserIds(): Promise<Set<string>> {
+    return new Set([...this.presence.values()].map((p) => p.userId));
   }
 
   async close(): Promise<void> {}
@@ -235,6 +241,28 @@ class RedisBus implements EventBus {
     } catch {
       return 0;
     }
+  }
+
+  async presenceUserIds(): Promise<Set<string>> {
+    const out = new Set<string>();
+    try {
+      let cursor = '0';
+      do {
+        const [next, keys] = await this.pub.scan(cursor, 'MATCH', 'astamesh:presence:*', 'COUNT', 200);
+        cursor = next;
+        if (keys.length > 0) {
+          const values = await this.pub.mget(...keys);
+          for (const v of values) {
+            if (!v) continue;
+            try {
+              const info = JSON.parse(v) as { userId?: string };
+              if (info.userId) out.add(info.userId);
+            } catch { /* abaikan nilai rusak */ }
+          }
+        }
+      } while (cursor !== '0');
+    } catch { /* Redis tak terjangkau: tidak ada bukti online */ }
+    return out;
   }
 
   async close(): Promise<void> {

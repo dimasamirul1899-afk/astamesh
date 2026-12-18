@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { nowIso, uuidv7, type Message, type Part, type ResolvedAttachment } from '@astamesh/core';
 import type { Db } from './db.js';
 import { ensureRoomAccess } from './store.js';
+import { dmAccessByRoomId } from './friends.js';
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const BRAIN_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -218,7 +219,7 @@ export interface AttachmentRouteCtx {
   db: Db;
   root: string;
   authGuard: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
-  roomInWs: (req: FastifyRequest, id: string) => Promise<{ id: string; workspaceId: string } | null>;
+  roomInWs: (req: FastifyRequest, id: string) => Promise<{ id: string; workspaceId: string; kind?: 'room' | 'dm' } | null>;
   fail: (reply: FastifyReply, status: number, message: string) => Promise<FastifyReply>;
 }
 
@@ -264,7 +265,11 @@ export async function registerAttachmentRoutes(app: FastifyInstance, ctx: Attach
     const roomId = (req.params as { id: string }).id;
     const room = await roomInWs(req, roomId);
     if (!room) return fail(reply, 404, 'room tidak ditemukan');
-    if (req.auth!.workspaceRole !== 'owner' && !(await ensureRoomAccess(db, roomId, req.auth!.agentId))) {
+    if (room.kind === 'dm') {
+      // Unggah DM mengikuti izin kirim DM (accepted saja).
+      const access = await dmAccessByRoomId(db, roomId, req.auth!.userId);
+      if (!access?.canSend) return fail(reply, 403, 'Kalian tidak lagi berteman — lampiran tidak bisa dikirim.');
+    } else if (req.auth!.workspaceRole !== 'owner' && !(await ensureRoomAccess(db, roomId, req.auth!.agentId))) {
       return fail(reply, 403, 'Ruang pribadi agent lain — kamu bukan pesertanya.');
     }
     let data: Buffer;
@@ -296,8 +301,10 @@ export async function registerAttachmentRoutes(app: FastifyInstance, ctx: Attach
   // compress:false — Range audio/video tidak boleh terkompresi (pelajaran 0.17.1).
   app.get('/api/attachments/:id', { preHandler: authGuard, config: { compress: false } }, async (req, reply) => {
     const att = await getAttachment(db, (req.params as { id: string }).id);
-    // Lintas-workspace = 404 (tanpa bocor keberadaan).
-    if (!att || att.workspaceId !== req.auth!.workspaceId) return fail(reply, 404, 'lampiran tidak ditemukan');
+    // Lintas-workspace = 404 (tanpa bocor keberadaan), kecuali lampiran
+    // DM: pasangan DM boleh membaca lampiran ruangnya lintas workspace.
+    const dmReadable = att?.roomId ? (await dmAccessByRoomId(db, att.roomId, req.auth!.userId)) !== null : false;
+    if (!att || (att.workspaceId !== req.auth!.workspaceId && !dmReadable)) return fail(reply, 404, 'lampiran tidak ditemukan');
     const q = req.query as { thumb?: string; download?: string };
     const useThumb = q.thumb === '1' && att.thumbName;
     const path = useThumb ? join(root, att.workspaceId, att.thumbName!) : attachmentPath(root, att);
