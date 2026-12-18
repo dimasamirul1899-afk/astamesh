@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, FolderOpen, Link2, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search, Store, Wallet,
+  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, FolderOpen, Link2, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search, Store, Users, Wallet,
   Settings, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
@@ -160,6 +160,20 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
   const s = useStore();
   const nonHuman = s.agents.filter((a) => a.kind !== 'human');
   const openTasks = s.tasks.filter((t) => t.status === 'submitted' || t.status === 'working' || t.status === 'input_required').length;
+  // Lencana permintaan teman masuk: polling ringan 30 detik.
+  const [friendRequests, setFriendRequests] = useState(0);
+  useEffect(() => {
+    if (!s.connected) return;
+    let alive = true;
+    const poll = () => {
+      void s.client.listFriends()
+        .then((f) => { if (alive) setFriendRequests(f.incoming.length); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 30_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [s.client, s.connected, s.view]);
 
   const workingInRoom = (memberIds: string[]) =>
     s.agents.filter((a) => memberIds.includes(a.id) && (a.aiState === 'streaming' || a.aiState === 'tool-calling' || a.aiState === 'thinking')).length;
@@ -255,6 +269,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
             {navItem('galeri', 'gallery', 'Project/Galeri', FolderOpen)}
             {navItem('connectors', 'connectors', 'Connector', Link2)}
+            {navItem('teman', 'friends', 'Teman', Users, friendRequests > 0 ? <span className="rounded-full bg-primary px-1.5 font-mono text-mono-sm text-on-primary tnum" aria-label={`${friendRequests} permintaan teman masuk`}>{friendRequests}</span> : undefined)}
             {navItem('marketplace', 'marketplace', 'Marketplace Skill', Store)}
             {navItem('topup', 'topup', 'Topup ASTAC', Wallet)}
             {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
@@ -288,7 +303,11 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className={cx('font-mono text-mono-sm', active && 'text-primary', hideRail)}>#</span>
+                          {room.kind === 'dm' ? (
+                            <Users size={14} className={cx('shrink-0', active ? 'text-primary' : 'text-on-surface-variant', hideRail)} aria-label="Chat pribadi" />
+                          ) : (
+                            <span className={cx('font-mono text-mono-sm', active && 'text-primary', hideRail)}>#</span>
+                          )}
                           {rail && (
                             <span className={cx('hidden h-7 w-7 shrink-0 items-center justify-center rounded-md font-label text-label-lg lg:inline-flex', active ? 'bg-primary-container text-on-primary-container' : 'glass-soft text-on-surface-variant')} aria-hidden>
                               {room.name.trim().charAt(0).toUpperCase() || '#'}

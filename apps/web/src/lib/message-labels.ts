@@ -20,6 +20,22 @@ export function actorDisplayLabel(actorId: string, agent?: LabelledAgent): strin
   return 'Agent terhapus';
 }
 
+/**
+ * Label pengirim di ruang DM: agen manusia lawan bicara tidak ada di
+ * daftar agen workspace penampil, jadi namanya diambil dari dmPeer
+ * ruang — bukan fallback "Agent terhapus".
+ */
+export function dmSenderLabel(
+  message: { senderId: string },
+  meId: string,
+  room?: { kind?: string; dmPeer?: { name: string } | null },
+  agent?: LabelledAgent,
+): string | null {
+  if (room?.kind !== 'dm') return null;
+  if (message.senderId === meId) return agent?.displayName ?? 'Anda';
+  return room.dmPeer?.name ?? 'Teman';
+}
+
 /** Handle aktor untuk baris handoff: sama, tapi memakai @handle. */
 export function actorHandleLabel(actorId: string, agent?: LabelledAgent): string {
   if (agent) return agent.handle;

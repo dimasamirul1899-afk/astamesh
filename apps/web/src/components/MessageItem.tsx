@@ -9,7 +9,7 @@ import { Avatar, Chip, agentColor, cx } from './ui';
 import { MarkdownText } from './Markdown';
 import { AttachmentList } from './AttachmentView';
 import { fmtDuration, fmtTime } from '../lib/format';
-import { actorDisplayLabel, actorHandleLabel, isSystemMessage } from '../lib/message-labels';
+import { actorDisplayLabel, actorHandleLabel, dmSenderLabel, isSystemMessage } from '../lib/message-labels';
 
 const AI_STATE_LABEL: Record<string, string> = {
   idle: '', composing: 'menyusun', thinking: 'berpikir', streaming: 'menulis',
@@ -179,6 +179,7 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const sender = s.agentById(message.senderId);
   const isMe = message.senderId === s.meId;
+  const dmLabel = dmSenderLabel(message, s.meId, s.rooms.find((r) => r.id === message.roomId), sender);
   const isSystem = isSystemMessage(message);
   // Author may have been deleted: history stays readable with a fallback
   // label, and mention-based actions are hidden for the missing sender.
@@ -285,7 +286,7 @@ export const MessageItem = memo(function MessageItem({
         containIntrinsicSize: 'auto 96px',
         borderLeftColor: `color-mix(in srgb, ${color} ${traceActive ? 100 : 35}%, transparent)`,
       }}
-      aria-label={`Pesan dari ${sender?.displayName ?? (deletedAuthor ? 'agent terhapus' : 'agent')}`}
+      aria-label={`Pesan dari ${dmLabel ?? sender?.displayName ?? (deletedAuthor ? 'agent terhapus' : 'agent')}`}
     >
       {message.toolTraces && message.toolTraces.length > 0 && (
         <TraceGroup traces={message.toolTraces} color={color} />
@@ -296,7 +297,7 @@ export const MessageItem = memo(function MessageItem({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="flex flex-wrap items-baseline gap-2">
-              <span className="font-label text-label-lg" style={{ color }}>{actorDisplayLabel(message.senderId, sender)}</span>
+              <span className="font-label text-label-lg" style={{ color }}>{dmLabel ?? actorDisplayLabel(message.senderId, sender)}</span>
               <span className="font-mono text-mono-sm text-on-surface-variant">
                 {sender ? <>{sender.handle} · </> : null}<span className="tnum">{fmtTime(message.createdAt)}</span>
               </span>

@@ -27,6 +27,8 @@ export function Composer() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const room = s.rooms.find((r) => r.id === s.activeRoomId);
+  const isDm = room?.kind === 'dm';
+  const dmReadOnly = isDm && room?.dmCanSend === false;
   const growTextarea = () => {
     const el = taRef.current;
     if (!el) return;
@@ -132,6 +134,18 @@ export function Composer() {
     }
   };
 
+  if (dmReadOnly) {
+    return (
+      <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8">
+        <div className="chat-column">
+          <p className="rounded-lg border border-outline-variant bg-surface-container px-4 py-3 text-center font-body text-body-sm text-on-surface-variant" role="note">
+            Kalian tidak lagi berteman. Riwayat tetap bisa dibaca, tetapi pesan baru tidak bisa dikirim.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8">
       <div className="chat-column relative">
@@ -215,16 +229,20 @@ export function Composer() {
                 <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); fileRef.current?.click(); }}>
                   <Paperclip size={15} aria-hidden /> Lampirkan berkas
                 </button>
-                <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('image'); }}>
-                  <ImagePlus size={15} aria-hidden /> Generate gambar
-                </button>
-                <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('voice'); }}>
-                  <Volume2 size={15} aria-hidden /> Generate suara
-                </button>
-                <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('video'); }}>
-                  <Clapperboard size={15} aria-hidden /> Generate video
-                </button>
-                <p className="px-2 py-1 font-label text-label-sm text-on-surface-variant">Generate memakai provider media workspace (Pengaturan → Media).</p>
+                {!isDm && (
+                  <>
+                    <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('image'); }}>
+                      <ImagePlus size={15} aria-hidden /> Generate gambar
+                    </button>
+                    <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('voice'); }}>
+                      <Volume2 size={15} aria-hidden /> Generate suara
+                    </button>
+                    <button type="button" role="menuitem" className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface hover:bg-surface-container" onClick={() => { setMenuOpen(false); setGenKind('video'); }}>
+                      <Clapperboard size={15} aria-hidden /> Generate video
+                    </button>
+                    <p className="px-2 py-1 font-label text-label-sm text-on-surface-variant">Generate memakai provider media workspace (Pengaturan → Media).</p>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -242,7 +260,7 @@ export function Composer() {
             ref={taRef}
             value={text}
             rows={1}
-            placeholder="Tulis pesan atau ketik @ untuk memanggil agen..."
+            placeholder={isDm ? 'Tulis pesan ke temanmu…' : 'Tulis pesan atau ketik @ untuk memanggil agen...'}
             className="max-h-36 min-h-10 min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-2 font-body text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:ring-0"
             onChange={(e) => { changeText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
             onKeyDown={(e) => {

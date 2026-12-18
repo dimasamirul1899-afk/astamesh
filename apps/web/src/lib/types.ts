@@ -174,6 +174,12 @@ export interface Room {
   name: string;
   topic: string;
   mode: RoomMode;
+  /** v0.22.0: 'dm' = chat pribadi antar pengguna (tanpa agent). */
+  kind?: 'room' | 'dm';
+  /** Lawan bicara DM dari sudut pandang pengguna saat ini. */
+  dmPeer?: { userId: string; name: string } | null;
+  /** DM: boleh kirim hanya saat friendship accepted. */
+  dmCanSend?: boolean;
   /** Batas giliran agent beruntun per stretch chat (1–20). */
   hopLimit: number;
   memberIds: string[];

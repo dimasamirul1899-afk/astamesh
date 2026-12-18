@@ -16,6 +16,30 @@ export interface ConnectorCredentials { [key: string]: string; }
 export interface ConnectorTestResult { connected: boolean; summary?: Record<string, unknown>; error?: string; }
 export interface WhatsAppConnectorState { connector: Connector; qr: string | null; status: ConnectorStatus; }
 
+/** Teman/peminta: hanya nama + id pihak lain, tanpa email (privasi). */
+export interface FriendEntry {
+  friendshipId: string;
+  userId: string;
+  name: string;
+  presence: 'online' | 'offline';
+  lastActiveAt: string | null;
+}
+export interface FriendsList {
+  friends: FriendEntry[];
+  incoming: FriendEntry[];
+  outgoing: FriendEntry[];
+}
+
+export function mapFriendEntry(raw: Record<string, unknown>): FriendEntry {
+  return {
+    friendshipId: typeof raw.friendshipId === 'string' ? raw.friendshipId : '',
+    userId: typeof raw.userId === 'string' ? raw.userId : '',
+    name: typeof raw.name === 'string' ? raw.name : 'Pengguna',
+    presence: raw.presence === 'online' ? 'online' : 'offline',
+    lastActiveAt: typeof raw.lastActiveAt === 'string' ? raw.lastActiveAt : null,
+  };
+}
+
 const connectorKinds = new Set<ConnectorKind>(['whatsapp', 'telegram_bot', 'youtube', 'github', 'facebook_page']);
 const connectorStatuses = new Set<ConnectorStatus>(['disconnected', 'connecting', 'pairing', 'connected', 'error']);
 export function mapConnector(raw: Record<string, unknown>): Connector {
@@ -361,6 +385,13 @@ export interface AstaClient {
   whatsappStatusConnector(id: string): Promise<WhatsAppConnectorState>;
   sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult>;
   sendTelegramTest(id: string, chatId: string, text: string): Promise<ConnectorTestResult>;
+  listFriends(): Promise<FriendsList>;
+  requestFriend(email: string): Promise<FriendEntry>;
+  acceptFriend(friendshipId: string): Promise<FriendEntry>;
+  declineFriend(friendshipId: string): Promise<void>;
+  blockFriend(friendshipId: string): Promise<void>;
+  removeFriend(friendshipId: string): Promise<void>;
+  openDmRoom(friendshipId: string): Promise<Room>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
@@ -579,11 +610,20 @@ function mapAstacMeter(raw: unknown): Agent['astac'] {
 
 function mapRoom(raw: Raw): Room {
   const members = arr(raw.members) as Raw[];
+  const dmPeerRaw = (raw.dmPeer ?? null) as Raw | null;
+  const dmPeer = dmPeerRaw && typeof dmPeerRaw.userId === 'string'
+    ? { userId: dmPeerRaw.userId, name: str(dmPeerRaw.name, 'Pengguna') }
+    : null;
+  const kind = raw.kind === 'dm' ? 'dm' as const : 'room' as const;
   return {
     id: str(raw.id),
-    name: str(raw.name),
+    // DM tampil dengan nama lawan bicara, bukan nama netral tersimpan.
+    name: kind === 'dm' && dmPeer ? dmPeer.name : str(raw.name),
     topic: str(raw.topic),
     mode: str(raw.mode, 'open') as Room['mode'],
+    kind,
+    dmPeer,
+    dmCanSend: raw.dmCanSend === true,
     hopLimit: typeof raw.hopLimit === 'number' ? raw.hopLimit : 3,
     memberIds: members.map((m) => str(m.agentId)),
     pausedMemberIds: members.filter((m) => m.paused === true).map((m) => str(m.agentId)),
@@ -822,10 +862,12 @@ class EngineClient implements AstaClient {
     }
     const body = (await res.json().catch(() => ({}))) as Raw;
     if (!res.ok) throw new ApiError(
-      str(body.error) || `Engine menolak permintaan (${res.status}).`,
+      // Endpoint berkode mesin (friends/commerce) mengirim {error: kode,
+      // message: teks manusia} — tampilkan teks manusianya.
+      (typeof body.message === 'string' && body.message ? body.message : str(body.error)) || `Engine menolak permintaan (${res.status}).`,
       undefined,
       res.status,
-      typeof body.code === 'string' ? body.code : undefined,
+      typeof body.code === 'string' ? body.code : (typeof body.message === 'string' && typeof body.error === 'string' ? body.error : undefined),
       typeof body.attemptsLeft === 'number' ? body.attemptsLeft : undefined,
       typeof body.upstreamType === 'string' || body.upstreamType === null ? body.upstreamType : undefined,
     );
@@ -985,6 +1027,42 @@ class EngineClient implements AstaClient {
 
   async renameWorkspace(workspaceId: string, name: string): Promise<void> {
     await this.req(`/api/workspaces/${workspaceId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+  }
+
+  async listFriends(): Promise<FriendsList> {
+    const r = await this.req<{ friends: Raw[]; incoming: Raw[]; outgoing: Raw[] }>('/api/friends');
+    return {
+      friends: (r.friends ?? []).map(mapFriendEntry),
+      incoming: (r.incoming ?? []).map(mapFriendEntry),
+      outgoing: (r.outgoing ?? []).map(mapFriendEntry),
+    };
+  }
+
+  async requestFriend(email: string): Promise<FriendEntry> {
+    const r = await this.req<{ friend: Raw }>('/api/friends/request', { method: 'POST', body: JSON.stringify({ email }) });
+    return mapFriendEntry(r.friend ?? {});
+  }
+
+  async acceptFriend(friendshipId: string): Promise<FriendEntry> {
+    const r = await this.req<{ friend: Raw }>(`/api/friends/${friendshipId}/accept`, { method: 'POST', body: '{}' });
+    return mapFriendEntry(r.friend ?? {});
+  }
+
+  async declineFriend(friendshipId: string): Promise<void> {
+    await this.req(`/api/friends/${friendshipId}/decline`, { method: 'POST', body: '{}' });
+  }
+
+  async blockFriend(friendshipId: string): Promise<void> {
+    await this.req(`/api/friends/${friendshipId}/block`, { method: 'POST', body: '{}' });
+  }
+
+  async removeFriend(friendshipId: string): Promise<void> {
+    await this.req(`/api/friends/${friendshipId}`, { method: 'DELETE' });
+  }
+
+  async openDmRoom(friendshipId: string): Promise<Room> {
+    const r = await this.req<{ room: Raw; members: Raw[] }>(`/api/friends/${friendshipId}/dm`, { method: 'POST', body: '{}' });
+    return mapRoom({ ...r.room, members: r.members ?? [] });
   }
 
   async listConnectorKinds(): Promise<ConnectorKindDefinition[]> {

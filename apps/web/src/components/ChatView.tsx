@@ -40,6 +40,8 @@ export function ChatView() {
     }
   }, []);
 
+  const room = s.rooms.find((r) => r.id === roomId);
+  const isDm = room?.kind === 'dm';
   const roomMessages = useMemo(
     () => s.messages.filter((m) => m.roomId === roomId).sort((a, b) => a.seq - b.seq),
     [s.messages, roomId],
@@ -225,14 +227,28 @@ export function ChatView() {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col">
+      {isDm && (
+        <p className="border-b border-outline-variant bg-surface-container px-4 py-2 text-center font-body text-body-sm text-on-surface-variant" role="note">
+          Chat pribadi antar pengguna — agent tidak ikut di ruang ini
+          {room?.dmCanSend === false && <> · Kalian tidak lagi berteman, riwayat tetap bisa dibaca.</>}
+        </p>
+      )}
       <div ref={scrollRef} onScroll={onScroll} className="scroll-area flex-1 overflow-y-auto" role="log" aria-label="Riwayat pesan room">
         <div ref={contentRef} className="chat-column flex flex-col px-4 py-5 sm:px-6 lg:px-8">
           {roomMessages.length === 0 ? (
-            <EmptyState
-              title="Room ini masih kosong"
-              body="Kirim pesan pertama untuk memulai. Sebut agent dengan @ agar agent tertentu yang menjawab, atau biarkan router memilih."
-              action={<Button variant="primary" onClick={() => document.getElementById('composer')?.focus()}>Tulis pesan pertama</Button>}
-            />
+            isDm ? (
+              <EmptyState
+                title="Mulai percakapan"
+                body="Kirim pesan pertama ke temanmu. Hanya kalian berdua yang bisa membaca ruang ini."
+                action={room?.dmCanSend === false ? undefined : <Button variant="primary" onClick={() => document.getElementById('composer')?.focus()}>Tulis pesan pertama</Button>}
+              />
+            ) : (
+              <EmptyState
+                title="Room ini masih kosong"
+                body="Kirim pesan pertama untuk memulai. Sebut agent dengan @ agar agent tertentu yang menjawab, atau biarkan router memilih."
+                action={<Button variant="primary" onClick={() => document.getElementById('composer')?.focus()}>Tulis pesan pertama</Button>}
+              />
+            )
           ) : (
             <>
               {(roomMessages.length > shown || (roomId && s.hasOlderMessages(roomId))) && (

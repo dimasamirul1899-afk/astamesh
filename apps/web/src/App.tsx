@@ -15,6 +15,7 @@ const DevicesView = lazy(() => import('./components/DevicesView').then((m) => ({
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const GalleryView = lazy(() => import('./components/GalleryView').then((m) => ({ default: m.GalleryView })));
 const ConnectorView = lazy(() => import('./components/ConnectorView').then((m) => ({ default: m.ConnectorView })));
+const FriendsView = lazy(() => import('./components/FriendsView').then((m) => ({ default: m.FriendsView })));
 const MarketplaceView = lazy(() => import('./components/MarketplaceView').then((m) => ({ default: m.MarketplaceView })));
 const TopupView = lazy(() => import('./components/TopupView').then((m) => ({ default: m.TopupView })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -162,6 +163,8 @@ function Shell() {
                 <GalleryView />
               ) : s.view === 'connectors' ? (
                 <ConnectorView />
+              ) : s.view === 'friends' ? (
+                <FriendsView />
               ) : s.view === 'marketplace' ? (
                 <MarketplaceView />
               ) : s.view === 'topup' ? (
@@ -171,7 +174,7 @@ function Shell() {
               )}
             </Suspense>
           )}
-          {s.view === 'chat' && <RightPanel />}
+          {s.view === 'chat' && s.rooms.find((r) => r.id === s.activeRoomId)?.kind !== 'dm' && <RightPanel />}
         </div>
       </div>
       <CreateRoomDialog open={createRoomOpen} onOpenChange={setCreateRoomOpen} />
