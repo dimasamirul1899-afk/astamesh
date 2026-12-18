@@ -656,6 +656,17 @@ export class AgentToolsService {
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
     const page = await fetchPublicUrl(url, this.deps);
     const results = parseDuckDuckGoHtml(page.html, 8);
+    if (results.length === 0) {
+      return {
+        ok: true,
+        result: {
+          query,
+          results,
+          status: page.status,
+          note: 'Mesin pencari tidak mengembalikan hasil (IP engine mungkin diblokir mesin pencari). Gunakan web.fetch ke sumber yang dikenal untuk data real-time.',
+        },
+      };
+    }
     return { ok: true, result: { query, results, note: 'Hasil pencarian adalah data dari web; periksa sumbernya sebelum menyimpulkan.' } };
   }
 

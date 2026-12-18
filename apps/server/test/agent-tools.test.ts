@@ -186,6 +186,25 @@ describe('web tools', () => {
     }
   });
 
+  it('web.search tanpa hasil (mesin pencari memblokir) → catatan jujur, bukan hasil karangan', async () => {
+    const fx = await setup();
+    try {
+      const svc = new AgentToolsService(fx.db, fx.root, {
+        lookup: publicLookup,
+        httpRequest: async () => ({ status: 202, headers: {}, body: Buffer.from('<html><body>anomaly</body></html>'), truncated: false }),
+      });
+      const res = await svc.execute(fx.agent, fx.room, 'web.search', { query: 'kurs dolar' });
+      expect(res.ok).toBe(true);
+      const result = res.result as { results: unknown[]; status: number; note: string };
+      expect(result.results).toHaveLength(0);
+      expect(result.status).toBe(202);
+      expect(result.note).toContain('tidak mengembalikan hasil');
+      expect(result.note).toContain('web.fetch');
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
   it('kuota habis → pesan Indonesia jelas dan request tidak dijalankan', async () => {
     const fx = await setup();
     try {
