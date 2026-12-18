@@ -14,7 +14,10 @@ describe('connectors schema', () => {
       .rejects.toThrow();
     await expect(db.run("INSERT INTO connectors (id,workspace_id,user_id,kind,label,status,config,created_at,updated_at) VALUES ('c3','w1','u1','github','Bad','invalid','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
       .rejects.toThrow();
-    const indexes = await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='connectors'");
+    const isPg = !!process.env.ASTAMESH_DB_URL;
+    const indexes = isPg
+      ? await db.all<{ name: string }>("SELECT indexname AS name FROM pg_indexes WHERE tablename='connectors'")
+      : await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='connectors'");
     expect(indexes.map((row) => row.name)).toEqual(expect.arrayContaining(['idx_connectors_workspace_owner', 'idx_connectors_user']));
     await db.close();
   });
