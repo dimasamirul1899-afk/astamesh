@@ -42,14 +42,18 @@ function InlineField({ label, hint, children }: { label: string; hint?: string; 
   );
 }
 
-/** Provider media workspace (BYO key): fal.ai atau OpenAI-compatible. */
+/** Provider media workspace (BYO key): fal.ai, OpenAI-compatible, atau Cloudflare Workers AI (gambar gratis) + TTS lokal Piper. */
 function MediaSection() {
   const s = useStore();
-  const [provider, setProvider] = useState<'fal' | 'openai'>('fal');
+  const [provider, setProvider] = useState<'fal' | 'openai' | 'cloudflare'>('fal');
   const [baseUrl, setBaseUrl] = useState('');
   const [imageModel, setImageModel] = useState('');
   const [ttsModel, setTtsModel] = useState('');
   const [videoModel, setVideoModel] = useState('');
+  const [cfAccountId, setCfAccountId] = useState('');
+  const [ttsSource, setTtsSource] = useState<'provider' | 'local'>('provider');
+  const [ttsVoice, setTtsVoice] = useState('id_ID-news_tts-medium');
+  const [localVoices, setLocalVoices] = useState<{ id: string; label: string }[]>([]);
   const [hasKey, setHasKey] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -66,6 +70,10 @@ function MediaSection() {
         setImageModel(cfg.imageModel);
         setTtsModel(cfg.ttsModel);
         setVideoModel(cfg.videoModel);
+        setCfAccountId(cfg.cfAccountId ?? '');
+        setTtsSource(cfg.ttsSource ?? 'provider');
+        setTtsVoice(cfg.ttsVoice ?? 'id_ID-news_tts-medium');
+        setLocalVoices(cfg.localVoices ?? []);
         setHasKey(cfg.hasKey);
         setLoaded(true);
       })
@@ -76,11 +84,14 @@ function MediaSection() {
   const save = async () => {
     setBusy(true);
     try {
-      const cfg = await s.client.updateMediaConfig({ provider, baseUrl, imageModel, ttsModel, videoModel });
+      const cfg = await s.client.updateMediaConfig({ provider, baseUrl, imageModel, ttsModel, videoModel, cfAccountId, ttsSource, ttsVoice });
       setBaseUrl(cfg.baseUrl ?? '');
       setImageModel(cfg.imageModel);
       setTtsModel(cfg.ttsModel);
       setVideoModel(cfg.videoModel);
+      setCfAccountId(cfg.cfAccountId ?? '');
+      setTtsSource(cfg.ttsSource ?? 'provider');
+      setTtsVoice(cfg.ttsVoice ?? 'id_ID-news_tts-medium');
       if (apiKey.trim()) {
         await s.client.setMediaKey(apiKey.trim());
         setApiKey('');
@@ -115,7 +126,7 @@ function MediaSection() {
       ) : (
         <div className="mt-4 space-y-4">
           <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Provider media">
-            {(['fal', 'openai'] as const).map((p) => (
+            {(['fal', 'openai', 'cloudflare'] as const).map((p) => (
               <button
                 key={p}
                 type="button"
@@ -128,26 +139,69 @@ function MediaSection() {
                   provider === p ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
                 )}
               >
-                {p === 'fal' ? 'fal.ai' : 'OpenAI-compatible'}
+                {p === 'fal' ? 'fal.ai' : p === 'openai' ? 'OpenAI-compatible' : 'Cloudflare (gambar gratis)'}
               </button>
             ))}
             <span className={cx('inline-flex items-center gap-1 font-label text-label-sm', hasKey ? 'text-primary' : 'text-on-surface-variant')}>
               <KeyRound size={13} aria-hidden /> {hasKey ? 'Key terpasang' : 'Belum ada key — generate nonaktif'}
             </span>
           </div>
-          <Field label="Base URL (opsional)" hint={provider === 'fal' ? 'Kosong = fal.run / queue.fal.run.' : 'Kosong = api.openai.com/v1. Isi untuk provider kompatibel lain.'}>
-            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder={provider === 'fal' ? 'https://fal.run' : 'https://api.openai.com/v1'} disabled={!isOwner} />
+          {provider === 'cloudflare' && (
+            <p className="rounded-md bg-surface-container px-3 py-2 font-body text-body-sm text-on-surface-variant">
+              Cloudflare Workers AI: gambar FLUX gratis dengan kuota 10.000 neurons/hari per akun Cloudflare milikmu (reset 00:00 UTC).
+              Preset ini hanya untuk gambar — suara memakai TTS lokal Piper di bawah, video tetap butuh fal/OpenAI-compatible.
+            </p>
+          )}
+          {provider === 'cloudflare' && (
+            <Field label="Cloudflare Account ID" hint="Dari dashboard Cloudflare akunmu (Workers AI). API token diisi pada kolom API key.">
+              <input value={cfAccountId} onChange={(e) => setCfAccountId(e.target.value)} className={inputCls} placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" disabled={!isOwner} />
+            </Field>
+          )}
+          <Field label="Base URL (opsional)" hint={provider === 'fal' ? 'Kosong = fal.run / queue.fal.run.' : provider === 'cloudflare' ? 'Kosong = api.cloudflare.com/client/v4.' : 'Kosong = api.openai.com/v1. Isi untuk provider kompatibel lain.'}>
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder={provider === 'fal' ? 'https://fal.run' : provider === 'cloudflare' ? 'https://api.cloudflare.com/client/v4' : 'https://api.openai.com/v1'} disabled={!isOwner} />
           </Field>
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Model gambar">
               <input value={imageModel} onChange={(e) => setImageModel(e.target.value)} className={inputCls} disabled={!isOwner} />
             </Field>
-            <Field label="Model suara (TTS)">
-              <input value={ttsModel} onChange={(e) => setTtsModel(e.target.value)} className={inputCls} disabled={!isOwner} />
+            <Field label="Model suara (TTS provider)">
+              <input value={ttsModel} onChange={(e) => setTtsModel(e.target.value)} className={inputCls} disabled={!isOwner || ttsSource === 'local'} />
             </Field>
-            <Field label="Model video" hint={provider === 'openai' ? 'Kosong = video tidak tersedia.' : undefined}>
-              <input value={videoModel} onChange={(e) => setVideoModel(e.target.value)} className={inputCls} disabled={!isOwner} />
+            <Field label="Model video" hint={provider === 'openai' ? 'Kosong = video tidak tersedia.' : provider === 'cloudflare' ? 'Cloudflare tidak menyediakan video.' : undefined}>
+              <input value={videoModel} onChange={(e) => setVideoModel(e.target.value)} className={inputCls} disabled={!isOwner || provider === 'cloudflare'} />
             </Field>
+          </div>
+          <div className="space-y-3">
+            <span className="block font-label text-label-lg text-on-surface">Sumber suara (TTS)</span>
+            <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Sumber TTS">
+              {([['provider', 'Provider (butuh key)'], ['local', 'Lokal Piper (gratis, tanpa key)']] as const).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="radio"
+                  aria-checked={ttsSource === v}
+                  disabled={!isOwner}
+                  onClick={() => setTtsSource(v)}
+                  className={cx(
+                    'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md',
+                    ttsSource === v ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {ttsSource === 'local' && (
+              <>
+                <Field label="Suara lokal" hint="Model (~60MB) diunduh sekali saat pertama dipakai dan diverifikasi sha256. Butuh Python 3 di mesin engine. Piper berjalan sebagai proses terpisah (GPL-3.0); suara id_ID-news_tts berlisensi MIT (rhasspy/piper-voices).">
+                  <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)} className={inputCls} disabled={!isOwner} aria-label="Suara lokal">
+                    {(localVoices.length > 0 ? localVoices : [{ id: 'id_ID-news_tts-medium', label: 'Indonesia — News TTS (medium)' }, { id: 'en_US-lessac-medium', label: 'Inggris — Lessac (medium)' }]).map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
           </div>
           <InlineField label="API key" hint={hasKey ? 'Key sudah terpasang. Isi hanya bila ingin mengganti.' : 'Key disimpan terenkripsi; tidak pernah ditampilkan kembali.'}>
             <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className={cx(inputCls, 'h-10')} placeholder="••••••••" autoComplete="off" disabled={!isOwner} />

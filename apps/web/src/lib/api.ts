@@ -325,7 +325,7 @@ export interface AstaClient {
   attachmentBlob(id: string, opts?: { thumb?: boolean }): Promise<Blob>;
   listAttachments(kind?: string): Promise<GalleryAttachment[]>;
   getMediaConfig(): Promise<MediaConfig>;
-  updateMediaConfig(input: { provider: 'fal' | 'openai'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string }): Promise<MediaConfig>;
+  updateMediaConfig(input: { provider: 'fal' | 'openai' | 'cloudflare'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string; cfAccountId?: string; ttsSource?: 'provider' | 'local'; ttsVoice?: string }): Promise<MediaConfig>;
   setMediaKey(apiKey: string): Promise<void>;
   deleteMediaKey(): Promise<void>;
   generateMedia(roomId: string, kind: 'image' | 'voice' | 'video', prompt: string): Promise<{ status: 'done' | 'processing'; jobId: string | null }>;
@@ -345,12 +345,22 @@ export interface GalleryAttachment {
 }
 
 export interface MediaConfig {
-  provider: 'fal' | 'openai';
+  provider: 'fal' | 'openai' | 'cloudflare';
   baseUrl: string | null;
   imageModel: string;
   ttsModel: string;
   videoModel: string;
+  cfAccountId: string | null;
+  ttsSource: 'provider' | 'local';
+  ttsVoice: string;
   hasKey: boolean;
+  localVoices?: LocalVoice[];
+}
+
+export interface LocalVoice {
+  id: string;
+  label: string;
+  lang: string;
 }
 
 export interface AstaClient {
@@ -1076,11 +1086,11 @@ class EngineClient implements AstaClient {
   }
 
   async getMediaConfig(): Promise<MediaConfig> {
-    const r = await this.req<{ config: MediaConfig }>('/api/media/config');
-    return r.config;
+    const r = await this.req<{ config: MediaConfig; localVoices?: LocalVoice[] }>('/api/media/config');
+    return { ...r.config, localVoices: r.localVoices ?? [] } as MediaConfig;
   }
 
-  async updateMediaConfig(input: { provider: 'fal' | 'openai'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string }): Promise<MediaConfig> {
+  async updateMediaConfig(input: { provider: 'fal' | 'openai' | 'cloudflare'; baseUrl?: string; imageModel?: string; ttsModel?: string; videoModel?: string; cfAccountId?: string; ttsSource?: 'provider' | 'local'; ttsVoice?: string }): Promise<MediaConfig> {
     const r = await this.req<{ config: MediaConfig }>('/api/media/config', { method: 'PUT', body: JSON.stringify(input) });
     return r.config;
   }

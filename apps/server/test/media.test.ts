@@ -2,7 +2,7 @@
 // fal gambar/TTS/video-async, OpenAI-compatible gambar/TTS/video,
 // tanpa key → ditolak jelas, kapabilitas media mati → tool ditolak.
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -64,6 +64,13 @@ beforeAll(async () => {
     if (url === '/v1/videos' && req.method === 'POST') return json({ id: 'v1', status: 'queued' });
     if (url === '/v1/videos/v1') return json({ id: 'v1', status: 'completed' });
     if (url === '/v1/videos/v1/content') { res.writeHead(200, { 'content-type': 'video/mp4' }); return res.end(MP4); }
+    if (url === '/client/v4/accounts/acct123/ai/run/@cf/black-forest-labs/flux-1-schnell') {
+      return json({ success: true, result: { image: PNG_1PX.toString('base64') } });
+    }
+    if (url === '/client/v4/accounts/acct-habis/ai/run/@cf/black-forest-labs/flux-1-schnell') {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, errors: [{ code: 3036, message: 'daily limit exceeded' }] }));
+    }
     res.writeHead(404);
     res.end('{}');
   });
@@ -214,5 +221,71 @@ describe('generate media', () => {
     expect(ok.ok).toBe(true);
     const msgs = await roomMessages();
     expect(msgs.some((m) => m.parts.some((p) => p.type === 'text' && p.text?.includes('Gambar selesai')))).toBe(true);
+  });
+
+  it('cloudflare: gambar gratis sukses; kuota habis → pesan reset 00:00 UTC; suara/video ditolak jelas', async () => {
+    const put = await api<{ config: { provider: string; cfAccountId: string } }>('PUT', '/api/media/config', owner.token, {
+      provider: 'cloudflare', baseUrl: `${mockBase}/client/v4`, cfAccountId: 'acct123',
+    });
+    expect(put.status).toBe(200);
+    expect(put.json.config.cfAccountId).toBe('acct123');
+
+    const gen = await api<{ status: string; attachment: { mimeType: string } }>(
+      'POST', `/api/rooms/${roomId}/media/generate`, owner.token, { kind: 'image', prompt: 'gunung' },
+    );
+    expect(gen.status).toBe(201);
+    expect(gen.json.attachment.mimeType).toBe('image/jpeg');
+
+    await api('PUT', '/api/media/config', owner.token, { provider: 'cloudflare', baseUrl: `${mockBase}/client/v4`, cfAccountId: 'acct-habis' });
+    const quota = await api('POST', `/api/rooms/${roomId}/media/generate`, owner.token, { kind: 'image', prompt: 'gunung' });
+    expect(quota.status).toBe(502);
+    expect(String(quota.json.error)).toContain('kuota gratis Cloudflare hari ini habis, reset 00:00 UTC');
+
+    const voice = await api('POST', `/api/rooms/${roomId}/media/generate`, owner.token, { kind: 'voice', prompt: 'halo' });
+    expect(voice.status).toBe(502);
+    expect(String(voice.json.error)).toContain('hanya untuk gambar');
+
+    const video = await api('POST', `/api/rooms/${roomId}/media/generate`, owner.token, { kind: 'video', prompt: 'ombak' });
+    expect(video.status).toBe(502);
+    expect(String(video.json.error)).toContain('hanya untuk gambar');
+  });
+
+  it('TTS lokal Piper (mock binary): teks Indonesia → WAV valid terposting', async () => {
+    // WAV fixture: 0,5 detik hening 22050Hz mono 16-bit.
+    const rate = 22050;
+    const frames = Math.floor(rate / 2);
+    const wav = Buffer.alloc(44 + frames * 2);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + frames * 2, 4); wav.write('WAVE', 8);
+    wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+    wav.write('data', 36); wav.writeUInt32LE(frames * 2, 40);
+    const fixture = join(attDir, 'fixture.wav');
+    writeFileSync(fixture, wav);
+    const bin = join(attDir, 'piper-mock.sh');
+    writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\nwhile [ $# -gt 0 ]; do if [ "$1" = "--output_file" ]; then shift; cp "${fixture}" "$1"; fi; shift; done\n`);
+    chmodSync(bin, 0o755);
+    process.env.ASTAMESH_PIPER_BIN = bin;
+    process.env.ASTAMESH_TTS_ROOT = join(attDir, 'tts-models');
+    process.env.ASTAMESH_TTS_SKIP_DOWNLOAD = '1';
+    try {
+      const put = await api('PUT', '/api/media/config', owner.token, {
+        provider: 'cloudflare', cfAccountId: 'acct123', ttsSource: 'local', ttsVoice: 'id_ID-news_tts-medium',
+      });
+      expect(put.status).toBe(200);
+      const gen = await api<{ status: string; attachment: { id: string; mimeType: string } }>(
+        'POST', `/api/rooms/${roomId}/media/generate`, owner.token, { kind: 'voice', prompt: 'Halo, ini uji suara Bahasa Indonesia.' },
+      );
+      expect(gen.status).toBe(201);
+      expect(gen.json.attachment.mimeType).toBe('audio/wav');
+      const dl = await fetch(`${base}/api/attachments/${gen.json.attachment.id}`, { headers: { authorization: `Bearer ${owner.token}` } });
+      const bytes = Buffer.from(await dl.arrayBuffer());
+      expect(bytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
+      const msgs = await roomMessages();
+      expect(msgs.some((m) => m.parts.some((p) => p.type === 'text' && p.text?.includes('Suara selesai')))).toBe(true);
+    } finally {
+      delete process.env.ASTAMESH_PIPER_BIN;
+      delete process.env.ASTAMESH_TTS_ROOT;
+      delete process.env.ASTAMESH_TTS_SKIP_DOWNLOAD;
+    }
   });
 });

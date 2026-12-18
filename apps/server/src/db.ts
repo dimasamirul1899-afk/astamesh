@@ -1079,6 +1079,10 @@ async function migrate(db: Db, opts: OpenDbOptions): Promise<void> {
   (await migrateEmailVerification(db));
   // Login Google: subjek OpenID (sub) per user, unik bila terisi.
   (await ensureColumn(db, 'users', 'google_sub', 'TEXT'));
+  // v0.18.0+: preset Cloudflare + TTS lokal pada konfigurasi media.
+  (await ensureColumn(db, 'media_providers', 'cf_account_id', 'TEXT'));
+  (await ensureColumn(db, 'media_providers', 'tts_source', "TEXT NOT NULL DEFAULT 'provider'"));
+  (await ensureColumn(db, 'media_providers', 'tts_voice', 'TEXT'));
   (await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL'));
   (await ensureColumn(db, 'agents', 'workspace_id', 'TEXT'));
   (await ensureColumn(db, 'agents', 'user_id', 'TEXT'));

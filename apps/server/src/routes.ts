@@ -162,6 +162,7 @@ import {
   type MediaKind,
   type MediaService,
 } from './media.js';
+import { PIPER_VOICES } from './tts.js';
 
 export interface RouteDeps {
   db: Db;
@@ -271,19 +272,22 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   // ---- media (v0.18.0): konfigurasi provider BYO key + generate manusia ----
   app.get('/api/media/config', { preHandler: authGuard }, async (req) => {
     const cfg = await getMediaConfig(db, vault, req.auth!.workspaceId);
-    return { config: cfg };
+    return { config: cfg, localVoices: PIPER_VOICES.map((v) => ({ id: v.id, label: v.label, lang: v.lang })) };
   });
 
   app.put('/api/media/config', { preHandler: ownerOnly }, async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const provider = body.provider === 'openai' ? 'openai' : body.provider === 'fal' ? 'fal' : null;
-    if (!provider) return fail(reply, 400, 'provider harus fal atau openai');
+    const provider = body.provider === 'openai' ? 'openai' : body.provider === 'cloudflare' ? 'cloudflare' : body.provider === 'fal' ? 'fal' : null;
+    if (!provider) return fail(reply, 400, 'provider harus fal, openai, atau cloudflare');
     await setMediaConfig(db, req.auth!.workspaceId, {
       provider,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : null,
       imageModel: typeof body.imageModel === 'string' ? body.imageModel : undefined,
       ttsModel: typeof body.ttsModel === 'string' ? body.ttsModel : undefined,
       videoModel: typeof body.videoModel === 'string' ? body.videoModel : undefined,
+      cfAccountId: typeof body.cfAccountId === 'string' ? body.cfAccountId : null,
+      ttsSource: body.ttsSource === 'local' ? 'local' : 'provider',
+      ttsVoice: typeof body.ttsVoice === 'string' ? body.ttsVoice : undefined,
     });
     return { config: await getMediaConfig(db, vault, req.auth!.workspaceId) };
   });

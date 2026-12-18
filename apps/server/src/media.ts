@@ -4,13 +4,16 @@
 // mendukung endpoint /videos). Tanpa key terkonfigurasi fitur gagal
 // tertutup — key operator tidak pernah dipakai di jalur ini.
 // Hasil disimpan sebagai lampiran dan diposting sebagai pesan.
+import { dirname, join } from 'node:path';
 import { nowIso, uuidv7, type Part } from '@astamesh/core';
 import type { Db } from './db.js';
 import type { Vault } from './vault.js';
 import { filePart, saveAttachment, MAX_ATTACHMENT_BYTES, type Attachment } from './attachments.js';
+import { DEFAULT_TTS_VOICE, LocalTts } from './tts.js';
 
 export type MediaKind = 'image' | 'voice' | 'video';
-export type MediaProviderId = 'fal' | 'openai';
+export type MediaProviderId = 'fal' | 'openai' | 'cloudflare';
+export type TtsSource = 'provider' | 'local';
 
 export interface MediaConfig {
   provider: MediaProviderId;
@@ -18,6 +21,9 @@ export interface MediaConfig {
   imageModel: string;
   ttsModel: string;
   videoModel: string;
+  cfAccountId: string | null;
+  ttsSource: TtsSource;
+  ttsVoice: string;
   hasKey: boolean;
 }
 
@@ -32,6 +38,11 @@ export const MEDIA_DEFAULTS: Record<MediaProviderId, { imageModel: string; ttsMo
     ttsModel: 'tts-1',
     videoModel: '',
   },
+  cloudflare: {
+    imageModel: '@cf/black-forest-labs/flux-1-schnell',
+    ttsModel: '',
+    videoModel: '',
+  },
 };
 
 const KEY_NAME = (workspaceId: string) => `media:${workspaceId}:api_key`;
@@ -40,7 +51,7 @@ export async function getMediaConfig(db: Db, vault: Vault, workspaceId: string):
   const row = (await db.get('SELECT * FROM media_providers WHERE workspace_id = ?', [workspaceId])) as
     | Record<string, unknown>
     | undefined;
-  const provider: MediaProviderId = row?.provider === 'openai' ? 'openai' : 'fal';
+  const provider: MediaProviderId = row?.provider === 'openai' ? 'openai' : row?.provider === 'cloudflare' ? 'cloudflare' : 'fal';
   const d = MEDIA_DEFAULTS[provider];
   return {
     provider,
@@ -48,6 +59,9 @@ export async function getMediaConfig(db: Db, vault: Vault, workspaceId: string):
     imageModel: row?.image_model ? String(row.image_model) : d.imageModel,
     ttsModel: row?.tts_model ? String(row.tts_model) : d.ttsModel,
     videoModel: row?.video_model ? String(row.video_model) : d.videoModel,
+    cfAccountId: row?.cf_account_id ? String(row.cf_account_id) : null,
+    ttsSource: row?.tts_source === 'local' ? 'local' : 'provider',
+    ttsVoice: row?.tts_voice ? String(row.tts_voice) : DEFAULT_TTS_VOICE,
     hasKey: await vault.hasSecret(db, null, KEY_NAME(workspaceId)),
   };
 }
@@ -55,14 +69,24 @@ export async function getMediaConfig(db: Db, vault: Vault, workspaceId: string):
 export async function setMediaConfig(
   db: Db,
   workspaceId: string,
-  input: { provider: MediaProviderId; baseUrl?: string | null; imageModel?: string; ttsModel?: string; videoModel?: string },
+  input: {
+    provider: MediaProviderId;
+    baseUrl?: string | null;
+    imageModel?: string;
+    ttsModel?: string;
+    videoModel?: string;
+    cfAccountId?: string | null;
+    ttsSource?: TtsSource;
+    ttsVoice?: string;
+  },
 ): Promise<void> {
   const d = MEDIA_DEFAULTS[input.provider];
   await db.run(
-    `INSERT INTO media_providers (workspace_id, provider, base_url, image_model, tts_model, video_model, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO media_providers (workspace_id, provider, base_url, image_model, tts_model, video_model, cf_account_id, tts_source, tts_voice, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(workspace_id) DO UPDATE SET provider = excluded.provider, base_url = excluded.base_url,
-       image_model = excluded.image_model, tts_model = excluded.tts_model, video_model = excluded.video_model, updated_at = excluded.updated_at`,
+       image_model = excluded.image_model, tts_model = excluded.tts_model, video_model = excluded.video_model,
+       cf_account_id = excluded.cf_account_id, tts_source = excluded.tts_source, tts_voice = excluded.tts_voice, updated_at = excluded.updated_at`,
     [
       workspaceId,
       input.provider,
@@ -70,6 +94,9 @@ export async function setMediaConfig(
       input.imageModel?.trim() || d.imageModel,
       input.ttsModel?.trim() || d.ttsModel,
       input.videoModel?.trim() ?? d.videoModel,
+      input.cfAccountId?.trim() ? input.cfAccountId.trim() : null,
+      input.ttsSource === 'local' ? 'local' : 'provider',
+      input.ttsVoice?.trim() || DEFAULT_TTS_VOICE,
       nowIso(),
     ],
   );
@@ -251,6 +278,60 @@ class OpenAiAdapter {
   }
 }
 
+/**
+ * Cloudflare Workers AI (preset gratis, gambar saja): FLUX.1 Schnell via
+ * /accounts/{id}/ai/run/{model}. Kuota gratis 10.000 neurons/hari per akun;
+ * habis → HTTP 429 error 3036. TTS/video tidak disediakan preset ini.
+ */
+class CloudflareAdapter {
+  constructor(private cfg: MediaConfig, private key: string) {}
+  private base(): string { return this.cfg.baseUrl ?? 'https://api.cloudflare.com/client/v4'; }
+
+  async image(prompt: string): Promise<GeneratedBytes> {
+    if (!this.cfg.cfAccountId) {
+      throw new Error('Cloudflare Account ID belum diisi di Pengaturan → Media');
+    }
+    const res = await fetch(`${this.base()}/accounts/${this.cfg.cfAccountId}/ai/run/${this.cfg.imageModel}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, steps: 4 }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { errors?: { code?: number; message?: string }[] };
+      const code = body.errors?.[0]?.code;
+      if (res.status === 429 || code === 3036) {
+        throw new Error('kuota gratis Cloudflare hari ini habis, reset 00:00 UTC');
+      }
+      throw new Error(`Cloudflare Workers AI HTTP ${res.status}: ${String(body.errors?.[0]?.message ?? '').slice(0, 200)}`);
+    }
+    if (contentType.startsWith('image/')) {
+      const data = Buffer.from(await res.arrayBuffer());
+      if (data.length > MAX_ATTACHMENT_BYTES) throw new Error('hasil media melebihi batas 25MB');
+      const mimeType = contentType.split(';')[0];
+      return { data, mimeType, name: `gambar.${extForMime(mimeType)}` };
+    }
+    const body = (await res.json().catch(() => ({}))) as { result?: { image?: string } };
+    if (body.result?.image) {
+      return { data: Buffer.from(body.result.image, 'base64'), mimeType: 'image/jpeg', name: 'gambar.jpg' };
+    }
+    throw new Error('Cloudflare tidak mengembalikan gambar');
+  }
+
+  async voice(): Promise<GeneratedBytes> {
+    throw new Error('preset Cloudflare hanya untuk gambar — pakai TTS lokal Piper atau provider fal/OpenAI-compatible untuk suara');
+  }
+
+  async videoStart(): Promise<VideoJobRef> {
+    throw new Error('preset Cloudflare hanya untuk gambar — video butuh provider fal/OpenAI-compatible');
+  }
+
+  async videoPoll(): Promise<'pending' | GeneratedBytes> {
+    throw new Error('preset Cloudflare tidak mendukung video');
+  }
+}
+
 export interface GenerateInput {
   workspaceId: string;
   roomId: string;
@@ -273,12 +354,22 @@ export class MediaService {
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
 
+  private localTts: LocalTts | null = null;
+
   constructor(
     private db: Db,
     private vault: Vault,
     private root: string,
     private poster: Poster,
   ) {}
+
+  private tts(): LocalTts {
+    if (!this.localTts) {
+      const root = process.env.ASTAMESH_TTS_ROOT ?? join(dirname(this.root), 'tts-models');
+      this.localTts = new LocalTts(root);
+    }
+    return this.localTts;
+  }
 
   start(): void {
     if (this.timer) return;
@@ -292,18 +383,41 @@ export class MediaService {
     this.timer = null;
   }
 
-  private async adapter(workspaceId: string): Promise<FalAdapter | OpenAiAdapter> {
+  private async adapter(workspaceId: string): Promise<FalAdapter | OpenAiAdapter | CloudflareAdapter> {
     const cfg = await getMediaConfig(this.db, this.vault, workspaceId);
     const key = await this.vault.getSecret(this.db, null, KEY_NAME(workspaceId));
     if (!key) {
       throw new Error('provider media belum dikonfigurasi: isi API key di Pengaturan → Media (BYO key milik workspace)');
     }
-    return cfg.provider === 'openai' ? new OpenAiAdapter(cfg, key) : new FalAdapter(cfg, key);
+    if (cfg.provider === 'openai') return new OpenAiAdapter(cfg, key);
+    if (cfg.provider === 'cloudflare') return new CloudflareAdapter(cfg, key);
+    return new FalAdapter(cfg, key);
   }
 
   async generate(input: GenerateInput): Promise<GenerateResult> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error('prompt kosong');
+    // TTS lokal Piper tidak butuh key provider.
+    if (input.kind === 'voice') {
+      const cfg = await getMediaConfig(this.db, this.vault, input.workspaceId);
+      if (cfg.ttsSource === 'local') {
+        const bytes = await this.tts().synthesize(prompt, cfg.ttsVoice);
+        const att = await saveAttachment(this.db, this.root, {
+          workspaceId: input.workspaceId,
+          roomId: input.roomId,
+          uploaderId: input.senderId,
+          name: bytes.name,
+          mimeType: bytes.mimeType,
+          data: bytes.data,
+          source: 'generated',
+        });
+        await this.poster(input.roomId, input.senderId, [
+          { type: 'text', text: `${KIND_LABEL.voice} selesai dibuat.` },
+          filePart(att),
+        ]);
+        return { status: 'done', attachment: att };
+      }
+    }
     const adapter = await this.adapter(input.workspaceId);
     if (input.kind === 'video') {
       const ref = await adapter.videoStart(prompt);
