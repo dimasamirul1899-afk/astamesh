@@ -39,7 +39,7 @@ export function Topbar({ onOpenSidebar, sidebarCollapsed, onToggleSidebar }: { o
           </>
         ) : (
           <h1 className="truncate font-title text-title-md text-on-surface">
-            {s.view === 'tasks' ? 'Papan tugas' : s.view === 'memory' ? 'Memori bersama' : s.view === 'agents' ? 'Agents' : s.view === 'agent' ? (s.agentById(s.selectedAgentId ?? '')?.displayName ?? 'Agent') : s.view === 'devices' ? 'Perangkat & Remote' : s.view === 'gallery' ? 'Project / Galeri' : 'Pengaturan'}
+            {s.view === 'tasks' ? 'Papan tugas' : s.view === 'memory' ? 'Memori bersama' : s.view === 'agents' ? 'Agents' : s.view === 'agent' ? (s.agentById(s.selectedAgentId ?? '')?.displayName ?? 'Agent') : s.view === 'devices' ? 'Perangkat & Remote' : s.view === 'gallery' ? 'Project / Galeri' : s.view === 'marketplace' ? 'Marketplace Skill' : s.view === 'topup' ? 'Topup ASTAC' : 'Pengaturan'}
           </h1>
         )}
       </div>
