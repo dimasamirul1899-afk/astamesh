@@ -319,6 +319,9 @@
 
 /* ---------- Base ---------- */
 html, body, #root { height: 100%; }
+/* Pengaman mobile: tidak ada halaman yang boleh menggeser body ke samping.
+   `clip` (bukan hidden) agar position:sticky tetap bekerja. */
+html, body { overflow-x: clip; }
 body {
   font-family: var(--font-ui);
   font-synthesis: none;

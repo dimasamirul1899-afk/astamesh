@@ -135,7 +135,7 @@ function MediaSection() {
                 disabled={!isOwner}
                 onClick={() => setProvider(p)}
                 className={cx(
-                  'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md',
+                  'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md max-md:h-11',
                   provider === p ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
                 )}
               >
@@ -160,7 +160,7 @@ function MediaSection() {
           <Field label="Base URL (opsional)" hint={provider === 'fal' ? 'Kosong = fal.run / queue.fal.run.' : provider === 'cloudflare' ? 'Kosong = api.cloudflare.com/client/v4.' : 'Kosong = api.openai.com/v1. Isi untuk provider kompatibel lain.'}>
             <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder={provider === 'fal' ? 'https://fal.run' : provider === 'cloudflare' ? 'https://api.cloudflare.com/client/v4' : 'https://api.openai.com/v1'} disabled={!isOwner} />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Field label="Model gambar">
               <input value={imageModel} onChange={(e) => setImageModel(e.target.value)} className={inputCls} disabled={!isOwner} />
             </Field>
@@ -183,7 +183,7 @@ function MediaSection() {
                   disabled={!isOwner}
                   onClick={() => setTtsSource(v)}
                   className={cx(
-                    'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md',
+                    'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md max-md:h-11',
                     ttsSource === v ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
                   )}
                 >
@@ -304,7 +304,7 @@ function ProfileSection() {
         </InlineField>
       </form>
       <form className="mt-5 space-y-4 border-t border-outline-variant pt-4" onSubmit={(e) => { e.preventDefault(); void savePassword(); }}>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Kata sandi saat ini">
             <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} placeholder="Kata sandi saat ini" autoComplete="current-password" required />
           </Field>
@@ -462,7 +462,7 @@ export function SettingsView() {
             title="Akun otak"
             hint="Perawatan akun otak agent milikmu: jaringan/proxy, audit egress, dan hapus akun. Menghubungkan otak untuk agent baru dilakukan langsung di alur Tambah Agent; menghubungkan ulang agent lama ada di Edit agent."
           />
-          <div className="mt-3 grid gap-4 xl:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-4 xl:grid-cols-2">
             <MuseAccountsSection />
             <GeminiCliSection />
           </div>

@@ -195,7 +195,7 @@ function TaskDetail({ task }: { task: Task }) {
           {canEvidence && (
             <section aria-label="Kirim bukti baru" className="space-y-3">
               <h3 className="font-label text-label-lg text-on-surface">Kirim bukti</h3>
-              <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
                 <Field label="Jenis bukti">
                   <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
                     <option value="note">Catatan</option>
@@ -319,7 +319,7 @@ function CreateTaskDialog({ open, onClose }: { open: boolean; onClose: () => voi
               {s.rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </select>
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Owner (pengerja)">
               <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)} className={inputCls}>
                 <option value="">Belum ditugaskan</option>
@@ -415,7 +415,7 @@ export function TaskBoard({ openCreate, onCreateHandled }: { openCreate?: boolea
                   if (next.has(col.key)) next.delete(col.key); else next.add(col.key);
                   return next;
                 })}
-                className={`cursor-pointer rounded-full border px-2.5 py-1 font-label text-label-sm ${hiddenCols.has(col.key) ? 'border-outline-variant text-on-surface-variant opacity-50' : 'border-primary text-primary'}`}
+                className={`inline-flex cursor-pointer items-center rounded-full border px-2.5 py-1 font-label text-label-sm max-md:min-h-10 ${hiddenCols.has(col.key) ? 'border-outline-variant text-on-surface-variant opacity-50' : 'border-primary text-primary'}`}
               >
                 {col.label}
               </button>

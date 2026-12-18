@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { BookOpen, Check, Search, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Button, Chip, EmptyState, cx } from './ui';
-import { MarkdownText } from './Markdown';
+import { MarkdownText } from './MarkdownText';
 import { fmtRelative } from '../lib/format';
 
 const SCOPES = [
@@ -50,7 +50,7 @@ export function MemoryBrowser() {
               aria-pressed={scope === id}
               onClick={() => runSearch(q, id)}
               className={cx(
-                'min-h-9 cursor-pointer rounded-full px-3 transition-colors duration-[var(--motion-state)]',
+                'min-h-9 cursor-pointer rounded-full px-3 transition-colors duration-[var(--motion-state)] max-md:min-h-11',
                 scope === id
                   ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
                   : 'border border-outline-variant bg-surface font-body text-body-sm text-on-surface-variant hover:bg-surface-container',
@@ -61,7 +61,7 @@ export function MemoryBrowser() {
           ))}
         </div>
 
-        <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]">
+        <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px] min-[1440px]:grid-cols-[minmax(0,1fr)_380px]">
           <section aria-label="Hasil memori">
             {s.memoryError ? (
               <EmptyState

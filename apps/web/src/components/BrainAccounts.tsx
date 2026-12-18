@@ -1301,7 +1301,7 @@ function ProxyProfilesSection({ profiles, disabled, onChanged }: {
         </div>
       ) : (
         <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Nama profil">
               <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="Rotator US" required />
             </Field>

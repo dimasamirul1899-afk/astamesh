@@ -6,7 +6,7 @@ import {
 import type { Message, ToolTrace } from '../lib/types';
 import { useStore } from '../lib/store';
 import { Avatar, Chip, agentColor, cx } from './ui';
-import { MarkdownText } from './Markdown';
+import { MarkdownText } from './MarkdownText';
 import { AttachmentList } from './AttachmentView';
 import { fmtDuration, fmtTime } from '../lib/format';
 import { actorDisplayLabel, actorHandleLabel, dmSenderLabel, isSystemMessage } from '../lib/message-labels';

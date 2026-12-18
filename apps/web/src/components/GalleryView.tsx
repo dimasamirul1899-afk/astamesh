@@ -100,7 +100,7 @@ export function GalleryView() {
               aria-selected={filter === f.key}
               onClick={() => setFilter(f.key)}
               className={cx(
-                'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md',
+                'inline-flex h-9 cursor-pointer items-center rounded-full px-3 font-label text-label-md max-md:h-11',
                 filter === f.key ? 'bg-primary-container text-on-primary-container' : 'bg-surface-container text-on-surface-variant hover:text-on-surface',
               )}
             >
@@ -157,7 +157,7 @@ export function GalleryView() {
                 <Button variant="secondary" size="sm" onClick={() => void download(selected)}>
                   <Download size={14} aria-hidden /> Unduh
                 </Button>
-                <button type="button" aria-label="Tutup pratinjau" className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container" onClick={() => setSelected(null)}>
+                <button type="button" aria-label="Tutup pratinjau" className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container max-md:h-11 max-md:w-11" onClick={() => setSelected(null)}>
                   <X size={16} aria-hidden />
                 </button>
               </div>

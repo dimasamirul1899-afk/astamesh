@@ -193,7 +193,7 @@ export function Composer() {
             <Button variant="primary" size="sm" onClick={() => void runGenerate()} disabled={!genPrompt.trim() || genBusy}>
               {genBusy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : null} Buat
             </Button>
-            <button type="button" aria-label="Batal generate" className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container" onClick={() => setGenKind(null)}>
+            <button type="button" aria-label="Batal generate" className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-sm text-on-surface-variant hover:bg-surface-container max-md:h-11 max-md:w-11" onClick={() => setGenKind(null)}>
               <X size={15} aria-hidden />
             </button>
           </div>
