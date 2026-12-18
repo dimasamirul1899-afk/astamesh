@@ -101,10 +101,13 @@ export function saveConnection(c: ConnectionConfig) {
 export class ApiError extends Error {
   errorId: string;
   status?: number;
-  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, status?: number) {
+  /** Kode mesin dari engine (mis. otp_wrong) bila dikirim. */
+  code?: string;
+  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, status?: number, code?: string) {
     super(message);
     this.errorId = errorId;
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -410,6 +413,9 @@ export interface AstaClient {
   deleteProxyProfile(id: string): Promise<void>;
   testProxyProfile(id: string): Promise<{ egressIp: string; elapsedMs: number }>;
   createMuseAccount(label: string, mode?: 'brain' | 'manual'): Promise<MuseAccount>;
+  startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; account: MuseAccount }>;
+  confirmMuseOtp(pendingId: string, code: string): Promise<MuseAccount>;
+  heartbeatMuseAccount(id: string): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
   startRemoteMuseLogin(id: string): Promise<void>;
   museRemoteLoginWsUrl(id: string): string;
@@ -425,7 +431,7 @@ export interface AstaClient {
   telegramLinkStatus(): Promise<import('./types').TelegramLinkInfo>;
   issueTelegramLink(): Promise<import('./types').TelegramLinkIssue>;
   unlinkTelegram(): Promise<{ ok: boolean; botNotified: boolean }>;
-  getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }>;
+  getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; quota: import('./types').MuseQuotaInfo | null; remaining: number | null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
   listGeminiAccounts(): Promise<GeminiCliAccount[]>;
   createGeminiAccount(label: string): Promise<GeminiCliAccount>;
@@ -757,7 +763,7 @@ class EngineClient implements AstaClient {
       throw new ApiError(`Engine di ${this.cfg.baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
     }
     const body = (await res.json().catch(() => ({}))) as Raw;
-    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`, undefined, res.status);
+    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`, undefined, res.status, typeof body.code === 'string' ? body.code : undefined);
     return body as T;
   }
 
@@ -1410,6 +1416,10 @@ class EngineClient implements AstaClient {
   private mapMuseAccount(raw: Raw): MuseAccount {
     const network = (raw.network ?? {}) as Raw;
     const egress = (raw.egress ?? {}) as Raw;
+    const identityRaw = (raw.identity ?? null) as Raw | null;
+    const healthRaw = (raw.health ?? {}) as Raw;
+    const quotaRaw = (raw.quota ?? null) as Raw | null;
+    const numOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     const detailRaw = (egress.detail ?? null) as Raw | null;
     const ipOrNull = (v: unknown) => (typeof v === 'string' && v ? v : null);
     return {
@@ -1437,6 +1447,22 @@ class EngineClient implements AstaClient {
           ...(typeof detailRaw.warnedAt === 'string' ? { warnedAt: detailRaw.warnedAt } : {}),
         } : null,
       },
+      identity: identityRaw ? {
+        id: typeof identityRaw.id === 'string' ? identityRaw.id : null,
+        email: typeof identityRaw.email === 'string' ? identityRaw.email : null,
+      } : null,
+      health: {
+        status: healthRaw.status === 'ok' || healthRaw.status === 'dead' || healthRaw.status === 'unknown' ? healthRaw.status : null,
+        checkedAt: typeof healthRaw.checkedAt === 'string' ? healthRaw.checkedAt : null,
+      },
+      quota: quotaRaw && typeof quotaRaw.checkedAt === 'string' ? {
+        remainingTokens: numOrNull(quotaRaw.remainingTokens),
+        limitTokens: numOrNull(quotaRaw.limitTokens),
+        usedTokens: numOrNull(quotaRaw.usedTokens),
+        usedPct: numOrNull(quotaRaw.usedPct),
+        checkedAt: quotaRaw.checkedAt,
+        source: typeof quotaRaw.source === 'string' ? quotaRaw.source : '',
+      } : null,
       network: {
         mode: network.mode === 'direct' ? 'direct'
           : network.mode === 'proxy' ? 'proxy'
@@ -1546,6 +1572,27 @@ class EngineClient implements AstaClient {
       method: 'POST',
       body: JSON.stringify({ label, mode }),
     });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; account: MuseAccount }> {
+    const r = await this.req<{ pendingId: string; expiresInSec: number; account: Raw }>('/api/muse-accounts/otp/start', {
+      method: 'POST',
+      body: JSON.stringify({ email, ...(accountId ? { accountId } : {}) }),
+    });
+    return { pendingId: r.pendingId, expiresInSec: r.expiresInSec, account: this.mapMuseAccount(r.account) };
+  }
+
+  async confirmMuseOtp(pendingId: string, code: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>('/api/muse-accounts/otp/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ pendingId, code }),
+    });
+    return this.mapMuseAccount(r.account);
+  }
+
+  async heartbeatMuseAccount(id: string): Promise<MuseAccount> {
+    const r = await this.req<{ account: Raw }>(`/api/muse-accounts/${id}/heartbeat`, { method: 'POST', body: '{}' });
     return this.mapMuseAccount(r.account);
   }
 
@@ -1675,7 +1722,7 @@ class EngineClient implements AstaClient {
     return { ok: r.ok === true, botNotified: r.bot_notified === true };
   }
 
-  async getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; remaining: null; remainingNote: string }> {
+  async getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; quota: import('./types').MuseQuotaInfo | null; remaining: number | null; remainingNote: string }> {
     return this.req(`/api/muse-accounts/${id}/usage`);
   }
 

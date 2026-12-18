@@ -333,6 +333,28 @@ export interface DeviceExec {
 
 export type MuseAccountStatus = 'disconnected' | 'connecting' | 'connected' | 'expired' | 'quota_exhausted' | 'error';
 
+/** Identitas akun Muse terverifikasi dari probe sesi. */
+export interface MuseIdentityInfo {
+  id: string | null;
+  email: string | null;
+}
+
+/** Kesehatan sesi dari heartbeat berkala. */
+export interface MuseHealthInfo {
+  status: 'ok' | 'dead' | 'unknown' | null;
+  checkedAt: string | null;
+}
+
+/** Kuota nyata dari Muse; null per field = Muse tidak memberikannya. */
+export interface MuseQuotaInfo {
+  remainingTokens: number | null;
+  limitTokens: number | null;
+  usedTokens: number | null;
+  usedPct: number | null;
+  checkedAt: string;
+  source: string;
+}
+
 export interface MuseAccount {
   id: string;
   label: string;
@@ -347,6 +369,9 @@ export interface MuseAccount {
   network: MuseNetworkInfo;
   /** Keadaan leak-guard egress terakhir (audit 3 lapis). */
   egress: MuseEgressInfo;
+  identity: MuseIdentityInfo | null;
+  health: MuseHealthInfo;
+  quota: MuseQuotaInfo | null;
 }
 
 /** Verdict leak-guard egress: ok/leak/warn/error/direct. */

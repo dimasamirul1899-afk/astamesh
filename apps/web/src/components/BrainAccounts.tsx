@@ -33,7 +33,12 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
   const [manualAvailable, setManualAvailable] = useState<boolean | null>(null);
   const [networkNote, setNetworkNote] = useState('');
   const [nativeApp] = useState(() => detectNativeApp());
-  const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer'>('idle');
+  const [step, setStep] = useState<'idle' | 'waiting' | 'native' | 'sync-offer' | 'otp'>('idle');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpPendingId, setOtpPendingId] = useState<string | null>(null);
+  const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
+  const [otpAction, setOtpAction] = useState<'browser' | 'new-account' | null>(null);
   const [pending, setPending] = useState<MuseAccount | null>(null);
   const [busy, setBusy] = useState(false);
   const [cookieText, setCookieText] = useState('');
@@ -172,6 +177,56 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
     } finally { setBusy(false); }
   };
 
+  // Login OTP native (jalur utama): kode verifikasi dikirim Muse ke
+  // email pemilik akun; engine meneruskannya ke muse.ai tanpa
+  // membuka browser. Kode tidak disimpan di mana pun.
+  const otpStart = async () => {
+    const email = otpEmail.trim();
+    if (!email || busy) return;
+    setBusy(true);
+    setError('');
+    setOtpAction(null);
+    try {
+      const account = await ensureAccount();
+      const started = await s.client.startMuseOtp(email, account.id);
+      setPending(started.account);
+      setOtpPendingId(started.pendingId);
+      setOtpExpiresAt(Date.now() + started.expiresInSec * 1000);
+      setOtpCode('');
+      setStep('otp');
+      s.toast(`Kode verifikasi dikirim ke ${email}.`, 'success');
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string; code?: string };
+      setError(e.message ?? 'Kode verifikasi gagal dikirim.');
+    } finally { setBusy(false); }
+  };
+
+  const otpConfirm = async () => {
+    if (!otpPendingId || !otpCode.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const account = await s.client.confirmMuseOtp(otpPendingId, otpCode.trim());
+      setOtpCode('');
+      await refresh().catch(() => {});
+      if (!finishIfConnected(account)) {
+        setError(account.lastError ?? 'Sesi belum terhubung. Coba lagi atau pakai Login lewat browser.');
+        pollUntilConnected(account.id);
+      }
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string; code?: string };
+      setOtpCode('');
+      if (e.code === 'otp_expired') {
+        setStep('idle');
+        setOtpPendingId(null);
+      }
+      if (e.code === 'profile_incomplete') setOtpAction('browser');
+      if (e.code === 'identity_mismatch') setOtpAction('new-account');
+      setError(e.message ?? 'Kode verifikasi gagal diproses.');
+      await refresh().catch(() => {});
+    } finally { setBusy(false); }
+  };
+
   const start = async () => {
     // Di aplikasi (bukan engine lokal): login native di perangkat user.
     if (nativeApp && !manualAvailable) {
@@ -244,30 +299,41 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
       {step === 'idle' && (
         <>
           <p className="font-body text-body-sm text-on-surface-variant">
-            {manualAvailable
-              ? 'Klik tombol di bawah — browser akan terbuka langsung ke muse.ai. Login dengan akun Meta milikmu, kembali ke sini, lalu klik "Saya sudah login".'
-              : nativeApp
-                ? 'Klik tombol di bawah — login Muse terbuka di aplikasi ini, di perangkatmu sendiri. Selesai login, akun otomatis terhubung.'
-                : 'Klik tombol di bawah — jendela browser muse.ai akan muncul di sini. Login dengan akun Meta milikmu di jendela itu, dan akun otomatis terhubung. Tanpa menempel cookie.'}
+            Login dengan kode email: Muse mengirim kode verifikasi ke email akun Muse milikmu,
+            lalu akun otomatis terhubung di sini — tanpa membuka browser.
           </p>
           {(pending?.network.mode === 'proxy' || pending?.network.mode === 'server-proxy' || networkNote) && (
             <p className="font-body text-body-sm text-on-surface-variant">
               {pending?.network.mode === 'server-proxy'
-                ? 'Login di perangkatmu; jaringan agent di server: Proxy server Muse.'
+                ? 'Jaringan agent di server: Proxy server Muse (login kode email memakai jaringan yang sama).'
                 : pending?.network.mode === 'proxy'
-                  ? `Login di perangkatmu; jaringan agent di server: proxy${pending.network.proxy.label ? ` ${pending.network.proxy.label}` : ''}.`
+                  ? `Jaringan agent di server: proxy${pending.network.proxy.label ? ` ${pending.network.proxy.label}` : ''} (login kode email memakai jaringan yang sama).`
                   : networkNote}
             </p>
           )}
+          <Field label="Email akun Muse">
+            <input
+              type="email"
+              value={otpEmail}
+              onChange={(e) => setOtpEmail(e.target.value)}
+              className={inputCls}
+              placeholder="email@contoh.com"
+              autoComplete="email"
+              aria-label="Email akun Muse"
+            />
+          </Field>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" disabled={busy || manualAvailable === null} onClick={() => void start()}>
-              <Sparkles size={15} aria-hidden /> {busy ? `Menghubungkan… ${busySeconds} dtk` : 'Login Muse'}
+            <Button variant="primary" disabled={busy || !otpEmail.trim()} onClick={() => void otpStart()}>
+              <Sparkles size={15} aria-hidden /> {busy ? `Mengirim kode… ${busySeconds} dtk` : 'Kirim kode'}
             </Button>
-            {busy && busySeconds >= 5 && (
-              <span className="font-body text-body-sm text-on-surface-variant" role="status">
-                Server sedang memverifikasi sesi Muse — biasanya di bawah 1 menit, maksimal 2,5 menit.
-              </span>
-            )}
+            <button
+              type="button"
+              className="font-body text-body-sm text-on-surface-variant underline underline-offset-2 hover:text-on-surface"
+              disabled={busy || manualAvailable === null}
+              onClick={() => void start()}
+            >
+              Login lewat browser
+            </button>
             {nativeApp && !manualAvailable && (
               <button
                 type="button"
@@ -278,6 +344,53 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
               </button>
             )}
           </div>
+        </>
+      )}
+      {step === 'otp' && (
+        <>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Kode verifikasi dikirim ke <strong>{otpEmail.trim()}</strong>. Masukkan kode dari email itu
+            {otpExpiresAt ? ` (berlaku sampai ${new Date(otpExpiresAt).toLocaleTimeString('id-ID')})` : ''}.
+            Kode hanya diteruskan ke muse.ai dan tidak disimpan.
+          </p>
+          <Field label="Kode verifikasi">
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 8))}
+              className={inputCls + ' font-mono text-mono-sm tracking-widest'}
+              placeholder="123456"
+              aria-label="Kode verifikasi email"
+            />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" disabled={busy || otpCode.trim().length < 4} onClick={() => void otpConfirm()}>
+              {busy ? `Menghubungkan… ${busySeconds} dtk` : 'Hubungkan'}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void otpStart()}>
+              Kirim ulang kode
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => { setStep('idle'); setOtpCode(''); setOtpAction(null); }}>
+              Batal
+            </Button>
+            {busy && busySeconds >= 5 && (
+              <span className="font-body text-body-sm text-on-surface-variant" role="status">
+                Server sedang memverifikasi sesi Muse — biasanya di bawah 1 menit, maksimal 2,5 menit.
+              </span>
+            )}
+          </div>
+          {otpAction === 'browser' && (
+            <Button variant="ghost" disabled={busy} onClick={() => { setStep('idle'); void start(); }}>
+              Login lewat browser
+            </Button>
+          )}
+          {otpAction === 'new-account' && (
+            <Button variant="ghost" disabled={busy} onClick={() => { setPending(null); setStep('idle'); setOtpAction(null); setError(''); }}>
+              Buat akun Muse baru untuk email ini
+            </Button>
+          )}
         </>
       )}
       {step === 'native' && (
@@ -542,6 +655,26 @@ export function MuseAccountsSection() {
     } finally { setBusyId(null); }
   };
 
+  // Heartbeat manual: probe sesi + kuota nyata sekarang juga.
+  const heartbeatAccount = async (id: string) => {
+    setBusyId(id);
+    try {
+      const account = await s.client.heartbeatMuseAccount(id);
+      setAccounts((list) => (list ?? []).map((x) => (x.id === account.id ? account : x)));
+      s.toast(
+        account.health.status === 'ok'
+          ? `Sesi "${account.label}" sehat.`
+          : account.health.status === 'dead'
+            ? `Sesi "${account.label}" sudah tidak berlaku. Hubungkan lagi.`
+            : `Sesi "${account.label}" belum bisa dipastikan (jaringan).`,
+        account.health.status === 'ok' ? 'success' : 'error',
+      );
+    } catch (err) {
+      const e = err as { message?: string; errorId?: string };
+      s.toast(e.message ?? 'Cek sesi gagal.', 'error', e.errorId);
+    } finally { setBusyId(null); }
+  };
+
   // Audit leak-guard semua akun: bukti egress 3 lapis + cek sesi,
   // berurutan di engine. Chip tiap kartu diperbarui dari daftar segar.
   const auditAll = async () => {
@@ -671,6 +804,14 @@ export function MuseAccountsSection() {
                 {!a.manualOnly && a.status === 'connected' && (
                   <Chip tone="neutral">{a.sessionMode === 'cookie' ? 'Sesi cookie' : 'Profil server'}</Chip>
                 )}
+                {!a.manualOnly && a.health.status && (
+                  <Chip tone={a.health.status === 'ok' ? 'success' : a.health.status === 'dead' ? 'error' : 'warning'}>
+                    {a.health.status === 'ok' ? 'Sesi sehat' : a.health.status === 'dead' ? 'Sesi mati' : 'Sesi belum pasti'}
+                  </Chip>
+                )}
+                {!a.manualOnly && a.quota?.remainingTokens !== null && a.quota?.remainingTokens !== undefined && (
+                  <Chip tone="primary">Sisa {a.quota.remainingTokens.toLocaleString('id-ID')} token</Chip>
+                )}
                 <span className="ml-auto flex flex-wrap items-center gap-2">
                   {a.status !== 'connected' ? (
                     <Button size="sm" variant="primary" disabled={busy || (a.manualOnly && !loginAvailable) || (a.network.mode === 'vpn' && !a.network.profile) || (a.network.mode === 'proxy' && !a.network.proxy.source)} onClick={() => void open(a.id)}>
@@ -678,9 +819,14 @@ export function MuseAccountsSection() {
                     </Button>
                   ) : (
                     !a.manualOnly && (
-                      <Button size="sm" variant="secondary" disabled={busy} onClick={() => void testAccount(a.id)}>
-                        <PlugZap size={13} aria-hidden /> {busy ? 'Menguji…' : 'Tes'}
-                      </Button>
+                      <>
+                        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void testAccount(a.id)}>
+                          <PlugZap size={13} aria-hidden /> {busy ? 'Menguji…' : 'Tes'}
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void heartbeatAccount(a.id)}>
+                          Cek sesi
+                        </Button>
+                      </>
                     )
                   )}
                   {confirmDeleteId === a.id ? (
@@ -699,6 +845,13 @@ export function MuseAccountsSection() {
               </div>
               {a.lastError && a.status !== 'connected' && (
                 <p role="status" className="mt-1.5 font-body text-body-sm text-on-surface-variant">{a.lastError}</p>
+              )}
+              {!a.manualOnly && (a.identity?.email || a.health.checkedAt) && (
+                <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">
+                  {a.identity?.email ? `Akun Muse: ${a.identity.email}` : ''}
+                  {a.identity?.email && a.health.checkedAt ? ' · ' : ''}
+                  {a.health.checkedAt ? `Sesi dicek ${new Date(a.health.checkedAt).toLocaleString('id-ID')}` : ''}
+                </p>
               )}
               {egressText && (
                 <p className="mt-1.5 font-body text-body-sm text-on-surface-variant">{egressText}</p>
@@ -820,17 +973,18 @@ function MuseCookieImport({ disabled, onImport }: { disabled: boolean; onImport:
   );
 }
 
-/** Measured usage estimates (chars/4) from AstaMesh runs. Remaining
- * quota is not invented: Muse provides no verified usage endpoint. */
+/** Usage terukur (estimasi chars/4) + kuota nyata dari Muse bila
+ * endpoint kuotanya menjawab. Sisa tidak pernah dikarang. */
 function MuseUsageSection({ accountId }: { accountId: string }) {
   const s = useStore();
   const [usage, setUsage] = useState<import('../lib/types').MuseUsage | null>(null);
+  const [quota, setQuota] = useState<import('../lib/types').MuseQuotaInfo | null>(null);
   const [note, setNote] = useState<string>('');
 
   useEffect(() => {
     let mounted = true;
     s.client.getMuseUsage(accountId)
-      .then((r) => { if (mounted) { setUsage(r.usage); setNote(r.remainingNote); } })
+      .then((r) => { if (mounted) { setUsage(r.usage); setQuota(r.quota); setNote(r.remainingNote); } })
       .catch(() => { if (mounted) setUsage(null); });
     return () => { mounted = false; };
   }, [s.client, accountId]);
@@ -852,7 +1006,16 @@ function MuseUsageSection({ accountId }: { accountId: string }) {
       {usage.lastActiveAt && (
         <div>Terakhir aktif: {new Date(usage.lastActiveAt).toLocaleString('id-ID')}</div>
       )}
-      <div>{note}</div>
+      {quota ? (
+        <div>
+          Kuota Muse: {quota.remainingTokens !== null ? `sisa ${fmt(quota.remainingTokens)} token` : 'sisa tidak diberikan'}
+          {quota.limitTokens !== null ? ` dari ${fmt(quota.limitTokens)}` : ''}
+          {quota.usedPct !== null ? ` · terpakai ${quota.usedPct}%` : ''}
+          {` (dicek ${new Date(quota.checkedAt).toLocaleString('id-ID')})`}
+        </div>
+      ) : (
+        <div>{note}</div>
+      )}
     </div>
   );
 }
