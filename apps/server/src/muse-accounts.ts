@@ -20,7 +20,7 @@ import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
-import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseAuditEntry, type MuseEgressDetail, type MuseEgressInfo, type MuseEgressVerdict, type MuseNetworkUpdate, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
+import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseAuditEntry, type MuseEgressDetail, type MuseEgressInfo, type MuseEgressVerdict, type MuseHealthStatus, type MuseIdentityInfo, type MuseNetworkUpdate, type MuseQuotaInfo, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser, proxiedBrowserArgs } from './muse-manual-browser.js';
@@ -30,6 +30,7 @@ import {
   ProxyError,
   ProxyProfiles,
   checkProxy,
+  connectThroughProxy,
   defaultProxyPublicInfo,
   fetchEgressIpViaProxy,
   openBrowserProxy,
@@ -38,6 +39,15 @@ import {
   proxyErrorMessage,
   type ResolvedProxy,
 } from './muse-proxy.js';
+import {
+  MuseNativeAuth,
+  MuseOtpError,
+  createMuseHttpTransport,
+  museOtpErrorMessage,
+  type MuseHttpTransport,
+  type MuseIdentity,
+  type OtpCookie,
+} from './muse-otp-login.js';
 
 // ---------------------------------------------------------------- errors
 
@@ -493,6 +503,10 @@ export interface MuseManagerOptions {
     route?: (accountId: string) => Promise<string>;
     browser?: (accountId: string) => Promise<string>;
   };
+  /** Umur pending login OTP (tes memendekkan ini). Bawaan 10 menit. */
+  otpTtlMs?: number;
+  /** Interval heartbeat sesi Muse; 0 = mati. Bawaan 15 menit. */
+  heartbeatMs?: number;
 }
 
 export interface MuseSendOptions {
@@ -544,6 +558,11 @@ interface AccountRow {
   egress_verdict?: string | null;
   egress_checked_at?: string | null;
   egress_detail?: string | null;
+  identity_id?: string | null;
+  identity_email?: string | null;
+  health_status?: string | null;
+  quota_json?: string | null;
+  quota_checked_at?: string | null;
 }
 
 // Reserved, non-agent namespace. Generic brain API key lookups also read
@@ -677,6 +696,22 @@ export class MuseSessionManager {
   private launching = new Map<string, Promise<LiveSession>>();
   private remoteLoginOpen = new Set<string>();
   private queue = new SerialQueue();
+  /** Pending login OTP per pendingId (memori saja; kode tidak disimpan). */
+  private otpPending = new Map<string, {
+    userId: string;
+    accountId: string;
+    email: string;
+    auth: MuseNativeAuth;
+    attempts: number;
+    expiresAt: number;
+    /** Status akun sebelum login OTP dimulai (dipulihkan saat ditolak). */
+    prevStatus: MuseAccountStatus;
+    closeTransport: () => Promise<void>;
+  }>();
+  /** Jejak mulai OTP per pengguna untuk rate-limit (timestamp ms). */
+  private otpStarts = new Map<string, number[]>();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatRunning = false;
   private connectAbort = new Map<string, AbortController>();
   private closed = false;
   private readonly env: NodeJS.ProcessEnv;
@@ -902,6 +937,29 @@ export class MuseSessionManager {
     };
   }
 
+  private identityOf(r: AccountRow): MuseIdentityInfo | null {
+    if (!r.identity_id && !r.identity_email) return null;
+    return { id: r.identity_id ?? null, email: r.identity_email ?? null };
+  }
+
+  private quotaOf(r: AccountRow): MuseQuotaInfo | null {
+    if (!r.quota_json) return null;
+    try {
+      const q = JSON.parse(r.quota_json) as Partial<MuseQuotaInfo>;
+      if (typeof q.checkedAt !== 'string' || typeof q.source !== 'string') return null;
+      return {
+        remainingTokens: typeof q.remainingTokens === 'number' ? q.remainingTokens : null,
+        limitTokens: typeof q.limitTokens === 'number' ? q.limitTokens : null,
+        usedTokens: typeof q.usedTokens === 'number' ? q.usedTokens : null,
+        usedPct: typeof q.usedPct === 'number' ? q.usedPct : null,
+        checkedAt: q.checkedAt,
+        source: q.source,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private async toInfo(r: AccountRow): Promise<MuseAccountInfo> {
     return {
       id: r.id,
@@ -919,6 +977,14 @@ export class MuseSessionManager {
         proxy: (await this.proxyInfoOf(r)),
       },
       egress: this.egressInfoOf(r),
+      identity: this.identityOf(r),
+      health: {
+        status: r.health_status === 'ok' || r.health_status === 'dead' || r.health_status === 'unknown'
+          ? (r.health_status as MuseHealthStatus)
+          : null,
+        checkedAt: r.last_checked_at,
+      },
+      quota: this.quotaOf(r),
     };
   }
 
@@ -1845,6 +1911,370 @@ export class MuseSessionManager {
     return (await this.importParsedCookies(id, filtered));
   }
 
+  // ---- login OTP native + heartbeat + kuota nyata ----
+
+  /**
+   * Transport HTTP Muse untuk satu akun sesuai mode jaringannya.
+   * Fail-closed: mode proxy/VPN yang gagal tidak pernah jatuh ke
+   * koneksi langsung. close() menutup rute VPN bila dibuka.
+   */
+  private async museTransportFor(row: AccountRow): Promise<{ transport: MuseHttpTransport; close: () => Promise<void> }> {
+    const baseUrl = this.baseUrl();
+    if (row.network_mode === 'direct') {
+      return { transport: createMuseHttpTransport({ baseUrl }), close: async () => {} };
+    }
+    if (row.network_mode === 'proxy' || row.network_mode === 'server-proxy') {
+      const proxy = (await this.resolveProxy(row));
+      try {
+        await checkProxy(proxy, baseUrl);
+      } catch (err) {
+        throw this.asMuseProxyError(err);
+      }
+      const url = new URL(baseUrl);
+      const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+      return {
+        transport: createMuseHttpTransport({
+          baseUrl,
+          openSocket: async () => {
+            try {
+              return await connectThroughProxy(proxy, url.hostname, port);
+            } catch (err) {
+              throw this.asMuseProxyError(err);
+            }
+          },
+        }),
+        close: async () => {},
+      };
+    }
+    // VPN: buka rute WireGuard akun, soket lewat SOCKS loopback rute.
+    if (!row.user_id) throw new Error('Profil VPN memerlukan pemilik slot.');
+    const name = (await this.hasProfile(slotVpn(row.id))) ? slotVpn(row.id) : defaultVpn(row.user_id);
+    const profile = (await this.vault.getSecret(this.db, VPN_SCOPE, name));
+    if (!profile) throw new Error('Profil VPN belum tersedia. Impor file WireGuard .conf di Slot login Muse.');
+    const route: MuseRoute = await this.vpn.open(row.user_id, JSON.parse(profile));
+    try {
+      await checkMuseRoute(route, baseUrl);
+    } catch (err) {
+      await route.close();
+      throw err;
+    }
+    const url = new URL(baseUrl);
+    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+    const socks: ResolvedProxy = { protocol: 'socks5', host: '127.0.0.1', port: route.port, source: 'profile', label: 'VPN' };
+    return {
+      transport: createMuseHttpTransport({
+        baseUrl,
+        openSocket: async () => connectThroughProxy(socks, url.hostname, port),
+      }),
+      close: async () => (await route.close()),
+    };
+  }
+
+  private identityKeyOf(id: string | null, email: string | null): string | null {
+    if (id) return id;
+    if (email) return `email:${email.toLowerCase()}`;
+    return null;
+  }
+
+  /**
+   * Bandingkan identitas tersimpan vs identitas sesi baru. Beda hanya
+   * dinyatakan bila kedua sisi punya bukti yang sebanding (id vs id,
+   * atau email vs email) dan nilainya berbeda — bentuk kunci yang
+   * berbeda (id vs email) tidak dianggap beda akun.
+   */
+  private identityMismatch(row: AccountRow, fresh: MuseIdentity): boolean {
+    if (row.identity_id && fresh.id && row.identity_id !== fresh.id) return true;
+    if (row.identity_email && fresh.email && row.identity_email.toLowerCase() !== fresh.email.toLowerCase()) return true;
+    return false;
+  }
+
+  private async storeIdentity(id: string, identity: MuseIdentity): Promise<void> {
+    if (this.closed) return;
+    (await this.db.run('UPDATE muse_accounts SET identity_id = ?, identity_email = ? WHERE id = ?', [
+      identity.id,
+      identity.email,
+      id,
+    ]));
+  }
+
+  /**
+   * Tangkap identitas sesi dari cookie vault (probe /api/session via
+   * transport akun). Mengembalikan 'mismatch' bila identitas live
+   * terbukti akun lain dari yang tersimpan; identitas baru disimpan
+   * hanya bila belum ada atau cocok.
+   */
+  private async captureIdentity(id: string): Promise<'stored' | 'match' | 'mismatch' | 'none'> {
+    const row = (await this.row(id));
+    if (!row) return 'none';
+    const cookies = (await this.vaultSessionCookies(id));
+    if (!hasHatchSession(cookies)) return 'none';
+    const { transport, close } = await this.museTransportFor(row);
+    try {
+      const auth = new MuseNativeAuth(transport);
+      const probe = await auth.probeSession(cookies as OtpCookie[]);
+      if (probe.status !== 'ok' || !probe.identity) return 'none';
+      if (this.identityMismatch(row, probe.identity)) return 'mismatch';
+      const had = this.identityOf(row);
+      await this.storeIdentity(id, probe.identity);
+      return had ? 'match' : 'stored';
+    } catch {
+      return 'none';
+    } finally {
+      await close().catch(() => {});
+    }
+  }
+
+  /**
+   * Mulai login OTP native: bootstrap + kirim kode ke email pemilik.
+   * Tanpa accountId, akun otak baru dibuat (status connecting) agar
+   * mode jaringannya jelas sejak awal. Pending berumur maks 10 menit.
+   */
+  async startOtpLogin(userId: string, email: string, opts: { accountId?: string; label?: string } = {}): Promise<{
+    pendingId: string;
+    expiresInSec: number;
+    account: MuseAccountInfo;
+  }> {
+    const now = Date.now();
+    const starts = (this.otpStarts.get(userId) ?? []).filter((t) => now - t < 10 * 60_000);
+    if (starts.length >= 3) {
+      throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
+    }
+    starts.push(now);
+    this.otpStarts.set(userId, starts);
+
+    let account: MuseAccountInfo;
+    if (opts.accountId) {
+      const existing = (await this.getAccount(opts.accountId, userId));
+      if (!existing) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
+      if (existing.manualOnly) throw new Error('Login kode email hanya untuk akun mode otak agent. Slot manual memakai browser lokal pemilik engine.');
+      account = existing;
+    } else {
+      const label = opts.label?.trim() || email.split('@')[0] || 'Muse';
+      account = await this.createAccount(label.slice(0, 80), userId, false);
+    }
+    const row = (await this.ownedRow(account.id, userId));
+    const { transport, close } = await this.museTransportFor(row);
+    const auth = new MuseNativeAuth(transport);
+    try {
+      await auth.bootstrap();
+      await auth.sendOtp(email);
+    } catch (err) {
+      await close().catch(() => {});
+      if (err instanceof MuseOtpError) {
+        (await this.setStatus(account.id, 'error', err.message));
+      }
+      throw err;
+    }
+    const ttlMs = this.opts.otpTtlMs ?? 10 * 60_000;
+    const pendingId = uuidv7();
+    this.otpPending.set(pendingId, {
+      userId,
+      accountId: account.id,
+      email: email.toLowerCase(),
+      auth,
+      attempts: 0,
+      expiresAt: now + ttlMs,
+      prevStatus: row.status as MuseAccountStatus,
+      closeTransport: close,
+    });
+    (await this.setStatus(account.id, 'connecting'));
+    return { pendingId, expiresInSec: Math.floor(ttlMs / 1000), account: (await this.getAccount(account.id, userId))! };
+  }
+
+  /**
+   * Konfirmasi kode OTP: sesi baru diverifikasi identitasnya sebelum
+   * menimpa simpanan. Beda identitas → penolakan tanpa menimpa.
+   * Sukses → cookie ke vault (mode cookie) + verifikasi penuh.
+   */
+  async confirmOtpLogin(userId: string, pendingId: string, code: string): Promise<MuseAccountInfo> {
+    const pending = this.otpPending.get(pendingId);
+    if (!pending || pending.userId !== userId) {
+      throw new MuseOtpError('otp_expired', 'Sesi login kode email tidak ditemukan atau sudah berakhir. Kirim kode baru.');
+    }
+    const cancel = async () => {
+      this.otpPending.delete(pendingId);
+      await pending.closeTransport().catch(() => {});
+    };
+    if (Date.now() > pending.expiresAt) {
+      await cancel();
+      throw new MuseOtpError('otp_expired', museOtpErrorMessage('otp_expired'));
+    }
+    try {
+      await pending.auth.confirmOtp(code);
+    } catch (err) {
+      if (err instanceof MuseOtpError && err.code === 'otp_wrong') {
+        pending.attempts += 1;
+        if (pending.attempts >= 5) {
+          await cancel();
+          throw new MuseOtpError('otp_expired', 'Kode salah 5 kali — sesi login dibatalkan. Kirim kode baru.');
+        }
+        throw new MuseOtpError('otp_wrong', `${err.message} Sisa percobaan: ${5 - pending.attempts}.`);
+      }
+      if (err instanceof MuseOtpError && err.code === 'profile_incomplete') {
+        (await this.setStatus(pending.accountId, 'error', err.message));
+        await cancel();
+      }
+      throw err;
+    }
+
+    const jarCookies = pending.auth.jar.cookies();
+    const probe = await pending.auth.probeSession(jarCookies);
+    if (probe.status !== 'ok') {
+      await cancel();
+      (await this.setStatus(pending.accountId, 'error', museOtpErrorMessage('session_rejected')));
+      throw new MuseOtpError('session_rejected', museOtpErrorMessage('session_rejected'));
+    }
+    // Identitas: probe sesi adalah bukti utama; email OTP adalah
+    // bukti kepemilikan email (kode hanya sampai ke email itu).
+    const fresh: MuseIdentity = probe.identity
+      ? { ...probe.identity, email: probe.identity.email ?? pending.email }
+      : { id: null, email: pending.email, key: `email:${pending.email}` };
+    const row = (await this.ownedRow(pending.accountId, userId));
+    if (this.identityMismatch(row, fresh)) {
+      await cancel();
+      // Sesi lama utuh: pulihkan status sebelum percobaan login ini
+      // (connecting hanya status transien selama OTP berjalan).
+      (await this.setStatus(pending.accountId, pending.prevStatus === 'connecting' ? 'connected' : pending.prevStatus));
+      throw new MuseOtpError('identity_mismatch', museOtpErrorMessage('identity_mismatch'));
+    }
+
+    const filtered = filterMuseCookies(
+      jarCookies.map((c) => ({
+        name: c.name,
+        value: c.value,
+        domain: (c.domain ?? new URL(this.baseUrl()).hostname).replace(/^\./, ''),
+        path: c.path ?? '/',
+        secure: c.secure ?? true,
+        httpOnly: c.httpOnly ?? false,
+        ...(c.expires ? { expires: c.expires } : {}),
+        ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+      })),
+      this.baseUrl(),
+    );
+    if (!hasHatchSession(filtered)) {
+      await cancel();
+      throw new MuseOtpError('session_rejected', museOtpErrorMessage('session_rejected'));
+    }
+    await this.closeLiveSession(pending.accountId);
+    (await this.setStatus(pending.accountId, 'connecting'));
+    (await this.writeCookieSecret(pending.accountId, JSON.stringify(filtered)));
+    (await this.setSessionMode(pending.accountId, 'cookie'));
+    await this.storeIdentity(pending.accountId, fresh);
+    await cancel();
+    const verified = await this.verify(pending.accountId, userId);
+    if (verified.status === 'connected') {
+      await this.refreshQuota(pending.accountId).catch(() => null);
+      return (await this.getAccount(pending.accountId, userId))!;
+    }
+    return verified;
+  }
+
+  /**
+   * Segarkan kuota nyata akun dari Muse (best effort). Kegagalan
+   * tidak mengubah status akun; kuota lama dipertahankan apa adanya.
+   */
+  async refreshQuota(id: string): Promise<MuseQuotaInfo | null> {
+    const row = (await this.row(id));
+    if (!row) return null;
+    const cookies = (await this.vaultSessionCookies(id));
+    if (!hasHatchSession(cookies)) return this.quotaOf(row);
+    const { transport, close } = await this.museTransportFor(row);
+    try {
+      const auth = new MuseNativeAuth(transport);
+      const quota = await auth.probeQuota(cookies as OtpCookie[]);
+      if (quota) {
+        (await this.db.run('UPDATE muse_accounts SET quota_json = ?, quota_checked_at = ? WHERE id = ?', [
+          JSON.stringify(quota),
+          quota.checkedAt,
+          id,
+        ]));
+        return quota;
+      }
+      return this.quotaOf(row);
+    } finally {
+      await close().catch(() => {});
+    }
+  }
+
+  /**
+   * Heartbeat satu akun: probe /api/session dengan cookie vault.
+   * Sesi ditolak (401/403) → status expired + health dead. Kegagalan
+   * jaringan → health unknown, status tidak diubah (proxy macet
+   * bukan bukti sesi mati).
+   */
+  async heartbeatAccount(id: string, userId?: string): Promise<MuseAccountInfo> {
+    const row = (await this.ownedRow(id, userId));
+    const cookies = (await this.vaultSessionCookies(id));
+    const stamp = async (health: MuseHealthStatus) => {
+      (await this.db.run('UPDATE muse_accounts SET health_status = ?, last_checked_at = ? WHERE id = ?', [health, nowIso(), id]));
+    };
+    if (!hasHatchSession(cookies)) {
+      await stamp('unknown');
+      return (await this.getAccount(id, userId))!;
+    }
+    let transport: MuseHttpTransport;
+    let close: () => Promise<void>;
+    try {
+      ({ transport, close } = await this.museTransportFor(row));
+    } catch {
+      await stamp('unknown');
+      return (await this.getAccount(id, userId))!;
+    }
+    try {
+      const auth = new MuseNativeAuth(transport);
+      const probe = await auth.probeSession(cookies as OtpCookie[]);
+      if (probe.status === 'expired') {
+        await stamp('dead');
+        (await this.setStatus(id, 'expired', 'Sesi Muse sudah tidak berlaku (heartbeat). Hubungkan lagi dengan kode email atau browser.'));
+        return (await this.getAccount(id, userId))!;
+      }
+      if (probe.status === 'ok') {
+        await stamp('ok');
+        if (probe.identity && !this.identityMismatch(row, probe.identity)) {
+          await this.storeIdentity(id, probe.identity);
+        }
+        if (row.status === 'expired' || row.status === 'error') {
+          (await this.setStatus(id, 'connected'));
+        }
+        await this.refreshQuota(id).catch(() => null);
+        return (await this.getAccount(id, userId))!;
+      }
+      await stamp('unknown');
+      return (await this.getAccount(id, userId))!;
+    } finally {
+      await close().catch(() => {});
+    }
+  }
+
+  /** Mulai heartbeat berkala untuk akun connected (idempoten). */
+  startHeartbeat(): void {
+    const intervalMs = this.opts.heartbeatMs ?? 15 * 60_000;
+    if (intervalMs <= 0 || this.heartbeatTimer) return;
+    this.heartbeatTimer = setInterval(() => {
+      if (this.closed || this.heartbeatRunning) return;
+      this.heartbeatRunning = true;
+      void (async () => {
+        try {
+          const rows = (await this.db.all("SELECT id FROM muse_accounts WHERE status = 'connected' ORDER BY created_at ASC")) as { id: string }[];
+          for (const r of rows) {
+            if (this.closed) break;
+            await this.heartbeatAccount(r.id).catch(() => {});
+          }
+        } catch {
+          // Heartbeat gagal total tidak boleh menjatuhkan engine.
+        } finally {
+          this.heartbeatRunning = false;
+        }
+      })();
+    }, intervalMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  stopHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
   /**
    * Sinkron profil Chromium dari aplikasi pemilik akun (cadangan bila
    * cookie saja tidak diterima muse.ai). Arsip diekstrak ke staging,
@@ -2169,6 +2599,15 @@ export class MuseSessionManager {
                 return (await this.getAccount(id))!;
               }
               await this.backupCookies(id, session);
+              // Identitas sesi dicatat agar login berikutnya bisa
+              // menolak penimpaan akun lain. Beda identitas terbukti
+              // (id/email sebanding) = sesi ini akun lain: tandai
+              // error jujur, jangan klaim connected.
+              const identityResult = await this.captureIdentity(id).catch(() => 'none' as const);
+              if (identityResult === 'mismatch') {
+                (await setStatusLive('error', museOtpErrorMessage('identity_mismatch')));
+                return (await this.getAccount(id))!;
+              }
               (await setStatusLive('connected'));
               return (await this.getAccount(id))!;
             } catch (err) {
@@ -2602,6 +3041,9 @@ export class MuseSessionManager {
 
   async closeAll(): Promise<void> {
     this.closed = true;
+    this.stopHeartbeat();
+    for (const pending of this.otpPending.values()) await pending.closeTransport().catch(() => {});
+    this.otpPending.clear();
     for (const abort of this.connectAbort.values()) abort.abort();
     this.connectAbort.clear();
     await this.manualBrowser.closeAll();

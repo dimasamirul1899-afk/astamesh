@@ -85,6 +85,10 @@ export interface AppOptions {
       route?: (accountId: string) => Promise<string>;
       browser?: (accountId: string) => Promise<string>;
     };
+    /** Umur pending login OTP (tes memendekkan ini). */
+    otpTtlMs?: number;
+    /** Interval heartbeat sesi Muse; 0 = mati (tes). */
+    heartbeatMs?: number;
     /** Remote-login overrides (tests shrink these). */
     remoteLoginPollMs?: number;
     remoteLoginTimeoutMs?: number;
@@ -186,6 +190,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     chromiumPath: opts.muse?.chromiumPath,
     pollMs: opts.muse?.pollMs,
     egressProbes: opts.muse?.egressProbes,
+    otpTtlMs: opts.muse?.otpTtlMs,
+    heartbeatMs: opts.muse?.heartbeatMs,
     log: (msg) => app.log.info(msg),
   });
   const remoteLogin = new RemoteLoginManager(muse, {
@@ -208,6 +214,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     legacyOwnerId: (await bootstrapOwnerId(db)),
   });
   await muse.ready;
+  muse.startHeartbeat();
   await geminiAccounts.ready;
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
   (await astac.start());

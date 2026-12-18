@@ -15,6 +15,8 @@ import {
   importMuseCookiesSchema,
   importMuseSessionSchema,
   museDefaultVpnSchema,
+  museOtpConfirmSchema,
+  museOtpStartSchema,
   createProxyProfileSchema,
   museNetworkSchema,
   updateProxyProfileSchema,
@@ -144,6 +146,7 @@ import {
 import { createBrain } from './brains/index.js';
 import { brainConfigPolicyError, isInternalSecretName } from './brain-policy.js';
 import { MuseBrainError, type MuseSessionManager } from './muse-accounts.js';
+import { MuseOtpError } from './muse-otp-login.js';
 import { ASTAC_FREE_CAPABILITIES, ASTAC_FREE_SOURCE, type AstacService } from './astac-link.js';
 import type { RateLimiters } from './rate-limit.js';
 import { isLoopbackIp, secretMatches } from './astac-bot.js';
@@ -1111,6 +1114,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await fail(reply, 400, err instanceof Error ? err.message : String(err)));
   };
 
+  // Kegagalan login OTP: kode mesin (code) ikut dikirim agar UI bisa
+  // membedakan kode salah / kedaluwarsa / beda identitas / profil
+  // belum lengkap tanpa menebak dari teks pesan.
+  const otpFail = async (reply: FastifyReply, err: unknown) => {
+    if (err instanceof MuseOtpError) {
+      const status = err.code === 'otp_expired' ? 410
+        : err.code === 'otp_rate_limited' ? 429
+        : err.code === 'identity_mismatch' || err.code === 'profile_incomplete' ? 409
+        : err.code === 'network' || err.code === 'bootstrap_failed' ? 502
+        : 400;
+      return (await reply.code(status).send({ error: err.message, code: err.code }));
+    }
+    return (await museFail(reply, err));
+  };
+
   const manualLoginAvailable = (req: FastifyRequest): boolean => {
     const address = app.server.address();
     const forwarded = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip'].some((header) => req.headers[header] !== undefined);
@@ -1237,6 +1255,45 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     const userId = req.auth!.userId;
     const account = (await muse.createAccount(parsed.data.label, userId, parsed.data.mode === 'manual'));
     return (await reply.code(201).send({ account }));
+  });
+
+  // Login Muse OTP native (jalur utama): kode dikirim ke email akun
+  // Muse pemilik; kode hanya diteruskan ke muse.ai, tidak pernah
+  // disimpan engine. Login browser tetap tersedia sebagai fallback.
+  app.post('/api/muse-accounts/otp/start', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = museOtpStartSchema.safeParse(req.body);
+    if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
+    try {
+      const started = await muse.startOtpLogin(req.auth!.userId, parsed.data.email, {
+        accountId: parsed.data.accountId,
+        label: parsed.data.label,
+      });
+      return { ok: true, pendingId: started.pendingId, expiresInSec: started.expiresInSec, account: started.account };
+    } catch (err) {
+      return (await otpFail(reply, err));
+    }
+  });
+
+  app.post('/api/muse-accounts/otp/confirm', { preHandler: sessionOnly }, async (req, reply) => {
+    const parsed = museOtpConfirmSchema.safeParse(req.body);
+    if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
+    try {
+      return { account: await muse.confirmOtpLogin(req.auth!.userId, parsed.data.pendingId, parsed.data.code) };
+    } catch (err) {
+      return (await otpFail(reply, err));
+    }
+  });
+
+  // Heartbeat manual: probe sesi + kuota sekarang juga.
+  app.post('/api/muse-accounts/:id/heartbeat', { preHandler: sessionOnly }, async (req, reply) => {
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = (await muse.getAccount(id, req.auth!.userId));
+      if (!existing) return (await fail(reply, 404, 'akun Muse tidak ditemukan'));
+      return { account: await muse.heartbeatAccount(id, req.auth!.userId) };
+    } catch (err) {
+      return (await museFail(reply, err));
+    }
   });
 
   app.post('/api/muse-accounts/:id/connect', { preHandler: sessionOnly }, async (req, reply) => {
@@ -1421,20 +1478,26 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     }
   });
 
-  // Measured usage estimates only. Remaining quota is NOT invented:
-  // muse.ai exposes no verified usage/limit endpoint (unauthenticated
-  // probes return an identical 401 for real and nonsense paths), so the
-  // card shows measured usage + the brain's quota status instead.
+  // Usage terukur + kuota nyata bila endpoint kuota Muse menjawab
+  // untuk sesi sendiri. Sisa tidak pernah dikarang: tanpa jawaban
+  // kuota, remaining null + catatan jujur.
   app.get('/api/muse-accounts/:id/usage', { preHandler: sessionOnly }, async (req, reply) => {
         try {
           const id = (req.params as { id: string }).id;
           const account = (await muse.getAccount(id, req.auth!.userId));
           if (!account) return (await fail(reply, 404, 'akun Muse tidak ditemukan'));
+          const quota = account.status === 'connected'
+            ? await muse.refreshQuota(id).catch(() => account.quota)
+            : account.quota;
+          const remaining = quota?.remainingTokens ?? null;
           return {
             usage: (await muse.usageSummary(id, req.auth!.userId)),
             status: account.status,
-            remaining: null,
-            remainingNote: 'Sisa: tidak disediakan Muse',
+            quota,
+            remaining,
+            remainingNote: quota
+              ? `Sisa kuota nyata dari Muse (dicek ${new Date(quota.checkedAt).toLocaleString('id-ID')})`
+              : 'Sisa: tidak disediakan Muse',
           };
         } catch (err) {
           return (await museFail(reply, err));

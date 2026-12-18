@@ -1053,6 +1053,21 @@ async function migrateMuseLeakGuard(db: Db): Promise<void> {
 }
 
 /**
+ * Login Muse OTP native + heartbeat/kuota nyata (v0.19.1, migrasi PG
+ * 0006): identitas akun Muse dari probe sesi (penjaga penimpaan
+ * sesi), kesehatan heartbeat, dan snapshot kuota nyata terakhir.
+ * Akun lama mulai NULL (belum pernah terverifikasi identitasnya).
+ */
+async function migrateMuseOtp(db: Db): Promise<void> {
+  (await ensureColumn(db, 'muse_accounts', 'identity_id', 'TEXT'));
+  (await ensureColumn(db, 'muse_accounts', 'identity_email', 'TEXT'));
+  // ok|dead|unknown
+  (await ensureColumn(db, 'muse_accounts', 'health_status', 'TEXT'));
+  (await ensureColumn(db, 'muse_accounts', 'quota_json', 'TEXT'));
+  (await ensureColumn(db, 'muse_accounts', 'quota_checked_at', 'TEXT'));
+}
+
+/**
  * B11: stamp the first day per-agent Muse attribution is recorded.
  * Keys mirror MUSE_ATTRIBUTED_FROM_KEY / _AT_KEY in agent-usage.ts
  * (kept literal here to avoid an import cycle). Idempotent: the stamp
@@ -1151,6 +1166,7 @@ async function migrate(db: Db, opts: OpenDbOptions): Promise<void> {
   (await bootstrapTenancy(db, opts));
   (await migrateMuseAccountsOwner(db));
   (await migrateMuseLeakGuard(db));
+  (await migrateMuseOtp(db));
   (await migrateMuseAttribution(db));
   (await migrateAstacFree(db));
 }

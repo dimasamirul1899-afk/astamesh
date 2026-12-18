@@ -358,6 +358,25 @@ export const importMuseSessionSchema = z.object({
   cookies: z.array(museSessionCookieSchema).min(1).max(200),
 });
 
+/**
+ * Login Muse OTP native: mulai dengan email akun Muse pemilik.
+ * accountId kosong = buat akun otak baru; terisi = login ulang akun
+ * itu (identitas sesi baru wajib cocok dengan identitas tersimpan).
+ */
+export const museOtpStartSchema = z.object({
+  email: z.string().trim().email('email tidak valid').max(254),
+  accountId: z.string().trim().min(1).max(128).optional(),
+  label: z.string().trim().min(1).max(80).optional(),
+}).strict();
+export type MuseOtpStart = z.infer<typeof museOtpStartSchema>;
+
+/** Konfirmasi kode OTP dari email pemilik akun (tidak pernah disimpan). */
+export const museOtpConfirmSchema = z.object({
+  pendingId: z.string().trim().min(1).max(128),
+  code: z.string().trim().regex(/^\d{4,8}$/, 'kode harus 4–8 digit angka'),
+}).strict();
+export type MuseOtpConfirm = z.infer<typeof museOtpConfirmSchema>;
+
 // ---------- Perangkat & Remote ----------
 
 /** Pairing claim from the device agent (no session; the code is the proof). */

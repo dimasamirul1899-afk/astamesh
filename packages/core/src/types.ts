@@ -420,6 +420,43 @@ export type MuseAccountStatus = (typeof MUSE_ACCOUNT_STATUSES)[number];
  */
 export type MuseSessionMode = 'cookie' | 'profile';
 
+/**
+ * Identitas akun Muse yang terverifikasi dari probe sesi (login OTP
+ * native / verifikasi). Dipakai menolak penimpaan sesi akun lain
+ * secara senyap: sesi baru dengan identitas berbeda tidak pernah
+ * menggantikan sesi tersimpan tanpa keputusan pengguna.
+ */
+export interface MuseIdentityInfo {
+  /** Id akun Muse dari probe sesi; null bila probe tidak memberikannya. */
+  id: string | null;
+  /** Email akun Muse dari probe sesi (hanya untuk pemilik akun). */
+  email: string | null;
+}
+
+/** Kesehatan sesi dari heartbeat berkala (probe /api/session). */
+export type MuseHealthStatus = 'ok' | 'dead' | 'unknown';
+
+export interface MuseHealthInfo {
+  status: MuseHealthStatus | null;
+  checkedAt: string | null;
+}
+
+/**
+ * Kuota nyata dari endpoint kuota/subscription Muse untuk sesi
+ * sendiri. Semua field opsional: hanya angka yang benar-benar
+ * dikembalikan Muse yang diisi — sisa tidak pernah dikarang.
+ */
+export interface MuseQuotaInfo {
+  remainingTokens: number | null;
+  limitTokens: number | null;
+  usedTokens: number | null;
+  /** Persen terpakai 0–100 bila Muse memberikannya. */
+  usedPct: number | null;
+  checkedAt: string;
+  /** Path endpoint Muse yang menjawab (transparansi sumber angka). */
+  source: string;
+}
+
 /** Public view of a Muse account. Never carries cookies or secrets. */
 export interface MuseAccountInfo {
   id: string;
@@ -434,6 +471,12 @@ export interface MuseAccountInfo {
   network: MuseNetworkInfo;
   /** Keadaan leak-guard egress terakhir (audit 3 lapis). */
   egress: MuseEgressInfo;
+  /** Identitas Muse terverifikasi; null = belum pernah terverifikasi. */
+  identity: MuseIdentityInfo | null;
+  /** Hasil heartbeat sesi terakhir. */
+  health: MuseHealthInfo;
+  /** Kuota nyata terakhir dari Muse; null = belum terbaca. */
+  quota: MuseQuotaInfo | null;
 }
 
 /**
