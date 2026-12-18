@@ -703,10 +703,13 @@ export async function routingInputs(
        WHERE q.agent_id IN (${uniqueAgents.map(() => '?').join(', ')})
          AND q.taken_at = (SELECT MAX(taken_at) FROM quota_snapshots WHERE agent_id = q.agent_id)`
       : '';
+  // CAST eksplisit pada NULL cabang pertama: PG menolak UNION
+  // text vs double precision bila NULL tanpa tipe (SQLite longgar,
+  // PG tidak) — remaining quota_snapshots adalah double precision.
   const rows = (await db.all(
-    `SELECT sender_id AS v, 'p' AS k, NULL AS n, NULL AS t FROM messages WHERE stretch_id = ?
+    `SELECT sender_id AS v, 'p' AS k, CAST(NULL AS DOUBLE PRECISION) AS n, CAST(NULL AS TEXT) AS t FROM messages WHERE stretch_id = ?
      UNION
-     SELECT h.to_agent AS v, 't' AS k, NULL AS n, NULL AS t FROM handoffs h
+     SELECT h.to_agent AS v, 't' AS k, CAST(NULL AS DOUBLE PRECISION) AS n, CAST(NULL AS TEXT) AS t FROM handoffs h
        JOIN messages m ON m.id = h.message_id
        WHERE m.room_id = ? AND h.status IN ('stored','delivered','acknowledged')${quotaBranch}`,
     [stretchId ?? '', roomId, ...uniqueAgents],
