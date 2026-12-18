@@ -149,7 +149,7 @@ export async function listFriends(db: Db, userId: string, online: Set<string>): 
   return { friends, incoming, outgoing };
 }
 
-export async function requestFriend(db: Db, requesterId: string, rawEmail: string): Promise<FriendEntry> {
+export async function requestFriend(db: Db, requesterId: string, rawEmail: string, online: Set<string> = new Set()): Promise<FriendEntry> {
   const email = rawEmail.trim().toLowerCase();
   if (!email) throw new FriendError(400, 'invalid_email', 'Email wajib diisi.');
   const target = (await db.get('SELECT id, display_name FROM users WHERE lower(email) = ?', [email])) as Row | undefined;
@@ -174,7 +174,7 @@ export async function requestFriend(db: Db, requesterId: string, rawEmail: strin
       [requesterId, targetId, 'pending', nowIso(), existing.id],
     );
     const updated = (await getFriendshipById(db, existing.id))!;
-    return toEntry(db, updated, requesterId, new Set());
+    return toEntry(db, updated, requesterId, online);
   }
 
   const f: Friendship = {
@@ -186,11 +186,19 @@ export async function requestFriend(db: Db, requesterId: string, rawEmail: strin
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };
-  await db.run(
-    'INSERT INTO friendships (id, requester_id, addressee_id, status, blocked_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [f.id, f.requesterId, f.addresseeId, f.status, f.blockedBy, f.createdAt, f.updatedAt],
-  );
-  return toEntry(db, f, requesterId, new Set());
+  try {
+    await db.run(
+      'INSERT INTO friendships (id, requester_id, addressee_id, status, blocked_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [f.id, f.requesterId, f.addresseeId, f.status, f.blockedBy, f.createdAt, f.updatedAt],
+    );
+  } catch (err) {
+    // Balapan request dua arah: indeks unik pasangan menolak yang
+    // kedua — perlakukan sebagai permintaan yang sudah ada.
+    const raced = await getFriendshipBetween(db, requesterId, targetId);
+    if (raced) throw new FriendError(409, 'request_pending', 'Permintaan pertemanan dengan pengguna ini sudah ada.');
+    throw err;
+  }
+  return toEntry(db, f, requesterId, online);
 }
 
 async function partyFriendship(db: Db, id: string, userId: string): Promise<Friendship> {
@@ -205,12 +213,12 @@ async function setStatus(db: Db, id: string, status: FriendshipStatus, blockedBy
   return (await getFriendshipById(db, id))!;
 }
 
-export async function acceptFriend(db: Db, id: string, userId: string): Promise<FriendEntry> {
+export async function acceptFriend(db: Db, id: string, userId: string, online: Set<string> = new Set()): Promise<FriendEntry> {
   const f = await partyFriendship(db, id, userId);
   if (f.addresseeId !== userId || f.status !== 'pending') {
     throw new FriendError(409, 'invalid_state', 'Permintaan ini tidak bisa diterima.');
   }
-  return toEntry(db, await setStatus(db, id, 'accepted', null), userId, new Set());
+  return toEntry(db, await setStatus(db, id, 'accepted', null), userId, online);
 }
 
 export async function declineFriend(db: Db, id: string, userId: string): Promise<{ ok: true }> {

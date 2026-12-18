@@ -184,6 +184,7 @@ export function FriendsView() {
       setFormResult({ ok: true, text: t.requestSent });
       setEmail('');
       await refresh();
+      window.dispatchEvent(new CustomEvent('astamesh:friends-changed'));
     } catch (err) {
       // Pesan server jujur: 404 tidak ditemukan, 409 sudah ada/sudah
       // berteman, 403 generik — tampilkan apa adanya.
@@ -199,6 +200,7 @@ export function FriendsView() {
       await fn();
       setConfirm(null);
       await refresh();
+      window.dispatchEvent(new CustomEvent('astamesh:friends-changed'));
       if (okMsg) s.toast(okMsg, 'success');
     } catch (err) {
       s.toast((err as Error).message ?? t.loadFailed, 'error');

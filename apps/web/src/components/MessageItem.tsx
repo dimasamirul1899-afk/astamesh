@@ -293,7 +293,13 @@ export const MessageItem = memo(function MessageItem({
       )}
 
       <div className="flex items-start gap-3">
-        <Avatar agent={sender} size={32} />
+        {dmLabel && !sender ? (
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-container font-label text-label-lg text-on-primary-container" aria-hidden>
+            {dmLabel.trim().charAt(0).toUpperCase() || '?'}
+          </span>
+        ) : (
+          <Avatar agent={sender} size={32} />
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="flex flex-wrap items-baseline gap-2">

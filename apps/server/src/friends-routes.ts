@@ -44,12 +44,12 @@ export function registerFriendsRoutes(app: FastifyInstance, deps: { db: Db; sess
 
   app.post('/api/friends/request', { preHandler: sessionOnly }, wrap(async (req, reply) => {
     const body = requestSchema.parse(req.body);
-    const entry = await requestFriend(db, req.auth!.userId, body.email);
+    const entry = await requestFriend(db, req.auth!.userId, body.email, await hub.onlineUserIds());
     return reply.code(201).send({ friend: entry });
   }));
 
   app.post('/api/friends/:id/accept', { preHandler: sessionOnly }, wrap(async (req) => {
-    const friend = await acceptFriend(db, friendshipId(req), req.auth!.userId);
+    const friend = await acceptFriend(db, friendshipId(req), req.auth!.userId, await hub.onlineUserIds());
     return { friend };
   }));
 

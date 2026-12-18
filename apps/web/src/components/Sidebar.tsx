@@ -172,7 +172,8 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
     };
     poll();
     const timer = window.setInterval(poll, 30_000);
-    return () => { alive = false; window.clearInterval(timer); };
+    window.addEventListener('astamesh:friends-changed', poll);
+    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('astamesh:friends-changed', poll); };
   }, [s.client, s.connected, s.view]);
 
   const workingInRoom = (memberIds: string[]) =>
