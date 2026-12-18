@@ -651,7 +651,7 @@ CREATE TABLE IF NOT EXISTS connectors (
   user_id TEXT NOT NULL REFERENCES users(id),
   kind TEXT NOT NULL CHECK (kind IN ('whatsapp','telegram_bot','youtube','github','facebook_page')),
   label TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'disconnected' CHECK (status IN ('disconnected','connecting','connected','error')),
+  status TEXT NOT NULL DEFAULT 'disconnected' CHECK (status IN ('disconnected','connecting','pairing','connected','error')),
   config TEXT NOT NULL DEFAULT '{}',
   last_error TEXT,
   last_checked_at TEXT,

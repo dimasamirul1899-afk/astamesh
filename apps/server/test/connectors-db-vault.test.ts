@@ -8,6 +8,8 @@ describe('connectors schema', () => {
     await db.run("INSERT INTO users (id,email,password_hash,display_name,created_at) VALUES ('u1','u1@example.test','x','U1',CURRENT_TIMESTAMP)");
     await db.run("INSERT INTO workspaces (id,name,owner_user_id,created_at) VALUES ('w1','W1','u1',CURRENT_TIMESTAMP)");
     await db.run("INSERT INTO connectors (id,workspace_id,user_id,kind,label,status,config,created_at,updated_at) VALUES ('c1','w1','u1','github','GitHub','disconnected','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+    await db.run("INSERT INTO connectors (id,workspace_id,user_id,kind,label,status,config,created_at,updated_at) VALUES ('c-pairing','w1','u1','whatsapp','WhatsApp','pairing','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+    expect((await db.get<{ status: string }>("SELECT status FROM connectors WHERE id = 'c-pairing'"))?.status).toBe('pairing');
     await expect(db.run("INSERT INTO connectors (id,workspace_id,user_id,kind,label,status,config,created_at,updated_at) VALUES ('c2','w1','u1','invalid','Bad','disconnected','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
       .rejects.toThrow();
     await expect(db.run("INSERT INTO connectors (id,workspace_id,user_id,kind,label,status,config,created_at,updated_at) VALUES ('c3','w1','u1','github','Bad','invalid','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
