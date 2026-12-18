@@ -106,6 +106,29 @@ async function lastActiveAt(db: Db, userId: string): Promise<string | null> {
   return row?.m ? String(row.m) : null;
 }
 
+/**
+ * Nama + aktivitas terakhir banyak pengguna dalam satu query
+ * (bootstrap daftar teman: menggantikan dua query per teman).
+ */
+async function peerInfoBatch(db: Db, userIds: string[]): Promise<Map<string, { name: string; lastActiveAt: string | null }>> {
+  const out = new Map<string, { name: string; lastActiveAt: string | null }>();
+  const unique = [...new Set(userIds)];
+  if (unique.length === 0) return out;
+  const rows = (await db.all(
+    `SELECT u.id, u.display_name,
+       (SELECT MAX(created_at) FROM sessions s WHERE s.user_id = u.id) AS last_active
+     FROM users u WHERE u.id IN (${unique.map(() => '?').join(', ')})`,
+    unique,
+  )) as Row[];
+  for (const row of rows) {
+    out.set(String(row.id), {
+      name: String(row.display_name),
+      lastActiveAt: row.last_active ? String(row.last_active) : null,
+    });
+  }
+  return out;
+}
+
 export interface FriendEntry {
   friendshipId: string;
   userId: string;
@@ -131,19 +154,37 @@ async function toEntry(db: Db, f: Friendship, me: string, online: Set<string>): 
   };
 }
 
+function toEntryBatched(
+  f: Friendship,
+  me: string,
+  online: Set<string>,
+  peers: Map<string, { name: string; lastActiveAt: string | null }>,
+): FriendEntry {
+  const peer = otherParty(f, me);
+  const info = peers.get(peer);
+  return {
+    friendshipId: f.id,
+    userId: peer,
+    name: info?.name ?? 'Pengguna',
+    presence: online.has(peer) ? 'online' : 'offline',
+    lastActiveAt: info?.lastActiveAt ?? null,
+  };
+}
+
 export async function listFriends(db: Db, userId: string, online: Set<string>): Promise<FriendsList> {
   const rows = (await db.all(
     'SELECT * FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status <> ? ORDER BY updated_at DESC',
     [userId, userId, 'blocked'],
   )) as Row[];
+  const friendships = rows.map(rowToFriendship);
+  const peers = await peerInfoBatch(db, friendships.map((f) => otherParty(f, userId)));
   const friends: FriendEntry[] = [];
   const incoming: FriendEntry[] = [];
   const outgoing: FriendEntry[] = [];
-  for (const r of rows) {
-    const f = rowToFriendship(r);
-    if (f.status === 'accepted') friends.push(await toEntry(db, f, userId, online));
-    else if (f.status === 'pending' && f.addresseeId === userId) incoming.push(await toEntry(db, f, userId, online));
-    else if (f.status === 'pending' && f.requesterId === userId) outgoing.push(await toEntry(db, f, userId, online));
+  for (const f of friendships) {
+    if (f.status === 'accepted') friends.push(toEntryBatched(f, userId, online, peers));
+    else if (f.status === 'pending' && f.addresseeId === userId) incoming.push(toEntryBatched(f, userId, online, peers));
+    else if (f.status === 'pending' && f.requesterId === userId) outgoing.push(toEntryBatched(f, userId, online, peers));
     // declined tidak ditampilkan ke pihak mana pun.
   }
   return { friends, incoming, outgoing };
@@ -316,6 +357,78 @@ export async function listDmRoomsForUser(db: Db, userId: string): Promise<Room[]
     [`${userId}:%`, `%:${userId}`],
   )) as Row[];
   return rows.map(rowToRoom).filter((r) => dmPeerId(r, userId) !== null);
+}
+
+/**
+ * Ruang workspace aktif + DM pengguna dalam satu query (bootstrap
+ * GET /api/rooms). Urutan sama seperti dua query sebelumnya: ruang
+ * workspace menurut created_at, lalu DM menurut created_at.
+ */
+export async function listRoomsForBootstrap(db: Db, workspaceId: string, userId: string): Promise<Room[]> {
+  const rows = (await db.all(
+    `SELECT * FROM rooms
+      WHERE workspace_id = ? OR (kind = 'dm' AND (dm_pair_key LIKE ? OR dm_pair_key LIKE ?))
+      ORDER BY created_at`,
+    [workspaceId, `${userId}:%`, `%:${userId}`],
+  )) as Row[];
+  const wsRooms: Room[] = [];
+  const dmRooms: Room[] = [];
+  for (const row of rows) {
+    const room = rowToRoom(row);
+    if (room.kind === 'dm') {
+      if (dmPeerId(room, userId) !== null) dmRooms.push(room);
+    } else if (room.workspaceId === workspaceId) {
+      wsRooms.push(room);
+    }
+  }
+  const seen = new Set(wsRooms.map((r) => r.id));
+  return [...wsRooms, ...dmRooms.filter((d) => !seen.has(d.id))];
+}
+
+export interface DmSerializeInfo {
+  canSend: boolean;
+  peer: { userId: string; name: string } | null;
+}
+
+/**
+ * Info serialisasi banyak ruang DM dalam satu query: nama lawan
+ * bicara + status friendship (boleh-kirim). Menggantikan dmAccess +
+ * dmPeerInfo per ruang DM pada bootstrap daftar ruang.
+ */
+export async function dmSerializeBatch(db: Db, rooms: Room[], userId: string): Promise<Map<string, DmSerializeInfo>> {
+  const out = new Map<string, DmSerializeInfo>();
+  const peerByRoom = new Map<string, string>();
+  for (const room of rooms) {
+    if (room.kind !== 'dm') continue;
+    const peer = dmPeerId(room, userId);
+    if (peer) peerByRoom.set(room.id, peer);
+  }
+  if (peerByRoom.size === 0) return out;
+  const peerIds = [...new Set(peerByRoom.values())];
+  const rows = (await db.all(
+    `SELECT u.id AS peer_id, u.display_name AS peer_name, f.status AS friendship_status
+     FROM users u
+     LEFT JOIN friendships f
+       ON (f.requester_id = ? AND f.addressee_id = u.id)
+       OR (f.addressee_id = ? AND f.requester_id = u.id)
+     WHERE u.id IN (${peerIds.map(() => '?').join(', ')})`,
+    [userId, userId, ...peerIds],
+  )) as Row[];
+  const byPeer = new Map<string, { name: string; canSend: boolean }>();
+  for (const row of rows) {
+    byPeer.set(String(row.peer_id), {
+      name: String(row.peer_name),
+      canSend: row.friendship_status === 'accepted',
+    });
+  }
+  for (const [roomId, peer] of peerByRoom) {
+    const info = byPeer.get(peer);
+    out.set(roomId, {
+      canSend: info?.canSend ?? false,
+      peer: { userId: peer, name: info?.name ?? 'Pengguna' },
+    });
+  }
+  return out;
 }
 
 export async function dmPeerInfo(db: Db, room: Room, userId: string): Promise<{ userId: string; name: string } | null> {

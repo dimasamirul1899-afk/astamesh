@@ -3,7 +3,7 @@ import { registerMarketplaceRoutes, commerceInternalGuard } from './marketplace-
 import type { WalletService } from './wallet.js';
 import { registerWalletRoutes } from './wallet-routes.js';
 import { registerFriendsRoutes } from './friends-routes.js';
-import { dmAccess, dmPeerInfo, listDmRoomsForUser } from './friends.js';
+import { dmAccess, dmPeerInfo, dmSerializeBatch, listRoomsForBootstrap } from './friends.js';
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
 import { registerDownloadRoutes } from './downloads.js';
@@ -113,7 +113,9 @@ import {
   getRoom,
   getRoomInWorkspace,
   listAgents,
+  listAgentsBootstrap,
   listMembers,
+  listMembersForRooms,
   listMessages,
   listMessagesPage,
   listRooms,
@@ -929,9 +931,36 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return null;
   };
 
-  app.get('/api/agents', { preHandler: authGuard }, async (req) => ({
-        agents: await Promise.all((await listAgents(db, req.auth!.workspaceId)).map(serializeAgent)),
-      }));
+  app.get('/api/agents', { preHandler: authGuard }, async (req) => {
+        // Bootstrap batch: satu JOIN untuk agent + secret + tautan
+        // ASTAC (bukan hasSecret/getLink per agent).
+        const rows = await listAgentsBootstrap(db, req.auth!.workspaceId);
+        return {
+          agents: rows.map(({ agent, secretNames, linkRow }) => {
+            const secretName =
+              typeof agent.brainConfig.apiKeySecret === 'string' ? agent.brainConfig.apiKeySecret : 'api_key';
+            const { apiKey: _stripped, ...brainConfig } = agent.brainConfig as Record<string, unknown>;
+            const meter = astac.meterFromLinkRow(agent, linkRow);
+            return {
+              ...agent,
+              brainConfig,
+              hasApiKey: secretNames.includes(secretName),
+              ...(meter
+                ? {
+                    astac: {
+                      balance: meter.balance,
+                      todayTokens: meter.todayTokens,
+                      cap: meter.cap,
+                      lastDebitAstac: meter.lastDebitAstac,
+                      lastDebitAt: meter.lastDebitAt,
+                      checkedAt: meter.checkedAt,
+                    },
+                  }
+                : {}),
+            };
+          }),
+        };
+      });
 
   app.post('/api/agents', { preHandler: ownerOnly }, async (req, reply) => {
     const parsed = createAgentSchema.safeParse(req.body);
@@ -1773,14 +1802,31 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.get('/api/rooms', { preHandler: authGuard }, async (req) => {
         // Ruang workspace aktif + DM milik pengguna (DM tidak terikat
         // workspace, jadi tampil di workspace mana pun yang aktif).
-        const wsRooms = await listRooms(db, req.auth!.workspaceId);
-        const dmRooms = req.auth!.userId ? await listDmRoomsForUser(db, req.auth!.userId) : [];
-        const all = [...wsRooms, ...dmRooms.filter((d) => !wsRooms.some((w) => w.id === d.id))];
+        // Batch: satu query ruang+DM, satu query anggota semua ruang,
+        // satu query info DM — total tetap berapa pun jumlah ruang.
+        const userId = req.auth!.userId;
+        const all = userId
+          ? await listRoomsForBootstrap(db, req.auth!.workspaceId, userId)
+          : await listRooms(db, req.auth!.workspaceId);
+        const [membersByRoom, dmInfo] = await Promise.all([
+          listMembersForRooms(db, all.filter((r) => r.kind !== 'dm').map((r) => r.id)),
+          userId ? dmSerializeBatch(db, all, userId) : Promise.resolve(new Map()),
+        ]);
         return {
-          rooms: await Promise.all(all.map(async (r) => ({
-            ...(await serializeRoom(req, r)),
-            members: r.kind === 'dm' ? [] : (await listMembers(db, r.id)),
-          }))),
+          rooms: all.map((r) => {
+            const { dmPairKey: _omit, ...rest } = r;
+            if (r.kind !== 'dm') {
+              return { ...rest, kind: 'room' as const, members: membersByRoom.get(r.id) ?? [] };
+            }
+            const info = dmInfo.get(r.id);
+            return {
+              ...rest,
+              kind: 'dm' as const,
+              dmPeer: info?.peer ?? null,
+              dmCanSend: info?.canSend ?? false,
+              members: [],
+            };
+          }),
         };
       });
 

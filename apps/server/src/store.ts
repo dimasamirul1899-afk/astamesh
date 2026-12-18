@@ -126,6 +126,67 @@ export async function listAgents(db: Db, workspaceId: string): Promise<Agent[]> 
   ).map(rowToAgent);
 }
 
+export interface AgentBootstrapRow {
+  agent: Agent;
+  /** Nama secret yang tersimpan untuk agent ini (hasApiKey). */
+  secretNames: string[];
+  /** Baris astac_links pemilik agent (kunci kolom asli), bila ada. */
+  linkRow: Record<string, unknown> | null;
+}
+
+/**
+ * Daftar agent workspace + keberadaan secret + tautan ASTAC dalam
+ * satu query JOIN (bootstrap GET /api/agents: menggantikan
+ * hasSecret + getLink per agent). Baris berlipat per secret
+ * dikelompokkan kembali per agent; urutan created_at dipertahankan.
+ */
+export async function listAgentsBootstrap(db: Db, workspaceId: string): Promise<AgentBootstrapRow[]> {
+  const rows = (await db.all(
+    `SELECT a.*, s.name AS secret_name,
+       l.user_id AS link_user_id, l.telegram_id AS link_telegram_id,
+       l.telegram_username AS link_telegram_username, l.status AS link_status,
+       l.agent_id AS link_agent_id, l.last_balance AS link_last_balance,
+       l.last_today_tokens AS link_last_today_tokens, l.last_debit_astac AS link_last_debit_astac,
+       l.last_debit_at AS link_last_debit_at, l.balance_checked_at AS link_balance_checked_at,
+       l.linked_at AS link_linked_at, l.updated_at AS link_updated_at
+     FROM agents a
+     LEFT JOIN secrets s ON s.agent_id = a.id
+     LEFT JOIN astac_links l ON l.user_id = a.user_id
+     WHERE a.workspace_id = ? ORDER BY a.created_at`,
+    [workspaceId],
+  )) as Record<string, unknown>[];
+  const byId = new Map<string, AgentBootstrapRow>();
+  for (const row of rows) {
+    const agent = rowToAgent(row);
+    let entry = byId.get(agent.id);
+    if (!entry) {
+      entry = {
+        agent,
+        secretNames: [],
+        linkRow: row.link_user_id
+          ? {
+              user_id: row.link_user_id,
+              telegram_id: row.link_telegram_id,
+              telegram_username: row.link_telegram_username,
+              status: row.link_status,
+              agent_id: row.link_agent_id,
+              last_balance: row.link_last_balance,
+              last_today_tokens: row.link_last_today_tokens,
+              last_debit_astac: row.link_last_debit_astac,
+              last_debit_at: row.link_last_debit_at,
+              balance_checked_at: row.link_balance_checked_at,
+              linked_at: row.link_linked_at,
+              updated_at: row.link_updated_at,
+            }
+          : null,
+      };
+      byId.set(agent.id, entry);
+    }
+    if (row.secret_name) entry.secretNames.push(String(row.secret_name));
+  }
+  return [...byId.values()];
+}
+
 export async function updateAgent(
   db: Db,
   id: string,
@@ -411,6 +472,27 @@ export async function listMembersWithAgents(
     }
   }
   return { members, memberAgents };
+}
+
+/**
+ * Anggota banyak ruang dalam satu query IN (bootstrap daftar ruang:
+ * menggantikan listMembers per ruang). Urutan joined_at per ruang
+ * dipertahankan.
+ */
+export async function listMembersForRooms(db: Db, roomIds: string[]): Promise<Map<string, RoomMember[]>> {
+  const out = new Map<string, RoomMember[]>();
+  const unique = [...new Set(roomIds)];
+  if (unique.length === 0) return out;
+  for (const id of unique) out.set(id, []);
+  const rows = (await db.all(
+    `SELECT * FROM room_members WHERE room_id IN (${unique.map(() => '?').join(', ')}) ORDER BY joined_at`,
+    unique,
+  )) as Record<string, unknown>[];
+  for (const row of rows) {
+    const member = rowToMember(row);
+    out.get(member.roomId)?.push(member);
+  }
+  return out;
 }
 
 export async function removeMember(db: Db, roomId: string, agentId: string): Promise<boolean> {

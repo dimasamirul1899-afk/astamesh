@@ -401,6 +401,15 @@ export class AstacService {
     return link ? this.meterOf(link) : null;
   }
 
+  /**
+   * Meter dari baris astac_links yang sudah dimuat pemanggil (jalur
+   * bootstrap batch: satu JOIN untuk seluruh daftar agent).
+   */
+  meterFromLinkRow(agent: Agent, linkRow: Row | null): AstacMeter | null {
+    if (agent.source !== ASTAC_FREE_SOURCE || !agent.userId || !linkRow) return null;
+    return this.meterOf(rowToLink(linkRow));
+  }
+
   async statusForUser(userId: string): Promise<AstacStatusInfo> {
     const tariff = {
       tokensPerAstac: ASTAC_TOKENS_PER_ASTAC,
