@@ -12,6 +12,7 @@ import {
   consumeToolQuota,
   extractHtmlText,
   fetchPublicUrl,
+  isDockerResourceLimitError,
   isPublicIpAddress,
   parseDuckDuckGoHtml,
   type PublicHttpRequest,
@@ -293,6 +294,16 @@ describe('code.run', () => {
       'python:3.12-alpine', 'python', '-',
     ]));
     expect(buildDockerRunArgs('javascript', 'uji-sandbox')).toEqual(expect.arrayContaining(['node:22-alpine', 'node', '--input-type=module']));
+  });
+
+  it('fallback tanpa batas cgroup tetap mengunci jaringan dan filesystem', () => {
+    const args = buildDockerRunArgs('python', 'uji-sandbox', { resourceLimits: false });
+    expect(args).toEqual(expect.arrayContaining(['--network', 'none', '--read-only', '--cap-drop', 'ALL', 'python:3.12-alpine']));
+    expect(args).not.toContain('--cpus');
+    expect(args).not.toContain('--memory');
+    expect(args).not.toContain('--pids-limit');
+    expect(isDockerResourceLimitError('docker: Error response from daemon: NanoCPUs can not be set, as your kernel does not support CPU CFS scheduler')).toBe(true);
+    expect(isDockerResourceLimitError('Traceback: boom')).toBe(false);
   });
 
   it('tanpa Docker → pesan jujur dan kuota tidak terkonsumsi', async () => {

@@ -489,16 +489,24 @@ function readTextPrefix(path: string, maxBytes = 64 * 1024): string {
   }
 }
 
-export function buildDockerRunArgs(language: CodeLanguage, containerName: string): string[] {
+export function buildDockerRunArgs(
+  language: CodeLanguage,
+  containerName: string,
+  opts: { resourceLimits?: boolean } = {},
+): string[] {
   const command = language === 'python' ? ['python', '-'] : ['node', '--input-type=module'];
+  // Batas cgroup (CPU/memori/pids) butuh controller kernel yang
+  // terdelegasi; engine di VM/container tanpa delegasi menolak flag
+  // ini. Fallback tanpa batas resource tetap mengunci jaringan,
+  // filesystem, user, dan timeout.
+  const limits = opts.resourceLimits === false
+    ? []
+    : ['--memory', '256m', '--memory-swap', '256m', '--cpus', '0.5', '--pids-limit', '64'];
   return [
     'run', '--rm', '-i',
     '--name', containerName,
     '--network', 'none',
-    '--memory', '256m',
-    '--memory-swap', '256m',
-    '--cpus', '0.5',
-    '--pids-limit', '64',
+    ...limits,
     '--read-only',
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
     '--user', '65534:65534',
@@ -509,6 +517,11 @@ export function buildDockerRunArgs(language: CodeLanguage, containerName: string
     CODE_IMAGES[language],
     ...command,
   ];
+}
+
+/** Daemon menolak flag resource karena controller cgroup tidak tersedia. */
+export function isDockerResourceLimitError(stderr: string): boolean {
+  return /NanoCPUs|can not be set|cgroup/i.test(stderr);
 }
 
 function runProcess(
@@ -581,9 +594,17 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
     };
   }
   const containerName = `astamesh-code-${randomUUID()}`;
-  const res = await runProcess('docker', buildDockerRunArgs(language, containerName), code, CODE_TIMEOUT_MS, () => {
+  let res = await runProcess('docker', buildDockerRunArgs(language, containerName), code, CODE_TIMEOUT_MS, () => {
     void runProcess('docker', ['kill', containerName], undefined, 5_000);
   });
+  let reducedLimits = false;
+  if (res.exitCode === 125 && isDockerResourceLimitError(res.stderr)) {
+    reducedLimits = true;
+    const retryName = `astamesh-code-${randomUUID()}`;
+    res = await runProcess('docker', buildDockerRunArgs(language, retryName, { resourceLimits: false }), code, CODE_TIMEOUT_MS, () => {
+      void runProcess('docker', ['kill', retryName], undefined, 5_000);
+    });
+  }
   const combinedLength = res.stdout.length + res.stderr.length;
   let stdout = res.stdout;
   let stderr = res.stderr;
@@ -598,7 +619,12 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
   if (res.spawnError) {
     return { status: 'error', exitCode: null, stdout, stderr, truncated, message: `sandbox gagal dijalankan: ${res.spawnError.slice(0, 160)}` };
   }
-  return { status: 'done', exitCode: res.exitCode, stdout, stderr, truncated };
+  return {
+    status: 'done', exitCode: res.exitCode, stdout, stderr, truncated,
+    ...(reducedLimits
+      ? { message: 'kernel engine tidak mendukung batas resource cgroup; sandbox berjalan tanpa batas CPU/memori cgroup (jaringan tetap mati, timeout tetap berlaku)' }
+      : {}),
+  };
 }
 
 export class AgentToolsService {

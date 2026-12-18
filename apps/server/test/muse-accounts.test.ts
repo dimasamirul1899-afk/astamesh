@@ -368,6 +368,9 @@ describe('VPN per slot Muse (API)', async () => {
       expect((await request(path + '/test', {})).status).toBe(400);
       const userId = (await built.muse.accountOwnerId(id))!;
       const test = built.muse.testNetwork(id, userId);
+      // Pasang penangkap sejak awal: penolakan tiba sebelum expect di
+      // bawah sempat menempel, tanpa ini Vitest mencatat unhandled rejection.
+      test.catch(() => {});
       await expect(built.muse.updateNetwork(id, userId, { mode: 'direct' })).rejects.toThrow('Tunggu tes');
       await expect(built.muse.setDefaultVpn(userId, config)).rejects.toThrow('Tunggu tes');
       await expect(test).rejects.toThrow('Impor file');
