@@ -603,6 +603,68 @@ async function ensureDockerImage(language: CodeLanguage): Promise<boolean> {
   return !pull.spawnError && pull.exitCode === 0;
 }
 
+/**
+ * Jalankan container ter-create dengan batas eksekusi CODE_TIMEOUT_MS
+ * dihitung sejak container benar-benar StartedAt (startup daemon yang
+ * lambat di host sibuk tidak memakan jatah eksekusi kode).
+ */
+async function startDockerContainer(
+  containerName: string,
+  code: string,
+): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; spawnError?: string }> {
+  return new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn('docker', ['start', '-a', '-i', containerName], { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, spawnError: String(err) });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (exitCode: number | null, spawnError?: string) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      clearInterval(poll);
+      resolve({ exitCode, stdout, stderr, timedOut, spawnError });
+    };
+    const deadline = Date.now() + 90_000;
+    const poll = setInterval(() => {
+      void runProcess('docker', ['inspect', '--format', '{{.State.StartedAt}}', containerName], undefined, 10_000)
+        .then((insp) => {
+          const startedAt = Date.parse(insp.stdout.trim());
+          if (Number.isFinite(startedAt) && startedAt > 0 && !killTimer && !settled) {
+            const remain = startedAt + CODE_TIMEOUT_MS - Date.now();
+            killTimer = setTimeout(() => {
+              timedOut = true;
+              void runProcess('docker', ['kill', containerName], undefined, 10_000);
+              child.kill('SIGKILL');
+            }, Math.max(0, remain));
+          }
+        })
+        .catch(() => {});
+      if (Date.now() > deadline && !settled) {
+        timedOut = true;
+        void runProcess('docker', ['kill', containerName], undefined, 10_000);
+        child.kill('SIGKILL');
+      }
+    }, 500);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < CODE_OUTPUT_MAX_CHARS * 2) stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < CODE_OUTPUT_MAX_CHARS * 2) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => finish(null, String(err)));
+    child.on('close', (code) => finish(code));
+    child.stdin?.end(code);
+  });
+}
+
 async function defaultDockerRun(language: CodeLanguage, code: string): Promise<CodeRunResult> {
   if (!(await defaultDockerAvailable())) {
     return {
@@ -630,9 +692,7 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
       message: 'sandbox gagal dibuat di engine ini',
     };
   }
-  const res = await runProcess('docker', ['start', '-a', '-i', containerName], code, CODE_TIMEOUT_MS, () => {
-    void runProcess('docker', ['kill', containerName], undefined, 10_000);
-  });
+  const res = await startDockerContainer(containerName, code);
   void runProcess('docker', ['rm', '-f', containerName], undefined, 10_000);
   const combinedLength = res.stdout.length + res.stderr.length;
   let stdout = res.stdout;
