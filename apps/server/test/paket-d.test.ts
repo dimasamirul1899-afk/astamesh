@@ -80,10 +80,13 @@ describe('B09 — transisi tugas atomik dan setara REST/tool', async () => {
     await (await expect
           .poll(() => events.filter((e) => e.type === 'task.updated').length >= 2))
       .toBe(true);
-    const updates = events.filter(
+    // announceTask mengirim task.updated sebelum pesan task_update
+    // tersimpan; tunggu pesan kedua tiba (latensi PG membuat balapan ini nyata).
+    const taskUpdates = () => events.filter(
       (e) => e.type === 'message.created' && (e.message as { kind?: string }).kind === 'task_update',
     );
-    expect(updates.length).toBeGreaterThanOrEqual(2);
+    await (await expect.poll(() => taskUpdates().length >= 2)).toBe(true);
+    expect(taskUpdates().length).toBeGreaterThanOrEqual(2);
   });
 });
 

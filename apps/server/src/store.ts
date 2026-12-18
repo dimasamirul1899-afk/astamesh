@@ -228,7 +228,9 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
         (await db.run('DELETE FROM context_items WHERE workspace_id = ? AND scope = ?', [ws, scope]));
       };
 
-      const canceledTasks = (await db.all(`SELECT id, title, room_id AS roomId FROM tasks
+      // Alias dikutip: PostgreSQL melipat alias tanpa kutip ke huruf kecil
+      // (roomid), SQLite mempertahankan kasus — tanpa kutip roomId hilang di PG.
+      const canceledTasks = (await db.all(`SELECT id, title, room_id AS "roomId" FROM tasks
          WHERE workspace_id = ? AND (owner_agent = ? OR verifier_agent = ?)
            AND status IN ('submitted', 'working', 'input_required')`, [ws, agent.id, agent.id])) as { id: string; title: string; roomId: string }[];
       for (const t of canceledTasks) {
