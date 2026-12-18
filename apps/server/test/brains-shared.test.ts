@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Agent, BrainContext, Room } from '@astamesh/core';
-import { systemPrompt } from '../src/brains/shared.js';
+import { anthropicTools, buildToolNameMap, geminiTools, systemPrompt } from '../src/brains/shared.js';
 
 function makeCtx(card: Partial<Agent['card']>): BrainContext {
   const agent = {
@@ -41,6 +41,22 @@ function makeCtx(card: Partial<Agent['card']>): BrainContext {
     signal: new AbortController().signal,
   };
 }
+
+describe('nama tool provider Anthropic/Gemini', () => {
+  it('nama bertitik disanitasi dan dapat dipetakan balik', () => {
+    const tools = [
+      { name: 'web.search', description: 'cari', parameters: { type: 'object', properties: {} } },
+      { name: 'code.run', description: 'kode', parameters: { type: 'object', properties: {} } },
+    ];
+    const map = buildToolNameMap(tools);
+    const anthropic = anthropicTools(tools, map) as { name: string }[];
+    const gemini = geminiTools(tools, map) as { functionDeclarations: { name: string }[] }[];
+    expect(anthropic.map((t) => t.name)).toEqual(['web_search', 'code_run']);
+    expect(gemini[0].functionDeclarations.map((t) => t.name)).toEqual(['web_search', 'code_run']);
+    expect(map.fromProvider.get('web_search')).toBe('web.search');
+    expect(map.fromProvider.get('code_run')).toBe('code.run');
+  });
+});
 
 describe('systemPrompt soul/instruksi/guardrail', async () => {
   it('menyuntikkan ketiga bagian dari card agent', async () => {

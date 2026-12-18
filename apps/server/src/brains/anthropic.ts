@@ -6,7 +6,7 @@ import type {
   BrainEvent,
   QuotaSnapshot,
 } from '@astamesh/core';
-import { anthropicTools, historyToChat, sseJson } from './shared.js';
+import { anthropicTools, buildToolNameMap, historyToChat, sseJson } from './shared.js';
 
 export interface AnthropicConfig {
   model: string;
@@ -50,7 +50,8 @@ export class AnthropicBrain implements Brain {
           }
         : { role: m.role, content: m.content }));
     if (messages.length === 0) messages.push({ role: 'user', content: '(mulai)' });
-    const tools = anthropicTools(ctx.tools);
+    const nameMap = buildToolNameMap(ctx.tools);
+    const tools = anthropicTools(ctx.tools, nameMap);
     // Measured vs estimated, per iteration (see openai-compat).
     let tokensIn = 0;
     let tokensOut = 0;
@@ -185,8 +186,9 @@ export class AnthropicBrain implements Brain {
         } catch {
           input = {};
         }
-        yield { type: 'brain.tool_call', callId: b.id ?? 'tool', name: b.name ?? '', args: input };
-        const result = await ctx.callTool(b.name ?? '', input);
+        const originalName = nameMap.fromProvider.get(b.name ?? '') ?? b.name ?? '';
+        yield { type: 'brain.tool_call', callId: b.id ?? 'tool', name: originalName, args: input };
+        const result = await ctx.callTool(originalName, input);
         results.push({
           type: 'tool_result',
           tool_use_id: b.id,

@@ -501,7 +501,7 @@ describe('invite & switch workspace', () => {
 });
 
 describe('migrasi DB lama single-user', async () => {
-  it('boot dengan DB lama menghasilkan workspace ASTA berisi data lama', async () => {
+  it.skipIf(process.env.ASTAMESH_PG_TEST === '1')('boot dengan DB lama menghasilkan workspace ASTA berisi data lama', async () => {
     const dir = mkdtempSync((await join(tmpdir(), 'astamesh-legacy-')));
     const dbPath = (await join(dir, 'legacy.db'));
     try {

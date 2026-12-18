@@ -89,7 +89,7 @@ describe('helper egress', () => {
 // ---------- migrasi ----------
 
 describe('migrasi leak-guard', async () => {
-  it('DB lama tanpa kolom egress → kolom muncul, akun lama verdict null', async () => {
+  it.skipIf(process.env.ASTAMESH_PG_TEST === '1')('DB lama tanpa kolom egress → kolom muncul, akun lama verdict null', async () => {
     const dir = mkdtempSync((await join(tmpdir(), 'astamesh-leak-migrasi-')));
     const path = (await join(dir, 'old.db'));
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');

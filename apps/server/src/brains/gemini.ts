@@ -6,7 +6,7 @@ import type {
   BrainEvent,
   QuotaSnapshot,
 } from '@astamesh/core';
-import { geminiTools, historyToChat, sseJson } from './shared.js';
+import { buildToolNameMap, geminiTools, historyToChat, sseJson } from './shared.js';
 
 export interface GeminiConfig {
   model: string;
@@ -39,7 +39,8 @@ export class GeminiBrain implements Brain {
         ],
       }));
     if (contents.length === 0) contents.push({ role: 'user', parts: [{ text: '(mulai)' }] });
-    const tools = geminiTools(ctx.tools);
+    const nameMap = buildToolNameMap(ctx.tools);
+    const tools = geminiTools(ctx.tools, nameMap);
     const base = (this.cfg.baseUrl ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
     // Measured vs estimated, per iteration (see openai-compat).
     let tokensIn = 0;
@@ -137,8 +138,9 @@ export class GeminiBrain implements Brain {
       contents.push({ role: 'model', parts: modelParts });
       const responseParts: Record<string, unknown>[] = [];
       for (const fc of functionCalls) {
-        yield { type: 'brain.tool_call', callId: `gemini-${fc.name}`, name: fc.name, args: fc.args };
-        const result = await ctx.callTool(fc.name, fc.args);
+        const originalName = nameMap.fromProvider.get(fc.name) ?? fc.name;
+        yield { type: 'brain.tool_call', callId: `gemini-${fc.name}`, name: originalName, args: fc.args };
+        const result = await ctx.callTool(originalName, fc.args);
         responseParts.push({
           functionResponse: { name: fc.name, response: { result: JSON.stringify(result).slice(0, 4000) } },
         });

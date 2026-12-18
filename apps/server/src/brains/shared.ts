@@ -155,20 +155,20 @@ export function openAiTools(tools: ToolSpec[], nameMap?: ToolNameMap): unknown[]
   }));
 }
 
-export function anthropicTools(tools: ToolSpec[]): unknown[] {
+export function anthropicTools(tools: ToolSpec[], nameMap?: ToolNameMap): unknown[] {
   return tools.map((t) => ({
-    name: t.name,
+    name: nameMap?.toProvider.get(t.name) ?? t.name,
     description: t.description,
     input_schema: t.parameters,
   }));
 }
 
-export function geminiTools(tools: ToolSpec[]): unknown[] {
+export function geminiTools(tools: ToolSpec[], nameMap?: ToolNameMap): unknown[] {
   if (tools.length === 0) return [];
   return [
     {
       functionDeclarations: tools.map((t) => ({
-        name: t.name,
+        name: nameMap?.toProvider.get(t.name) ?? t.name,
         description: t.description,
         parameters: t.parameters,
       })),

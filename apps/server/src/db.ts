@@ -3,7 +3,9 @@
 // databases are migrated in place: a bootstrap owner + "ASTA" workspace
 // adopt all pre-existing rows.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 import { hashPassword } from './passwords.js';
 
@@ -119,10 +121,19 @@ export interface OpenDbOptions {
 
 export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db> {
   // ASTAMESH_DB_URL + ':memory:' = mode test PG: skema efemeral per
-  // openDb agar isolasi test setara SQLite :memory:. Path file tetap
-  // SQLite (test migrasi legacy membaca file SQLite sungguhan).
-  const url = opts.dbUrl ?? (path === ':memory:' ? process.env.ASTAMESH_DB_URL : undefined);
-  if (url) return openPgDb(url, opts, !opts.dbUrl);
+  // openDb agar isolasi test setara SQLite :memory:. Suite PG penuh
+  // memakai ASTAMESH_PG_TEST=1: path file dipetakan ke skema PG persisten
+  // per path (reopen path yang sama melihat data yang sama, seperti file
+  // SQLite), sehingga test yang membuka ulang DB tetap sah di PG.
+  // Tanpa flag itu path file tetap SQLite (test migrasi legacy membaca
+  // file SQLite sungguhan).
+  if (opts.dbUrl) return openPgDb(opts.dbUrl, opts, { dropOnClose: false });
+  const envUrl = process.env.ASTAMESH_DB_URL;
+  if (envUrl && path === ':memory:') return openPgDb(envUrl, opts, { dropOnClose: true });
+  if (envUrl && process.env.ASTAMESH_PG_TEST === '1') {
+    const schema = `t_${createHash('sha256').update(resolve(path)).digest('hex').slice(0, 24)}`;
+    return openPgDb(envUrl, opts, { schema, dropOnClose: false });
+  }
   const db = new SqliteDb(new DatabaseSync(path));
   await db.exec('PRAGMA journal_mode = WAL;');
   await db.exec('PRAGMA foreign_keys = ON;');
@@ -267,13 +278,18 @@ async function runPgMigrations(db: PgDb): Promise<void> {
   }
 }
 
-async function openPgDb(url: string, opts: OpenDbOptions, ephemeral: boolean): Promise<Db> {
+async function openPgDb(
+  url: string,
+  opts: OpenDbOptions,
+  mode: { schema?: string; dropOnClose: boolean },
+): Promise<Db> {
   const pg = await import('pg');
   // COUNT/SUM int8 → number (row mapper mengharapkan number).
   pg.types.setTypeParser(20, (v: string) => parseInt(v, 10));
-  const schema = ephemeral
-    ? `s_${Math.random().toString(16).slice(2, 14)}`
-    : (process.env.ASTAMESH_PG_SCHEMA ?? 'public');
+  const schema = mode.schema
+    ?? (mode.dropOnClose
+      ? `s_${Math.random().toString(16).slice(2, 14)}`
+      : (process.env.ASTAMESH_PG_SCHEMA ?? 'public'));
   if (schema !== 'public') {
     const boot = new pg.Pool({ connectionString: url, max: 1 });
     try {
@@ -291,7 +307,7 @@ async function openPgDb(url: string, opts: OpenDbOptions, ephemeral: boolean): P
     allowExitOnIdle: true,
     options: `-c search_path=${schema}`,
   });
-  const db = new PgDb(pool, ephemeral ? schema : null);
+  const db = new PgDb(pool, mode.dropOnClose ? schema : null);
   await runPgMigrations(db);
   await bootstrapTenancy(db, opts);
   await migrateMuseAttribution(db);
