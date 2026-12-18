@@ -270,19 +270,19 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const connectorStore = new ConnectorStore(db);
   const connectorSessionDir = opts.connectorSessionDir ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR ?? join(dirname(opts.dbPath === ':memory:' ? (process.env.TEMP ?? process.env.TMPDIR ?? '.') : opts.dbPath), 'connector-sessions');
   mkdirSync(connectorSessionDir, { recursive: true });
-  const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp: new StubWhatsAppAdapter() });
   const whatsapp = new StubWhatsAppAdapter();
+  const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp });
   const connectorService: ConnectorRouteService = opts.connectorService ?? {
     list: (w, u) => connectorCore.list(w, u),
     kinds: () => Object.values(CONNECTOR_KINDS),
     create: input => connectorCore.create(input),
     get: (id, w, u) => connectorCore.get(id, w, u),
-    delete: async (id, w, u) => { const row = await connectorCore.get(id, w, u); if (!row) return false; await connectorStore.delete(id); return true; },
+    delete: (id, w, u) => connectorCore.delete(id, w, u),
     test: (id, w, u) => connectorCore.test(id, w, u),
-    whatsappStart: async (id, w, u) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; return whatsapp.start(id); },
-    whatsappLogout: async (id, w, u) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; await whatsapp.logout(id); return { status: 'disconnected' }; },
-    whatsappSendTest: async (id, w, u, input) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; return whatsapp.sendTest(id, input.to, input.text); },
-    sendTest: async () => ({ connected: false, error: 'send-test hanya tersedia untuk Telegram' }),
+    whatsappStart: (id, w, u) => connectorCore.whatsappStart(id, w, u),
+    whatsappLogout: (id, w, u) => connectorCore.whatsappLogout(id, w, u),
+    whatsappSendTest: (id, w, u, input) => connectorCore.whatsappSendTest(id, w, u, input),
+    sendTest: (id, w, u, input) => connectorCore.sendTest(id, w, u, input),
   };
   (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);

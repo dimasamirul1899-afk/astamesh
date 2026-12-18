@@ -328,21 +328,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     return (await reply.send(await connectorService.test((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
   });
   app.post('/api/connectors/:id/whatsapp/start', { preHandler: sessionOnly }, async (req, reply) => {
-    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
     return (await reply.send(await connectorService.whatsappStart((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
   });
   app.post('/api/connectors/:id/whatsapp/logout', { preHandler: sessionOnly }, async (req, reply) => {
-    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
     return (await reply.send(await connectorService.whatsappLogout((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
   });
   app.post('/api/connectors/:id/whatsapp/send-test', { preHandler: sessionOnly }, async (req, reply) => {
-    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
     const body = connectorBody(req); const to = connectorString(body, 'to'); const text = connectorString(body, 'text');
     if (!to || !text) return (await fail(reply, 400, 'nomor dan pesan wajib diisi'));
     return (await reply.send(await connectorService.whatsappSendTest((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string], { to, text })));
   });
   app.post('/api/connectors/:id/send-test', { preHandler: sessionOnly }, async (req, reply) => {
-    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'telegram_bot') return (await fail(reply, 400, 'send-test hanya tersedia untuk Telegram'));
     const body = connectorBody(req); const chatId = connectorString(body, 'chatId'); const text = connectorString(body, 'text');
     if (!chatId || !text) return (await fail(reply, 400, 'chatId dan pesan wajib diisi'));
     return (await reply.send(await connectorService.sendTest((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string], { chatId, text })));

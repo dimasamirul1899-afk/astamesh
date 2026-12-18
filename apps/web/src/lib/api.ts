@@ -357,6 +357,7 @@ export interface AstaClient {
   startWhatsAppConnector(id: string): Promise<Connector>;
   logoutWhatsAppConnector(id: string): Promise<Connector>;
   sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult>;
+  sendTelegramTest(id: string, chatId: string, text: string): Promise<ConnectorTestResult>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
@@ -1018,6 +1019,10 @@ class EngineClient implements AstaClient {
 
   async sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult> {
     return this.req<ConnectorTestResult>(`/api/connectors/${id}/whatsapp/send-test`, { method: 'POST', body: JSON.stringify({ to, text }) });
+  }
+
+  async sendTelegramTest(id: string, chatId: string, text: string): Promise<ConnectorTestResult> {
+    return this.req<ConnectorTestResult>(`/api/connectors/${id}/send-test`, { method: 'POST', body: JSON.stringify({ chatId, text }) });
   }
 
   async listMembers(workspaceId: string): Promise<WorkspaceMember[]> {

@@ -52,13 +52,25 @@ describe('connector API task 4', () => {
 
   it('exposes WhatsApp and Telegram actions with session auth', async () => {
     const connector = connectorApi();
+    connector.get.mockResolvedValue({ ...safeConnector, kind: 'whatsapp' });
     built = await buildApp({ dbPath: ':memory:', passphrase: 'connector-action-test', connectorService: connector as never });
     const registration = await built.app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Uji', email: 'connector-action@test.com', password: 'test-password-123' } });
     const headers = { authorization: `Bearer ${registration.json().token}` };
     expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/whatsapp/start', headers })).statusCode).toBe(200);
     expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/whatsapp/logout', headers })).statusCode).toBe(200);
     expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/whatsapp/send-test', headers, payload: { to: '62812', text: 'hai' } })).statusCode).toBe(200);
+    connector.get.mockResolvedValue({ ...safeConnector, kind: 'telegram_bot' });
     expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/send-test', headers, payload: { chatId: '42', text: 'hai' } })).statusCode).toBe(200);
+    expect(connector.sendTest).toHaveBeenCalledWith('c1', expect.any(String), expect.any(String), { chatId: '42', text: 'hai' });
+  });
+
+  it('rejects WhatsApp actions for a non-WhatsApp connector', async () => {
+    const connector = connectorApi();
+    built = await buildApp({ dbPath: ':memory:', passphrase: 'connector-kind-guard-test', connectorService: connector as never });
+    const registration = await built.app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Uji', email: 'connector-kind-guard@test.com', password: 'test-password-123' } });
+    const headers = { authorization: `Bearer ${registration.json().token}` };
+    expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/whatsapp/start', headers })).statusCode).toBe(400);
+    expect((await built.app.inject({ method: 'POST', url: '/api/connectors/c1/send-test', headers, payload: { chatId: '42', text: 'hai' } })).statusCode).toBe(400);
   });
 
   it('requires a session before connector access', async () => {

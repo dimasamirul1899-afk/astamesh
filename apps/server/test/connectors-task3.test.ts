@@ -64,4 +64,37 @@ describe('connector task 3 contracts', () => {
     await adapter.logout('c1');
     expect(adapter.status('c1')).toBe('disconnected');
   });
+
+  it('rejects unknown and missing credential fields per connector kind', async () => {
+    const db = await openDb(':memory:');
+    await db.run("INSERT INTO users (id,email,password_hash,display_name,created_at) VALUES ('u1','u1@x.test','x','U1',CURRENT_TIMESTAMP)");
+    await db.run("INSERT INTO workspaces (id,name,owner_user_id,created_at) VALUES ('w1','W1','u1',CURRENT_TIMESTAMP)");
+    const vault = await Vault.open(db, 'pass');
+    const service = new ConnectorService(new ConnectorStore(db), vault, { adapters: {} });
+    await expect(service.create({ workspaceId: 'w1', userId: 'u1', kind: 'github', label: 'Git', credentials: { token: 'x', extra: 'nope' }, validate: false })).rejects.toThrow('Credential tidak dikenal');
+    await expect(service.create({ workspaceId: 'w1', userId: 'u1', kind: 'facebook_page', label: 'Page', credentials: { token: 'x' }, validate: false })).rejects.toThrow('Page ID wajib diisi');
+    await expect(service.create({ workspaceId: 'w1', userId: 'u1', kind: 'whatsapp', label: 'WA', credentials: {}, validate: false })).rejects.toThrow('Nomor pemilik wajib diisi');
+    await db.close();
+  });
+
+  it('deletes the scoped Vault secret when deleting a connector', async () => {
+    const db = await openDb(':memory:');
+    await db.run("INSERT INTO users (id,email,password_hash,display_name,created_at) VALUES ('u1','u1@x.test','x','U1',CURRENT_TIMESTAMP)");
+    await db.run("INSERT INTO workspaces (id,name,owner_user_id,created_at) VALUES ('w1','W1','u1',CURRENT_TIMESTAMP)");
+    const vault = await Vault.open(db, 'pass');
+    const service = new ConnectorService(new ConnectorStore(db), vault, { adapters: {} });
+    const created = await service.create({ workspaceId: 'w1', userId: 'u1', kind: 'github', label: 'Git', credentials: { token: 'x' }, validate: false });
+    const ref = String(created.config.secretRef);
+    expect(await vault.hasUserSecret(db, 'w1', 'u1', ref)).toBe(true);
+    expect(await service.delete(created.id, 'w1', 'u1')).toBe(true);
+    expect(await vault.hasUserSecret(db, 'w1', 'u1', ref)).toBe(false);
+    await db.close();
+  });
+
+  it('distinguishes timeout from upstream HTTP errors', async () => {
+    const timeout = createHttpAdapters(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
+    await expect(timeout.github.test({ token: 'x' }, {})).rejects.toThrow('Waktu tunggu layanan eksternal habis');
+    const upstream = createHttpAdapters(async () => new Response('{}', { status: 503 }));
+    await expect(upstream.github.test({ token: 'x' }, {})).rejects.toThrow('Layanan eksternal menolak permintaan');
+  });
 });
