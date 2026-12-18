@@ -12,6 +12,7 @@ import {
   filterMuseCookies,
   hasHatchSession,
   mergeSelectors,
+  MuseRunTiming,
   parseCookiesInput,
   SerialQueue,
   SettleTracker,
@@ -20,6 +21,21 @@ import { buildMusePrompt } from '../src/brains/muse-session.js';
 import type { BrainContext, Message } from '@astamesh/core';
 
 // ---------- unit ----------
+
+describe('MuseRunTiming', () => {
+  it('mencatat tahap dan ringkasan jejak', async () => {
+    const t = new MuseRunTiming();
+    await new Promise((r) => setTimeout(r, 5));
+    t.mark('browserLaunch');
+    t.markFromStart('firstBubble');
+    t.markFromStart('settleDone');
+    expect(t.get('browserLaunch')).toBeGreaterThanOrEqual(5);
+    expect(t.get('firstBubble')).toBeGreaterThanOrEqual(t.get('browserLaunch'));
+    expect(t.summary()).toContain('total=');
+    expect(t.summary()).toContain('browserLaunch=');
+    expect(t.traceText()).toContain('Waktu balasan: total');
+  });
+});
 
 describe('parseCookiesInput', () => {
   it('memparse array JSON ekspor ekstensi', () => {
@@ -200,7 +216,7 @@ const FIXTURE_HTML = `<!doctype html>
 <div id="messages"></div>
 <div id="typing" aria-label="Muse sedang mengetik" style="display:none">mengetik…</div>
 <button aria-label="Hentikan" id="stop" style="display:none">Hentikan</button>
-<textarea id="composer" placeholder="Tulis pesan…"></textarea>
+<div id="composer" data-testid="composer-input" contenteditable="true" role="textbox" aria-label="Tulis pesan"></div>
 <button aria-label="Kirim" id="send">Kirim</button>
 <script>
 const messages = document.getElementById('messages');
@@ -210,9 +226,9 @@ const composer = document.getElementById('composer');
 let timer = null;
 document.getElementById('new-chat').addEventListener('click', () => { messages.innerHTML = ''; });
 stopBtn.addEventListener('click', () => { if (timer) clearInterval(timer); typing.style.display = 'none'; stopBtn.style.display = 'none'; });
-document.getElementById('send').addEventListener('click', () => {
-  const prompt = composer.value;
-  composer.value = '';
+function doSend() {
+  const prompt = composer.textContent;
+  composer.textContent = '';
   const user = document.createElement('div');
   user.className = 'user-bubble';
   user.textContent = prompt;
@@ -237,7 +253,9 @@ document.getElementById('send').addEventListener('click', () => {
       stopBtn.style.display = 'none';
     }
   }, 150);
-});
+}
+document.getElementById('send').addEventListener('click', doSend);
+composer.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSend(); } });
 </script>
 </body></html>`;
 
@@ -421,6 +439,45 @@ describe('E2E fixture muse-session', async () => {
     expect(row!.estTokensIn).toBeGreaterThan(0);
     expect(row!.estimated).toBe(true);
     expect(row!.runs).toBeGreaterThan(0);
+  }, 900_000);
+
+  it('pool browser hangat dipakai ulang + jejak waktu balasan tercatat', async () => {
+    // Setelah balasan pertama, browser mode cookie tetap hangat di pool.
+    const pool = (built.muse as unknown as { warmPool: Map<string, unknown> }).warmPool;
+    expect(pool.has(accountId)).toBe(true);
+
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
+      handle: 'muse-hangat',
+      displayName: 'Muse Hangat',
+      brainType: 'muse-session',
+      permissionLevel: 3,
+      brainConfig: { accountId, threadMode: 'side' },
+    });
+    const warmAgentId = agent.json.agent.id;
+    const room = await api<{ room: { id: string } }>('POST', '/api/rooms', ownerToken, {
+      name: 'Ruang Hangat',
+      memberIds: [warmAgentId],
+    });
+    const roomId = room.json.room.id;
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-hangat halo lagi' });
+
+    const traced = await waitFor(async () => {
+      const msgs = await api<{ messages: Array<{ senderId: string; kind: string; parts: Array<{ type: string; text?: string }> }> }>(
+        'GET',
+        `/api/rooms/${roomId}/messages`,
+        ownerToken,
+      );
+      const reply = msgs.json.messages.find(
+        (m) => m.senderId === warmAgentId && m.parts.some((p) => p.text?.includes('Halo dari fixture Muse.')),
+      );
+      if (!reply) return null;
+      const trace = msgs.json.messages.find(
+        (m) => m.kind === 'tool_trace' && m.parts.some((p) => p.text?.includes('Waktu balasan: total')),
+      );
+      return trace ?? null;
+    });
+    expect(traced).toBeTruthy();
+    expect(pool.has(accountId)).toBe(true);
   }, 900_000);
 
   it('sesi kedaluwarsa fixture → status expired', async () => {

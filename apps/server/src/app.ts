@@ -234,6 +234,9 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   });
   await muse.ready;
   muse.startHeartbeat();
+  // Panaskan pool browser Muse di latar agar pesan pertama tidak
+  // membayar cold start Chromium.
+  void muse.warmConnectedAccounts().catch(() => {});
   await geminiAccounts.ready;
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
   (await astac.start());
