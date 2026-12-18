@@ -168,8 +168,10 @@ async function scoreRows(db: Db, rows: Record<string, unknown>[], q: string, lim
   });
   scored.sort((a, b) => b.score - a.score);
   const top = scored.slice(0, limit);
-  if (touch) {
-    for (const t of top) (await db.run('UPDATE context_items SET last_accessed_at = ? WHERE id = ?', [nowIso(), t.item.id]));
+  if (touch && top.length > 0) {
+    // Satu UPDATE untuk seluruh item teratas (bukan satu per item).
+    const ids = top.map((t) => t.item.id);
+    (await db.run(`UPDATE context_items SET last_accessed_at = ? WHERE id IN (${ids.map(() => '?').join(', ')})`, [nowIso(), ...ids]));
   }
   return top;
 }
@@ -178,6 +180,43 @@ async function recentRows(db: Db, clause: string, params: string[]): Promise<Rec
   return (await db.all(`SELECT c.*, 0 AS rank FROM context_items c
        WHERE c.superseded_by_id IS NULL ${clause}
        ORDER BY c.created_at DESC LIMIT 100`, [...params])) as Record<string, unknown>[];
+}
+
+/**
+ * FTS + fallback recent dalam satu query: baris FTS bila ada yang
+ * cocok, selain itu 100 item terbaru (rank 0, sama seperti jalur dua
+ * query sebelumnya). CTE matched dirujuk NOT EXISTS agar fallback
+ * hanya berjalan saat FTS kosong.
+ */
+async function ftsOrRecentRows(db: Db, q: string, clause: string, params: string[]): Promise<Record<string, unknown>[]> {
+  if (db.dialect === 'postgres') {
+    const match = pgTsQuery(q);
+    return (await db.all(`WITH matched AS (
+         SELECT c.*, ts_rank(c.search_vector, to_tsquery('simple', ?)) AS rank
+         FROM context_items c
+         WHERE c.search_vector @@ to_tsquery('simple', ?) AND c.superseded_by_id IS NULL ${clause}
+         ORDER BY rank DESC LIMIT 100
+       ), recent AS (
+         SELECT c.*, 0 AS rank FROM context_items c
+         WHERE c.superseded_by_id IS NULL ${clause}
+           AND NOT EXISTS (SELECT 1 FROM matched)
+         ORDER BY c.created_at DESC LIMIT 100
+       )
+       SELECT * FROM matched UNION ALL SELECT * FROM recent`, [match, match, ...params, ...params])) as Record<string, unknown>[];
+  }
+  const match = ftsQuery(q);
+  return (await db.all(`WITH matched AS (
+       SELECT c.*, bm25(context_fts) AS rank
+       FROM context_fts JOIN context_items c ON c.id = context_fts.id
+       WHERE context_fts MATCH ? AND c.superseded_by_id IS NULL ${clause}
+       ORDER BY rank LIMIT 100
+     ), recent AS (
+       SELECT c.*, 0 AS rank FROM context_items c
+       WHERE c.superseded_by_id IS NULL ${clause}
+         AND NOT EXISTS (SELECT 1 FROM matched)
+       ORDER BY c.created_at DESC LIMIT 100
+     )
+     SELECT * FROM matched UNION ALL SELECT * FROM recent`, [match, ...params, ...params])) as Record<string, unknown>[];
 }
 
 /**
@@ -194,12 +233,13 @@ export async function searchMemory(db: Db, opts: MemoryQueryOpts): Promise<Score
 
   if (q && hasFtsTerms(db, q)) {
     try {
-      rows = await ftsRows(db, q, clause, params);
+      rows = await ftsOrRecentRows(db, q, clause, params);
     } catch {
-      rows = [];
+      rows = (await recentRows(db, clause, params));
     }
+  } else {
+    rows = (await recentRows(db, clause, params));
   }
-  if (rows.length === 0) rows = (await recentRows(db, clause, params));
   return (await scoreRows(db, rows, q, limit, opts.touch !== false));
 }
 
@@ -255,15 +295,17 @@ export async function isPrivateRoom(db: Db, roomId: string): Promise<boolean> {
  * rooms are sealed to their own room scope; shared rooms also see the
  * agent's own notes and workspace-global notes.
  */
-export async function memoryScopesFor(db: Db, agentId: string, roomId: string): Promise<string[]> {
-  if ((await isPrivateRoom(db, roomId))) return [`/room/${roomId}`];
+export async function memoryScopesFor(db: Db, agentId: string, roomId: string, isPrivate?: boolean): Promise<string[]> {
+  // Pemanggil yang sudah memuat anggota ruang meneruskan hasil
+  // isPrivateRoom agar tidak ada query COUNT ulang per run.
+  const privateRoom = isPrivate ?? (await isPrivateRoom(db, roomId));
+  if (privateRoom) return [`/room/${roomId}`];
   return [`/room/${roomId}`, `/agent/${agentId}`, '/global'];
 }
 
 /** Approved Knowledge rendered as context items (workspace-wide). */
 export async function knowledgeContextItems(db: Db, workspaceId: string, limit = 5): Promise<ContextItem[]> {
-  return (await listKnowledge(db, workspaceId, 'approved'))
-    .slice(0, limit)
+  return (await listKnowledge(db, workspaceId, 'approved', limit))
     .map((k) => ({
       id: k.id,
       workspaceId: k.workspaceId,
@@ -292,12 +334,12 @@ export async function knowledgeContextItems(db: Db, workspaceId: string, limit =
  */
 export async function buildBrainMemory(
   db: Db,
-  opts: { workspaceId: string; agentId: string; roomId: string; q?: string; limit?: number },
+  opts: { workspaceId: string; agentId: string; roomId: string; q?: string; limit?: number; isPrivate?: boolean },
 ): Promise<ContextItem[]> {
   const items = (await searchMemory(db, {
       workspaceId: opts.workspaceId,
       q: opts.q ?? '',
-      scopes: (await memoryScopesFor(db, opts.agentId, opts.roomId)),
+      scopes: (await memoryScopesFor(db, opts.agentId, opts.roomId, opts.isPrivate)),
       limit: opts.limit ?? 5,
     })).map((s) => s.item);
   return [...items, ...(await knowledgeContextItems(db, opts.workspaceId))];
@@ -327,10 +369,13 @@ export async function getKnowledge(db: Db, id: string): Promise<KnowledgeEntry |
   return row ? rowToKnowledge(row) : null;
 }
 
-export async function listKnowledge(db: Db, workspaceId: string, status?: string): Promise<KnowledgeEntry[]> {
+export async function listKnowledge(db: Db, workspaceId: string, status?: string, limit?: number): Promise<KnowledgeEntry[]> {
+  // LIMIT di SQL untuk jalur konteks brain: baris yang ditransfer
+  // terbatas, bukan seluruh knowledge approved dipotong di JS.
+  const limitSql = limit !== undefined ? ' LIMIT ?' : '';
   const rows = status
-    ? ((await db.all('SELECT * FROM knowledge WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC', [workspaceId, status])) as Record<string, unknown>[])
-    : ((await db.all('SELECT * FROM knowledge WHERE workspace_id = ? ORDER BY created_at DESC', [workspaceId])) as Record<
+    ? ((await db.all(`SELECT * FROM knowledge WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC${limitSql}`, limit !== undefined ? [workspaceId, status, limit] : [workspaceId, status])) as Record<string, unknown>[])
+    : ((await db.all(`SELECT * FROM knowledge WHERE workspace_id = ? ORDER BY created_at DESC${limitSql}`, limit !== undefined ? [workspaceId, limit] : [workspaceId])) as Record<
         string,
         unknown
       >[]);

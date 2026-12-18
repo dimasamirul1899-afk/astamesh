@@ -635,13 +635,22 @@ export class Hub implements ToolHost {
 
     const history = (await roomHistory(this.db, room.id, 30));
     // Scope-isolated memory: private rooms see only their own room
-    // scope; approved Knowledge is shared with every room.
+    // scope; approved Knowledge is shared with every room. Status
+    // pribadi diturunkan dari anggota yang sudah dimuat routing
+    // (satu-satunya anggota non-manusia), sama seperti isPrivateRoom.
+    const isPrivate = passed
+      ? passed.members.filter((m) => {
+          const a = passed.memberAgents.get(m.agentId);
+          return a !== undefined && a.kind !== 'human';
+        }).length === 1
+      : undefined;
     const memory = (await buildBrainMemory(this.db, {
           workspaceId: room.workspaceId,
           agentId: agent.id,
           roomId: room.id,
           q: messageText(trigger),
           limit: 5,
+          isPrivate,
         }));
 
     const estIn = estimateTokens((await history.map((m) => messageText(m)).join('\n')));
