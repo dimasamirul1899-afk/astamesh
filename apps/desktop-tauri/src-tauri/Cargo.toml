@@ -1,6 +1,6 @@
 [package]
 name = "astamesh"
-version = "0.21.0"
+version = "0.22.0"
 description = "AstaMesh — multi-agent workspace desktop (Tauri)"
 authors = ["Dimas Amirul Pratama"]
 edition = "2021"
