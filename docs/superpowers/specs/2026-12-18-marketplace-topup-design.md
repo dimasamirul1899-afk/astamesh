@@ -1,6 +1,6 @@
 # Desain Marketplace Skill dan Topup ASTAC — v0.20.0 sisi mesh
 
-Status: DRAF UNTUK PERSETUJUAN OWNER. Belum mengizinkan implementasi.
+Status: DISETUJUI OWNER pada 18 Desember 2026 melalui percakapan; rencana TDD dan implementasi diizinkan.
 Tanggal: 18 Desember 2026.
 Baseline: tag `v0.18.1`, commit `d0facd1bd24bb8e765c0fb2312e6b00afb30710b`.
 Lokasi kerja: `C:\Users\TEKNOS\Documents\ASTA\astamesh-codex`.
