@@ -87,7 +87,9 @@ describe('connector task 3 contracts', () => {
     const vault = await Vault.open(db, 'pass');
     const service = new ConnectorService(new ConnectorStore(db), vault, { adapters: {} });
     const created = await service.create({ workspaceId: 'w1', userId: 'u1', kind: 'github', label: 'Git', credentials: { token: 'x' }, validate: false });
-    const ref = String(created.config.secretRef);
+    // secretRef tidak lagi keluar lewat proyeksi publik; baca dari DB.
+    expect(created.config).not.toHaveProperty('secretRef');
+    const ref = String(JSON.parse((await db.get<{ config: string }>('SELECT config FROM connectors WHERE id = ?', [created.id]))!.config).secretRef);
     expect(await vault.hasUserSecret(db, 'w1', 'u1', ref)).toBe(true);
     expect(await service.delete(created.id, 'w1', 'u1')).toBe(true);
     expect(await vault.hasUserSecret(db, 'w1', 'u1', ref)).toBe(false);

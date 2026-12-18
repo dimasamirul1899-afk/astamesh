@@ -13,7 +13,8 @@ export interface Connector {
   createdAt: string; config: Record<string, unknown>; qr?: string | null;
 }
 export interface ConnectorCredentials { [key: string]: string; }
-export interface ConnectorTestResult { ok: boolean; summary?: string; status?: ConnectorStatus; }
+export interface ConnectorTestResult { connected: boolean; summary?: Record<string, unknown>; error?: string; }
+export interface WhatsAppConnectorState { connector: Connector; qr: string | null; status: ConnectorStatus; }
 
 const connectorKinds = new Set<ConnectorKind>(['whatsapp', 'telegram_bot', 'youtube', 'github', 'facebook_page']);
 const connectorStatuses = new Set<ConnectorStatus>(['disconnected', 'connecting', 'pairing', 'connected', 'error']);
@@ -352,11 +353,12 @@ export interface AstaClient {
   listConnectorKinds(): Promise<ConnectorKindDefinition[]>;
   listConnectors(): Promise<Connector[]>;
   createConnector(kind: ConnectorKind, label: string, credentials: ConnectorCredentials): Promise<Connector>;
+  validateConnector(kind: ConnectorKind, credentials: ConnectorCredentials): Promise<ConnectorTestResult>;
   testConnector(id: string): Promise<ConnectorTestResult>;
   deleteConnector(id: string): Promise<void>;
-  startWhatsAppConnector(id: string): Promise<Connector>;
-  logoutWhatsAppConnector(id: string): Promise<Connector>;
-  whatsappStatusConnector(id: string): Promise<Connector>;
+  startWhatsAppConnector(id: string): Promise<WhatsAppConnectorState>;
+  logoutWhatsAppConnector(id: string): Promise<WhatsAppConnectorState>;
+  whatsappStatusConnector(id: string): Promise<WhatsAppConnectorState>;
   sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult>;
   sendTelegramTest(id: string, chatId: string, text: string): Promise<ConnectorTestResult>;
   listAgents(): Promise<Agent[]>;
@@ -1000,6 +1002,10 @@ class EngineClient implements AstaClient {
     return mapConnector(r);
   }
 
+  async validateConnector(kind: ConnectorKind, credentials: ConnectorCredentials): Promise<ConnectorTestResult> {
+    return this.req<ConnectorTestResult>('/api/connectors/validate', { method: 'POST', body: JSON.stringify({ kind, label: 'validasi', credentials }) });
+  }
+
   async testConnector(id: string): Promise<ConnectorTestResult> {
     return this.req<ConnectorTestResult>(`/api/connectors/${id}/test`, { method: 'POST', body: '{}' });
   }
@@ -1008,19 +1014,22 @@ class EngineClient implements AstaClient {
     await this.req(`/api/connectors/${id}`, { method: 'DELETE' });
   }
 
-  async startWhatsAppConnector(id: string): Promise<Connector> {
-    const r = await this.req<{ connector: Raw }>(`/api/connectors/${id}/whatsapp/start`, { method: 'POST', body: '{}' });
-    return mapConnector(r.connector ?? r as Raw);
+  async startWhatsAppConnector(id: string): Promise<WhatsAppConnectorState> {
+    const r = await this.req<{ connector: Raw; qr?: string | null; status?: string }>(`/api/connectors/${id}/whatsapp/start`, { method: 'POST', body: '{}' });
+    const connector = mapConnector(r.connector ?? (r as Raw));
+    return { connector, qr: typeof r.qr === 'string' ? r.qr : null, status: connector.status };
   }
 
-  async logoutWhatsAppConnector(id: string): Promise<Connector> {
-    const r = await this.req<{ connector: Raw }>(`/api/connectors/${id}/whatsapp/logout`, { method: 'POST', body: '{}' });
-    return mapConnector(r.connector ?? r as Raw);
+  async logoutWhatsAppConnector(id: string): Promise<WhatsAppConnectorState> {
+    const r = await this.req<{ connector: Raw; status?: string }>(`/api/connectors/${id}/whatsapp/logout`, { method: 'POST', body: '{}' });
+    const connector = mapConnector(r.connector ?? (r as Raw));
+    return { connector, qr: null, status: 'disconnected' };
   }
 
-  async whatsappStatusConnector(id: string): Promise<Connector> {
-    const r = await this.req<Raw>(`/api/connectors/${id}/whatsapp/status`);
-    return mapConnector(r);
+  async whatsappStatusConnector(id: string): Promise<WhatsAppConnectorState> {
+    const r = await this.req<{ connector: Raw; qr?: string | null; status?: string }>(`/api/connectors/${id}/whatsapp/status`);
+    const connector = mapConnector(r.connector ?? (r as Raw));
+    return { connector, qr: typeof r.qr === 'string' ? r.qr : null, status: connector.status };
   }
 
   async sendWhatsAppTest(id: string, to: string, text: string): Promise<ConnectorTestResult> {

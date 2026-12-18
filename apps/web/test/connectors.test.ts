@@ -39,18 +39,21 @@ describe('connector web models', () => {
   });
 
   it('parses direct connector responses for create and WhatsApp lifecycle', async () => {
+    const wa = (status: string, qr: string | null = null) => ({ connector: { id: 'c1', kind: 'whatsapp', label: 'WA', status }, qr, status });
     const responses = [
       { id: 'c1', kind: 'whatsapp', label: 'WA', status: 'disconnected' },
-      { qr: 'data:image/png;base64,qr', status: 'connecting' },
-      { status: 'pairing' },
-      { status: 'connected' },
-      { status: 'disconnected' },
+      { connected: false, summary: { note: 'pairing' } },
+      wa('pairing', 'data:image/png;base64,qr'),
+      wa('pairing', 'data:image/png;base64,qr2'),
+      wa('connected'),
+      wa('disconnected'),
     ];
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(responses.shift()), { status: 200 })));
     const client = createClient({ baseUrl: 'http://engine.test', token: 't' });
     await expect(client.createConnector('whatsapp', 'WA', { phone: '62812' })).resolves.toMatchObject({ id: 'c1' });
-    await expect(client.startWhatsAppConnector('c1')).resolves.toMatchObject({ qr: 'data:image/png;base64,qr', status: 'connecting' });
-    await expect(client.whatsappStatusConnector('c1')).resolves.toMatchObject({ status: 'pairing' });
+    await expect(client.validateConnector('whatsapp', { phone: '62812' })).resolves.toMatchObject({ connected: false });
+    await expect(client.startWhatsAppConnector('c1')).resolves.toMatchObject({ qr: 'data:image/png;base64,qr', status: 'pairing' });
+    await expect(client.whatsappStatusConnector('c1')).resolves.toMatchObject({ qr: 'data:image/png;base64,qr2', status: 'pairing' });
     await expect(client.whatsappStatusConnector('c1')).resolves.toMatchObject({ status: 'connected' });
     await expect(client.logoutWhatsAppConnector('c1')).resolves.toMatchObject({ status: 'disconnected' });
   });
