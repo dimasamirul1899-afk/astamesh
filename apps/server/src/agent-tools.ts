@@ -624,19 +624,17 @@ async function startDockerContainer(
     let stderr = '';
     let timedOut = false;
     let settled = false;
-    let killTimer: ReturnType<typeof setTimeout> | null = null;
     let exitGrace: ReturnType<typeof setTimeout> | null = null;
     const finish = (exitCode: number | null, spawnError?: string) => {
       if (settled) return;
       settled = true;
-      if (killTimer) clearTimeout(killTimer);
       if (exitGrace) clearTimeout(exitGrace);
       clearInterval(poll);
       resolve({ exitCode, stdout, stderr, timedOut, spawnError });
     };
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + 120_000;
     const poll = setInterval(() => {
-      void runProcess('docker', ['inspect', '--format', '{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}', containerName], undefined, 10_000)
+      void runProcess('docker', ['inspect', '--format', '{{.State.Status}} {{.State.ExitCode}} {{.State.StartedAt}}', containerName], undefined, 20_000)
         .then((insp) => {
           const [status, exitCodeRaw, startedRaw] = insp.stdout.trim().split(/\s+/);
           // Container selesai tetapi klien start -a belum menutup aliran
@@ -649,14 +647,14 @@ async function startDockerContainer(
             );
             return;
           }
+          // Bunuh hanya bila inspect membuktikan container masih berjalan
+          // melewati batas eksekusi (inspect lambat tidak boleh memicu
+          // timeout palsu untuk kode yang sudah selesai).
           const startedAt = Date.parse(startedRaw ?? '');
-          if (Number.isFinite(startedAt) && startedAt > 0 && !killTimer && !settled) {
-            const remain = startedAt + CODE_TIMEOUT_MS - Date.now();
-            killTimer = setTimeout(() => {
-              timedOut = true;
-              void runProcess('docker', ['kill', containerName], undefined, 10_000);
-              child.kill('SIGKILL');
-            }, Math.max(0, remain));
+          if (status === 'running' && Number.isFinite(startedAt) && startedAt > 0 && Date.now() - startedAt > CODE_TIMEOUT_MS && !settled) {
+            timedOut = true;
+            void runProcess('docker', ['kill', containerName], undefined, 10_000);
+            child.kill('SIGKILL');
           }
         })
         .catch(() => {});
@@ -665,7 +663,7 @@ async function startDockerContainer(
         void runProcess('docker', ['kill', containerName], undefined, 10_000);
         child.kill('SIGKILL');
       }
-    }, 500);
+    }, 1_000);
     child.stdout?.on('data', (chunk: Buffer) => {
       if (stdout.length < CODE_OUTPUT_MAX_CHARS * 2) stdout += chunk.toString('utf8');
     });
