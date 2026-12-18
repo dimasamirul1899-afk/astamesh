@@ -4,6 +4,7 @@ import { CommerceBot, safeAmount } from '../src/commerce-bot.js';
 import { migrateCommerce } from '../src/commerce-schema.js';
 import { startCommerceBotStub } from './fixtures/commerce-bot.js';
 
+const isPg = !!process.env.ASTAMESH_DB_URL;
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
 async function database() {
@@ -31,7 +32,10 @@ describe('commerce schema', () => {
   it('boots all six tables idempotently with defaults and leases', async () => {
     const db = await database(); await migrateCommerce(db);
     for (const table of ['skill_listings','skill_purchases','mesh_wallets','mesh_wallet_ledger','topup_invoices','topup_requests']) {
-      expect(await db.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table])).toBeTruthy();
+      const row = isPg
+        ? await db.get("SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?", [table])
+        : await db.get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table]);
+      expect(row).toBeTruthy();
     }
     await listing(db);
     await db.run("INSERT INTO mesh_wallets(user_id) VALUES ('buyer')");
@@ -54,31 +58,37 @@ describe('commerce schema', () => {
     await expect(db.run("INSERT INTO mesh_wallets(user_id) VALUES ('missing')")).rejects.toThrow();
     await db.run("INSERT INTO mesh_wallet_ledger(id,user_id,delta_astac,reason,ref) VALUES ('a','buyer',100,'topup_settled','same')");
     await expect(db.run("INSERT INTO mesh_wallet_ledger(id,user_id,delta_astac,reason,ref) VALUES ('b','buyer',100,'topup_settled','same')")).rejects.toThrow();
-    await db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('a','buyer','client',2000)");
-    await expect(db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('b','buyer','client',2000)")).rejects.toThrow();
+    await db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('a','buyer','client',5000)");
+    await expect(db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('b','buyer','client',5000)")).rejects.toThrow();
   });
   it('guards every journal enum and amount and preserves financial foreign keys', async () => {
     const db=await database(); await listing(db);
     await db.run("INSERT INTO skill_purchases(id,listing_id,buyer_user_id,price_astac,txid) VALUES ('p','skill','buyer',100,'tx')");
     await db.run("INSERT INTO mesh_wallets(user_id) VALUES ('buyer')");
     await db.run("INSERT INTO mesh_wallet_ledger(id,user_id,delta_astac,reason,ref) VALUES ('l','buyer',-100,'merge_out','ref')");
-    await db.run("INSERT INTO topup_invoices(invoice_id,user_id,amount_rp,astac_amount) VALUES ('i','buyer',2000,100000)");
-    await db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('r','buyer','c',2000)");
+    await db.run("INSERT INTO topup_invoices(invoice_id,user_id,amount_rp,astac_amount) VALUES ('i','buyer',5000,250000)");
+    await db.run("INSERT INTO topup_requests(request_id,user_id,client_request_id,amount_rp) VALUES ('r','buyer','c',5000)");
     for(const [table,column] of [['skill_purchases','status'],['skill_purchases','stage'],['mesh_wallets','merge_status'],['mesh_wallet_ledger','reason'],['topup_invoices','status'],['topup_invoices','credited_to'],['topup_requests','status']]) {
       await expect(db.run(`UPDATE ${table} SET ${column}='invalid'`)).rejects.toThrow();
     }
     for(const [table,column] of [['skill_purchases','price_astac'],['mesh_wallets','balance_astac'],['mesh_wallets','merge_amount_astac'],['mesh_wallet_ledger','delta_astac'],['topup_invoices','amount_rp'],['topup_invoices','astac_amount'],['topup_requests','amount_rp']]) {
-      await expect(db.run(`UPDATE ${table} SET ${column}=1.5`)).rejects.toThrow();
+      // PostgreSQL meng-cast 1.5 ke bigint (membulatkan) sebelum CHECK berjalan,
+      // jadi penolakan pecahan di level DB hanya berlaku di SQLite; di PG integer
+      // ditegakkan lapisan aplikasi (zod .int() + safeAmount). Batas aman-integer
+      // tetap ditolak CHECK di kedua mesin.
+      if (!isPg) await expect(db.run(`UPDATE ${table} SET ${column}=1.5`)).rejects.toThrow();
       await expect(db.run(`UPDATE ${table} SET ${column}=?`,[Number.MAX_SAFE_INTEGER+1])).rejects.toThrow();
     }
     await expect(db.run("UPDATE mesh_wallets SET frozen=2")).rejects.toThrow();
-    await expect(db.run("UPDATE topup_invoices SET astac_amount=100001")).rejects.toThrow();
+    await expect(db.run("UPDATE topup_invoices SET astac_amount=250001")).rejects.toThrow();
     await expect(db.run("INSERT INTO skill_purchases(id,listing_id,buyer_user_id,price_astac,txid,status) VALUES ('p2','skill','buyer',100,'tx','failed')")).rejects.toThrow();
     await expect(db.run("DELETE FROM users WHERE id='buyer'")).rejects.toThrow();
     await expect(db.run("DELETE FROM skill_listings WHERE id='skill'")).rejects.toThrow();
     const claim=()=>db.run("UPDATE skill_purchases SET lease_token='owner',lease_until='later' WHERE id='p' AND lease_token IS NULL");
     expect((await claim()).changes).toBe(1); expect((await claim()).changes).toBe(0);
-    const indexes=await db.all<{name:string}>("SELECT name FROM sqlite_master WHERE type='index'");
+    const indexes = isPg
+      ? await db.all<{name:string}>("SELECT indexname AS name FROM pg_indexes WHERE schemaname=current_schema()")
+      : await db.all<{name:string}>("SELECT name FROM sqlite_master WHERE type='index'");
     expect(indexes.map(i=>i.name)).toEqual(expect.arrayContaining(['idx_skill_purchases_completed','idx_skill_purchases_live','idx_skill_purchases_retry','idx_topup_requests_retry']));
   });
 });

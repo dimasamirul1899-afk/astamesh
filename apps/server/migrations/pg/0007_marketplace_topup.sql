@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS mesh_wallet_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_mesh_wallet_ledger_user ON mesh_wallet_ledger(user_id,created_at);
 CREATE TABLE IF NOT EXISTS topup_invoices (
- invoice_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 2000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), astac_amount BIGINT NOT NULL CHECK (astac_amount BETWEEN 100000 AND 9007199254740991 AND astac_amount = CAST(astac_amount AS BIGINT)),
+ invoice_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 5000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), astac_amount BIGINT NOT NULL CHECK (astac_amount BETWEEN 250000 AND 9007199254740991 AND astac_amount = CAST(astac_amount AS BIGINT)),
  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','settled','expired','failed')),
  credited_to TEXT CHECK (credited_to IN ('mesh','bot')), settled_at TEXT,
  request_id TEXT UNIQUE, qr_string TEXT, qr_image_url TEXT, expires_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS topup_invoices (
 CREATE INDEX IF NOT EXISTS idx_topup_invoices_user ON topup_invoices(user_id,created_at);
 CREATE TABLE IF NOT EXISTS topup_requests (
  request_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_request_id TEXT NOT NULL,
- amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 2000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','failed')),
+ amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 5000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','failed')),
  invoice_id TEXT REFERENCES topup_invoices(invoice_id), attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TEXT, last_error_code TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE(user_id,client_request_id), CHECK (amount_rp <= 180143985094819)
 );
