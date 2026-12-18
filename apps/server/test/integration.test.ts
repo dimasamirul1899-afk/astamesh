@@ -126,7 +126,11 @@ describe('multi-agent conversation over WS', async () => {
     });
     expect(posted.status).toBe(201);
     await built.hub.whenIdle(roomId);
-    await new Promise((r) => setTimeout(r, 100));
+    // Pengiriman event WS asinkron; tunggu pass audit Alpha benar-benar
+    // tiba (jeda tetap 100ms rapuh di bawah beban paralel).
+    const isPassEvent = (e: ClientEvent) =>
+      e.type === 'message.created' && (e.message.meta as { pass?: boolean } | undefined)?.pass === true;
+    await expect.poll(() => events.some(isPassEvent), { timeout: 10000 }).toBe(true);
     (await ws.close());
 
     const created = events.filter(
