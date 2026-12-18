@@ -22,6 +22,15 @@ describe('connector web models', () => {
     expect(connectorStatusLabel('connected', 'id')).toBe('Terhubung');
   });
 
+  it('keeps a connected card safe when fixture data contains a secret-shaped field', () => {
+    const connector = mapConnector({
+      id: 'github-fixture', kind: 'github', label: 'GitHub fixture', status: 'connected',
+      hasCredentials: true, summary: { login: 'fixture-octo' }, token: 'fixture-secret',
+    });
+    expect(connector).toMatchObject({ status: 'connected', label: 'GitHub fixture' });
+    expect(JSON.stringify(connector)).not.toContain('fixture-secret');
+  });
+
   it('keeps connector kind typing narrow', () => {
     const kind: ConnectorKind = 'whatsapp';
     expect(kind).toBe('whatsapp');
