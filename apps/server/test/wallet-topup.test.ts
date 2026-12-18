@@ -140,3 +140,56 @@ it('buildApp wallet routes require session; settled callback guard 403', async (
   const low = await built.app.inject({ method: 'POST', url: '/api/topup/create', headers: { authorization: 'Bearer ' + token }, payload: { amount_rp: 2000 } });
   expect(low.statusCode).toBe(400);
 });
+
+it('poller latar: invoice pending berumur → settled terkredit sekali; replay tidak dobel', async () => {
+  const { service, state, db } = await fixture();
+  const inv = (await service.createTopup('cici', { amount_rp: 5000, request_id: 'p1' })).invoice;
+  // Invoice masih segar (<2 menit): poller belum memeriksanya.
+  expect(await service.pollTopupInvoicesOnce()).toBe(0);
+  expect(state.calls.status).toBe(0);
+  // Tuakan invoice; bot menyatakan settled (callback hilang).
+  await db.run('UPDATE topup_invoices SET created_at=? WHERE invoice_id=?', [new Date(Date.now() - 5 * 60_000).toISOString(), inv.invoice_id]);
+  state.settle(inv.invoice_id, 'mesh');
+  expect(await service.pollTopupInvoicesOnce()).toBe(1);
+  expect((await service.getWallet('cici')).wallet.balance_astac).toBe(250000);
+  expect((await service.listTopups('cici')).invoices[0].status).toBe('settled');
+  // Putaran berikutnya: tidak ada yang pending, saldo tidak dobel.
+  expect(await service.pollTopupInvoicesOnce()).toBe(0);
+  expect((await service.getWallet('cici')).wallet.balance_astac).toBe(250000);
+});
+
+it('poller latar: bot expired → expired lokal; pending >24 jam → expired; settle terlambat tetap terkredit', async () => {
+  const { service, state, db } = await fixture();
+  const a = (await service.createTopup('cici', { amount_rp: 5000, request_id: 'p2' })).invoice;
+  const b = (await service.createTopup('dedi', { amount_rp: 5000, request_id: 'p3' })).invoice;
+  const old = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+  await db.run('UPDATE topup_invoices SET created_at=?', [old]);
+  state.invoices.get(a.invoice_id)!.status = 'expired';
+  // b tetap pending di bot tetapi sudah >24 jam.
+  expect(await service.pollTopupInvoicesOnce()).toBe(2);
+  expect((await service.listTopups('cici')).invoices[0].status).toBe('expired');
+  expect((await service.listTopups('dedi')).invoices[0].status).toBe('expired');
+  expect((await service.getWallet('dedi')).wallet.balance_astac).toBe(0);
+  // Callback settled terlambat untuk b tetap terkredit sekali.
+  await service.settle({ mesh_user_id: 'dedi', invoice_id: b.invoice_id, amount_rp: 5000, astac_amount: 250000, request_id: 'cb-late', credited_to: 'mesh' });
+  expect((await service.getWallet('dedi')).wallet.balance_astac).toBe(250000);
+});
+
+it('poller latar: bot gagal → backoff tercatat, invoice tetap pending', async () => {
+  const { service, state, db } = await fixture();
+  const inv = (await service.createTopup('cici', { amount_rp: 5000, request_id: 'p4' })).invoice;
+  await db.run('UPDATE topup_invoices SET created_at=? WHERE invoice_id=?', [new Date(Date.now() - 5 * 60_000).toISOString(), inv.invoice_id]);
+  state.invoices.delete(inv.invoice_id); // bot membalas 404
+  expect(await service.pollTopupInvoicesOnce()).toBe(1);
+  const row = await db.get<{ status: string; poll_attempts: number; next_poll_at: string | null }>(
+    'SELECT status, poll_attempts, next_poll_at FROM topup_invoices WHERE invoice_id=?',
+    [inv.invoice_id],
+  );
+  expect(row?.status).toBe('pending');
+  expect(row?.poll_attempts).toBe(1);
+  expect(row?.next_poll_at).toBeTruthy();
+  expect(Date.parse(row!.next_poll_at!)).toBeGreaterThan(Date.now());
+  // Belum jatuh tempo: putaran berikutnya tidak memeriksa lagi.
+  expect(await service.pollTopupInvoicesOnce()).toBe(0);
+  expect(state.calls.status).toBe(1);
+});

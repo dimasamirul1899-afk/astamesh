@@ -8,6 +8,15 @@ import { retryAtIso } from './backoff.js';
 export const MIN_TOPUP_RP = 5000;
 /** Batas percobaan otomatis topup sebelum status failed (retry manual tetap bisa). */
 const MAX_TOPUP_ATTEMPTS = 20;
+/** Poller latar: invoice pending baru diperiksa sesudah umur ini. */
+const POLL_MIN_AGE_MS = 2 * 60_000;
+/** Invoice pending lebih tua dari ini yang kata bot masih pending
+ * ditandai expired lokal (QRIS kedaluwarsa dalam hitungan menit;
+ * settlement terlambat tetap terkredit lewat settle()). */
+const POLL_EXPIRE_AGE_MS = 24 * 60 * 60_000;
+/** Bot tak terjangkau lebih lama dari ini → expired lokal juga,
+ * agar poller tidak memindai invoice basi selamanya. */
+const POLL_GIVE_UP_AGE_MS = 7 * 24 * 60 * 60_000;
 
 const createInput = z.object({
   amount_rp: z.number().int(),
@@ -32,6 +41,7 @@ interface InvoiceRow {
   invoice_id: string; user_id: string; amount_rp: number; astac_amount: number;
   status: InvoiceStatus; credited_to: string | null; settled_at: string | null;
   qr_string: string | null; qr_image_url: string | null; expires_at: string | null; created_at: string;
+  poll_attempts?: number; next_poll_at?: string | null;
 }
 interface RequestRow {
   request_id: string; user_id: string; client_request_id: string; amount_rp: number;
@@ -142,13 +152,15 @@ export class WalletService {
     let inv = await this.db.get<InvoiceRow>('SELECT * FROM topup_invoices WHERE invoice_id=? AND user_id=?', [invoiceId, userId]);
     if (!inv) fail(404, 'not_found', 'Invoice tidak ditemukan.');
     let refreshed = true;
-    if (inv.status === 'pending') {
+    // Invoice expired lokal tetap diperiksa ulang ke bot: settlement
+    // yang tiba sesudah penandaan expired harus tetap terkredit.
+    if (inv.status === 'pending' || inv.status === 'expired') {
       try {
         const s = await this.bot.topupStatus(invoiceId);
         if (s.status === 'settled') {
           await this.settle({ mesh_user_id: userId, invoice_id: invoiceId, amount_rp: s.amount_rp, astac_amount: s.astac_amount, request_id: `poll-${invoiceId}`, credited_to: s.credited_to as 'mesh' | 'bot', settled_at: s.settled_at });
         } else if (s.status !== 'pending') {
-          await this.db.run("UPDATE topup_invoices SET status=?,updated_at=? WHERE invoice_id=? AND status='pending'", [s.status, this.now(), invoiceId]);
+          await this.db.run("UPDATE topup_invoices SET status=?,updated_at=? WHERE invoice_id=? AND status IN ('pending','expired')", [s.status, this.now(), invoiceId]);
         }
       } catch { refreshed = false; }
       inv = (await this.db.get<InvoiceRow>('SELECT * FROM topup_invoices WHERE invoice_id=? AND user_id=?', [invoiceId, userId]))!;
@@ -252,9 +264,79 @@ export class WalletService {
     }
   }
 
+  /**
+   * Poller latar status invoice (celah Gerbang 2 audit v22): invoice
+   * pending berumur >2 menit diperiksa ke bot tanpa menunggu user
+   * membuka status, sehingga callback settled yang hilang tetap
+   * terkredit. Settlement lewat settle() yang sama dengan callback
+   * (idempoten per invoice_id). Kegagalan bot dijadwalkan ulang
+   * dengan backoff eksponensial + jitter per invoice.
+   */
+  async pollTopupInvoicesOnce(): Promise<number> {
+    if (this.stopping) return 0;
+    const nowMs = Date.parse(this.now());
+    const cutoff = new Date(nowMs - POLL_MIN_AGE_MS).toISOString();
+    const rows = await this.db.all<InvoiceRow>(
+      "SELECT * FROM topup_invoices WHERE status='pending' AND created_at<=? AND (next_poll_at IS NULL OR next_poll_at<=?) ORDER BY created_at LIMIT 20",
+      [cutoff, this.now()],
+    );
+    let processed = 0;
+    for (const inv of rows) {
+      if (this.stopping) break;
+      processed++;
+      const ageMs = nowMs - Date.parse(inv.created_at);
+      const attempts = inv.poll_attempts ?? 0;
+      const scheduleRetry = async () => {
+        await this.db.run(
+          'UPDATE topup_invoices SET poll_attempts=poll_attempts+1,next_poll_at=?,updated_at=? WHERE invoice_id=? AND status=\'pending\'',
+          [retryAtIso(this.now(), attempts, { baseMs: 30_000, capMs: 900_000 }), this.now(), inv.invoice_id],
+        );
+      };
+      const markExpired = async () => {
+        await this.db.run(
+          "UPDATE topup_invoices SET status='expired',next_poll_at=NULL,updated_at=? WHERE invoice_id=? AND status='pending'",
+          [this.now(), inv.invoice_id],
+        );
+      };
+      try {
+        const s = await this.bot.topupStatus(inv.invoice_id);
+        if (s.status === 'settled') {
+          await this.settle({
+            mesh_user_id: inv.user_id,
+            invoice_id: inv.invoice_id,
+            amount_rp: s.amount_rp,
+            astac_amount: s.astac_amount,
+            request_id: `poll-${inv.invoice_id}`,
+            credited_to: s.credited_to as 'mesh' | 'bot',
+            settled_at: s.settled_at,
+          });
+        } else if (s.status === 'expired' || s.status === 'failed') {
+          await this.db.run(
+            "UPDATE topup_invoices SET status=?,next_poll_at=NULL,updated_at=? WHERE invoice_id=? AND status='pending'",
+            [s.status, this.now(), inv.invoice_id],
+          );
+        } else if (ageMs > POLL_EXPIRE_AGE_MS) {
+          await markExpired();
+        } else {
+          await scheduleRetry();
+        }
+      } catch {
+        // Bot tak terjangkau / settlement konflik: jadwalkan ulang
+        // dengan backoff; jangan menandai expired buta kecuali invoice
+        // sudah sangat basi.
+        if (ageMs > POLL_GIVE_UP_AGE_MS) await markExpired();
+        else await scheduleRetry();
+      }
+    }
+    return processed;
+  }
+
   async retryOnce() {
     if (this.stopping) return;
     return this.track((async () => {
+      // Poller invoice lebih dulu: settlement yang ditemukan di sini
+      // dapat membuka merge wallet pada putaran yang sama.
+      await this.pollTopupInvoicesOnce().catch(() => {});
       const reqs = await this.db.all<RequestRow>("SELECT * FROM topup_requests WHERE status='pending' AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY created_at LIMIT 20", [this.now()]);
       for (const r of reqs) { if (this.stopping) break; await this.driveRequest(r, r.client_request_id).catch(() => {}); }
       const wallets = await this.db.all<{ user_id: string }>("SELECT user_id FROM mesh_wallets WHERE merge_status='pending' AND merge_request_id IS NOT NULL AND (merge_next_retry_at IS NULL OR merge_next_retry_at<=?) ORDER BY updated_at LIMIT 20", [this.now()]);

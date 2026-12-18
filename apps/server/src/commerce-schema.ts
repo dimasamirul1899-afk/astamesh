@@ -9,6 +9,12 @@ export async function migrateCommerce(db: Db): Promise<void> {
   const have = new Set(cols.map((c) => String(c.name)));
   if (!have.has('merge_attempts')) await db.exec('ALTER TABLE mesh_wallets ADD COLUMN merge_attempts INTEGER NOT NULL DEFAULT 0');
   if (!have.has('merge_next_retry_at')) await db.exec('ALTER TABLE mesh_wallets ADD COLUMN merge_next_retry_at TEXT');
+  // Paritas PG 0011 pada DB lama: kolom backoff poller invoice topup.
+  const invCols = (await db.all('PRAGMA table_info(topup_invoices)')) as { name: string }[];
+  const invHave = new Set(invCols.map((c) => String(c.name)));
+  if (!invHave.has('poll_attempts')) await db.exec('ALTER TABLE topup_invoices ADD COLUMN poll_attempts INTEGER NOT NULL DEFAULT 0');
+  if (!invHave.has('next_poll_at')) await db.exec('ALTER TABLE topup_invoices ADD COLUMN next_poll_at TEXT');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_topup_invoices_poll ON topup_invoices(status,next_poll_at,created_at)');
 }
 
 const COMMERCE_SCHEMA = `
@@ -46,11 +52,12 @@ CREATE INDEX IF NOT EXISTS idx_mesh_wallet_ledger_user ON mesh_wallet_ledger(use
 CREATE TABLE IF NOT EXISTS topup_invoices (
  invoice_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 5000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), astac_amount BIGINT NOT NULL CHECK (astac_amount BETWEEN 250000 AND 9007199254740991 AND astac_amount = CAST(astac_amount AS BIGINT)),
  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','settled','expired','failed')),
- credited_to TEXT CHECK (credited_to IN ('mesh','bot')), settled_at TEXT,
+ credited_to TEXT CHECK (credited_to IN ('mesh','bot')), settled_at TEXT, poll_attempts INTEGER NOT NULL DEFAULT 0, next_poll_at TEXT,
  request_id TEXT UNIQUE, qr_string TEXT, qr_image_url TEXT, expires_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CHECK (amount_rp <= 180143985094819 AND astac_amount = amount_rp * 50)
 );
 CREATE INDEX IF NOT EXISTS idx_topup_invoices_user ON topup_invoices(user_id,created_at);
+CREATE INDEX IF NOT EXISTS idx_topup_invoices_poll ON topup_invoices(status,next_poll_at,created_at);
 CREATE TABLE IF NOT EXISTS topup_requests (
  request_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_request_id TEXT NOT NULL,
  amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 5000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','failed')),
