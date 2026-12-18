@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import type { Hub } from './hub.js';
+import type { RateLimiters } from './rate-limit.js';
 import {
   acceptFriend,
   blockFriend,
@@ -22,8 +23,11 @@ type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
 const requestSchema = z.object({ email: z.string().trim().min(3).max(320) });
 
-export function registerFriendsRoutes(app: FastifyInstance, deps: { db: Db; sessionOnly: Guard; hub: Hub }): void {
-  const { db, sessionOnly, hub } = deps;
+export function registerFriendsRoutes(
+  app: FastifyInstance,
+  deps: { db: Db; sessionOnly: Guard; hub: Hub; rateLimiters: RateLimiters },
+): void {
+  const { db, sessionOnly, hub, rateLimiters } = deps;
 
   const wrap = (fn: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>) => async (req: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -44,7 +48,26 @@ export function registerFriendsRoutes(app: FastifyInstance, deps: { db: Db; sess
 
   app.post('/api/friends/request', { preHandler: sessionOnly }, wrap(async (req, reply) => {
     const body = requestSchema.parse(req.body);
-    const entry = await requestFriend(db, req.auth!.userId, body.email, await hub.onlineUserIds());
+    // Batas anti-enumerasi email: per user DAN per IP. Kedua bucket
+    // dicek dulu (wouldAllow) agar token tidak terbuang saat bucket
+    // lain menolak; konsumsi hanya bila keduanya mengizinkan.
+    const userId = req.auth!.userId;
+    const now = Date.now();
+    const userOk = rateLimiters.friendRequestUser.wouldAllow(userId, now);
+    const ipOk = rateLimiters.friendRequestIp.wouldAllow(req.ip, now);
+    if (!userOk || !ipOk) {
+      const retryAfter = Math.max(
+        userOk ? 1 : rateLimiters.friendRequestUser.retryAfterSeconds(userId, now),
+        ipOk ? 1 : rateLimiters.friendRequestIp.retryAfterSeconds(req.ip, now),
+      );
+      return reply
+        .code(429)
+        .header('Retry-After', String(retryAfter))
+        .send({ error: 'rate_limited', message: 'Terlalu banyak permintaan pertemanan. Coba lagi nanti.' });
+    }
+    rateLimiters.friendRequestUser.allow(userId, now);
+    rateLimiters.friendRequestIp.allow(req.ip, now);
+    const entry = await requestFriend(db, userId, body.email, await hub.onlineUserIds());
     return reply.code(201).send({ friend: entry });
   }));
 

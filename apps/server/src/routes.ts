@@ -301,7 +301,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   registerMarketplaceRoutes(app, { marketplace: deps.marketplace, sessionOnly, ownerOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()), hub });
   registerWalletRoutes(app, { wallet: deps.wallet, sessionOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()) });
-  registerFriendsRoutes(app, { db, sessionOnly, hub });
+  registerFriendsRoutes(app, { db, sessionOnly, hub, rateLimiters });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
 
