@@ -334,7 +334,14 @@ export async function fetchPublicUrl(
   let url = parsePublicHttpUrl(rawUrl);
   for (let hop = 0; hop <= 3; hop++) {
     const addresses = await resolvePublicAddresses(url.hostname, lookup);
-    const res = await request(url, addresses[0], WEB_TIMEOUT_MS);
+    let res: PublicHttpResponse;
+    try {
+      res = await request(url, addresses[0], WEB_TIMEOUT_MS);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('batas waktu')) throw err;
+      throw new Error(`permintaan web gagal: ${url.hostname} tidak dapat dijangkau`);
+    }
     const location = res.headers.location;
     if ([301, 302, 303, 307, 308].includes(res.status) && location) {
       if (hop === 3) throw new Error('terlalu banyak redirect (maks 3)');

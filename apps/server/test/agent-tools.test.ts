@@ -217,6 +217,13 @@ describe('web tools', () => {
     }
   });
 
+  it('kegagalan transport → pesan Indonesia, bukan error TLS mentah', async () => {
+    await expect(fetchPublicUrl('https://example.com/', {
+      lookup: publicLookup,
+      httpRequest: async () => { throw new Error('write EPROTO ssl3_read_bytes:ssl/tls alert handshake failure'); },
+    })).rejects.toThrow(/tidak dapat dijangkau/);
+  });
+
   it('kuota habis → pesan Indonesia jelas dan request tidak dijalankan', async () => {
     const fx = await setup();
     try {
