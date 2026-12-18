@@ -14,6 +14,8 @@ const AgentDetail = lazy(() => import('./components/AgentDetail').then((m) => ({
 const DevicesView = lazy(() => import('./components/DevicesView').then((m) => ({ default: m.DevicesView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const GalleryView = lazy(() => import('./components/GalleryView').then((m) => ({ default: m.GalleryView })));
+const MarketplaceView = lazy(() => import('./components/MarketplaceView').then((m) => ({ default: m.MarketplaceView })));
+const TopupView = lazy(() => import('./components/TopupView').then((m) => ({ default: m.TopupView })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 import { AuthLinkScreen, ConnectScreen } from './components/ConnectScreen';
 import { CreateRoomDialog } from './components/CreateRoomDialog';
@@ -157,6 +159,10 @@ function Shell() {
                 <DevicesView />
               ) : s.view === 'gallery' ? (
                 <GalleryView />
+              ) : s.view === 'marketplace' ? (
+                <MarketplaceView />
+              ) : s.view === 'topup' ? (
+                <TopupView />
               ) : (
                 <SettingsView />
               )}

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig } from './api';
 import type { Agent, Approval, ContextItem, Device, DeviceExec, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
-export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery';
+export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery' | 'marketplace' | 'topup';
 export type ThemePref = 'light' | 'dark' | 'system';
 
 interface Toast { id: string; text: string; tone: 'info' | 'error' | 'success'; errorId?: string }

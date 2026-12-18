@@ -111,6 +111,62 @@ export interface TelegramLinkIssue {
   expiresAt?: string;
 }
 
+export interface SkillListing {
+  id: string;
+  seller_user_id: string;
+  seller_name?: string;
+  title: string;
+  description: string;
+  skill_md?: string;
+  preview: string;
+  original_length: number;
+  truncated: boolean;
+  price_astac: number;
+  status: 'active' | 'unlisted' | 'removed';
+  sales_count: number;
+  created_at: string;
+}
+
+export interface SkillPurchase {
+  id: string;
+  listing_id: string;
+  title?: string;
+  description?: string;
+  listing_status?: string;
+  price_astac: number;
+  status: 'pending' | 'completed' | 'refunded' | 'failed';
+  stage?: string;
+  last_error_code?: string | null;
+  created_at: string;
+}
+
+export interface WalletInfo {
+  wallet: {
+    balance_astac: number;
+    frozen: boolean;
+    merge_status: string;
+    merge_error_code: string | null;
+    merged_at: string | null;
+    needs_reconciliation: boolean;
+  };
+  link: { linked: boolean; status: string | null };
+  bot_balance: number | null;
+}
+
+export interface TopupInvoice {
+  invoice_id: string;
+  amount_rp: number;
+  astac_amount: number;
+  status: 'pending' | 'settled' | 'expired' | 'failed';
+  credited_to: string | null;
+  settled_at: string | null;
+  qr_string: string | null;
+  qr_image_url: string | null;
+  expires_at: string | null;
+  created_at: string;
+  request_id?: string;
+}
+
 export type RoomMode = 'open' | 'sequential' | 'moderator' | 'workflow';
 
 export interface Room {

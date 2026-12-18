@@ -430,6 +430,18 @@ export interface AstaClient {
   auditAllMuseAccounts(): Promise<import('./types').MuseAuditAllResult>;
   telegramLinkStatus(): Promise<import('./types').TelegramLinkInfo>;
   issueTelegramLink(): Promise<import('./types').TelegramLinkIssue>;
+  listSkillListings(): Promise<import('./types').SkillListing[]>;
+  getSkillListing(id: string): Promise<import('./types').SkillListing>;
+  createSkillListing(input: { title: string; description: string; filename: string; skill_md: string; price_astac: number }): Promise<import('./types').SkillListing>;
+  buySkillListing(id: string): Promise<import('./types').SkillPurchase>;
+  unlistSkillListing(id: string): Promise<import('./types').SkillListing>;
+  myMarketplace(): Promise<{ listings: import('./types').SkillListing[]; purchases: import('./types').SkillPurchase[] }>;
+  installSkill(purchaseId: string, agentId: string): Promise<{ truncated: boolean; original_length: number; installed_length: number }>;
+  getWallet(): Promise<import('./types').WalletInfo>;
+  mergeWallet(): Promise<import('./types').WalletInfo>;
+  createTopup(amountRp: number, requestId: string): Promise<import('./types').TopupInvoice>;
+  topupStatus(invoiceId: string): Promise<{ invoice: import('./types').TopupInvoice; refreshed: boolean }>;
+  listTopups(): Promise<import('./types').TopupInvoice[]>;
   unlinkTelegram(): Promise<{ ok: boolean; botNotified: boolean }>;
   getMuseUsage(id: string): Promise<{ usage: import('./types').MuseUsage; status: string; quota: import('./types').MuseQuotaInfo | null; remaining: number | null; remainingNote: string }>;
   deleteMuseAccount(id: string): Promise<void>;
@@ -1703,6 +1715,50 @@ class EngineClient implements AstaClient {
         bonusAstac: num(tariff.bonus_astac, 500),
       },
     };
+  }
+
+  async listSkillListings(): Promise<import('./types').SkillListing[]> {
+    const r = await this.req<Raw>('/api/marketplace/listings?limit=100');
+    return (r.listings ?? []) as import('./types').SkillListing[];
+  }
+  async getSkillListing(id: string): Promise<import('./types').SkillListing> {
+    const r = await this.req<Raw>(`/api/marketplace/listings/${encodeURIComponent(id)}`);
+    return r.listing as import('./types').SkillListing;
+  }
+  async createSkillListing(input: { title: string; description: string; filename: string; skill_md: string; price_astac: number }): Promise<import('./types').SkillListing> {
+    const r = await this.req<Raw>('/api/marketplace/listings', { method: 'POST', body: JSON.stringify(input) });
+    return r.listing as import('./types').SkillListing;
+  }
+  async buySkillListing(id: string): Promise<import('./types').SkillPurchase> {
+    const r = await this.req<Raw>(`/api/marketplace/listings/${encodeURIComponent(id)}/buy`, { method: 'POST', body: '{}' });
+    return r.purchase as import('./types').SkillPurchase;
+  }
+  async unlistSkillListing(id: string): Promise<import('./types').SkillListing> {
+    const r = await this.req<Raw>(`/api/marketplace/listings/${encodeURIComponent(id)}/unlist`, { method: 'POST', body: '{}' });
+    return r.listing as import('./types').SkillListing;
+  }
+  async myMarketplace(): Promise<{ listings: import('./types').SkillListing[]; purchases: import('./types').SkillPurchase[] }> {
+    return this.req('/api/marketplace/my');
+  }
+  async installSkill(purchaseId: string, agentId: string): Promise<{ truncated: boolean; original_length: number; installed_length: number }> {
+    return this.req(`/api/marketplace/purchases/${encodeURIComponent(purchaseId)}/install`, { method: 'POST', body: JSON.stringify({ agentId }) });
+  }
+  async getWallet(): Promise<import('./types').WalletInfo> {
+    return this.req('/api/wallet');
+  }
+  async mergeWallet(): Promise<import('./types').WalletInfo> {
+    return this.req('/api/wallet/merge', { method: 'POST', body: '{}' });
+  }
+  async createTopup(amountRp: number, requestId: string): Promise<import('./types').TopupInvoice> {
+    const r = await this.req<Raw>('/api/topup/create', { method: 'POST', body: JSON.stringify({ amount_rp: amountRp, request_id: requestId }) });
+    return r.invoice as import('./types').TopupInvoice;
+  }
+  async topupStatus(invoiceId: string): Promise<{ invoice: import('./types').TopupInvoice; refreshed: boolean }> {
+    return this.req(`/api/topup/${encodeURIComponent(invoiceId)}/status`);
+  }
+  async listTopups(): Promise<import('./types').TopupInvoice[]> {
+    const r = await this.req<Raw>('/api/topup?limit=50');
+    return (r.invoices ?? []) as import('./types').TopupInvoice[];
   }
 
   async issueTelegramLink(): Promise<import('./types').TelegramLinkIssue> {
