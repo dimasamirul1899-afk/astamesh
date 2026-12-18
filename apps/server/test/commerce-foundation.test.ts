@@ -21,6 +21,13 @@ async function fixture() {
   return { ...stub, bot };
 }
 describe('commerce schema', () => {
+  it('accepts all contracted ledger reasons without exposing an adjustment API', async () => {
+    const db = await database();
+    for (const reason of ['topup_settled', 'merge_out', 'marketplace_buy', 'marketplace_sale', 'adjust']) {
+      await db.run('INSERT INTO mesh_wallet_ledger(id,user_id,delta_astac,reason,ref) VALUES (?,\'buyer\',100,?,?)', [reason, reason, reason]);
+    }
+    expect(await db.all('SELECT reason FROM mesh_wallet_ledger')).toHaveLength(5);
+  });
   it('boots all six tables idempotently with defaults and leases', async () => {
     const db = await database(); await migrateCommerce(db);
     for (const table of ['skill_listings','skill_purchases','mesh_wallets','mesh_wallet_ledger','topup_invoices','topup_requests']) {
@@ -153,6 +160,16 @@ describe('commerce bot contract', () => {
     const {secretFile}=await fixture();
     const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json({ok:true,invoice_id:'i',status:'settled',amount_rp:2000,astac_amount:100000,credited_to:null,settled_at:null})});
     await expect(bot.topupStatus('i')).rejects.toMatchObject({retryable:true});
+  });
+  it.each(['create', 'status'])('rejects array invoice status from %s without coercion', async (operation) => {
+    const {secretFile}=await fixture();
+    const body={ok:true,invoice_id:'i',status:['settled'],amount_rp:2000,astac_amount:100000,
+      credited_to:null,settled_at:null,qr_string:'qr',qr_image_url:'https://example.test/qr',expires_at:new Date().toISOString()};
+    const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json(body)});
+    const result=operation==='create'
+      ?bot.createTopup({mesh_user_id:'buyer',amount_rp:2000,request_id:'r'})
+      :bot.topupStatus('i');
+    await expect(result).rejects.toMatchObject({retryable:true,code:'invalid_response'});
   });
   it.each([['bad JSON',200,'not json'],['5xx business-looking body',503,'{"ok":false,"error":"not_active"}'],['invalid success amount',200,'{"ok":true,"balance_after":-1,"debited_astac":100}'],['unknown error',400,'{"ok":false,"error":"secret text"}']])('%s is ambiguous', async (_,status,body) => {
     const {secretFile}=await fixture();

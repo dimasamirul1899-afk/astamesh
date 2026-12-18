@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS mesh_wallets (
 );
 CREATE TABLE IF NOT EXISTS mesh_wallet_ledger (
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), delta_astac BIGINT NOT NULL CHECK (delta_astac BETWEEN -9007199254740991 AND 9007199254740991 AND delta_astac = CAST(delta_astac AS BIGINT)),
- reason TEXT NOT NULL DEFAULT 'topup_settled' CHECK (reason IN ('topup_settled','merge_out')), ref TEXT NOT NULL UNIQUE,
+ reason TEXT NOT NULL DEFAULT 'topup_settled' CHECK (reason IN ('topup_settled','merge_out','marketplace_buy','marketplace_sale','adjust')), ref TEXT NOT NULL UNIQUE,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_mesh_wallet_ledger_user ON mesh_wallet_ledger(user_id,created_at);

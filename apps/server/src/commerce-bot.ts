@@ -33,7 +33,7 @@ export interface TopupStatusResult {
 const amount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 const date = (v: unknown): v is string => str(v) && Number.isFinite(Date.parse(v));
-const invoiceStatus = (v: unknown) => ['pending', 'settled', 'expired', 'failed'].includes(String(v));
+const invoiceStatus = (v: unknown): v is InvoiceStatus => typeof v === 'string' && ['pending', 'settled', 'expired', 'failed'].includes(v);
 const businessErrors = new Set(['bad_request', 'not_linked', 'not_active', 'insufficient', 'forbidden', 'not_found']);
 function malformed(): never { throw new CommerceBotError('invalid_response', true, 200); }
 function checkInput(input: { request_id: string; tg?: string; mesh_user_id?: string }) {
