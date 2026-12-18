@@ -1,5 +1,7 @@
 import type { MarketplaceService } from './marketplace.js';
 import { registerMarketplaceRoutes, commerceInternalGuard } from './marketplace-routes.js';
+import type { WalletService } from './wallet.js';
+import { registerWalletRoutes } from './wallet-routes.js';
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
 import { registerDownloadRoutes } from './downloads.js';
@@ -187,6 +189,7 @@ export interface RouteDeps {
   media: MediaService;
   astac: AstacService;
   marketplace: MarketplaceService;
+  wallet: WalletService;
   rateLimiters: RateLimiters;
 }
 
@@ -268,6 +271,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   };
 
   registerMarketplaceRoutes(app, { marketplace: deps.marketplace, sessionOnly, ownerOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()), hub });
+  registerWalletRoutes(app, { wallet: deps.wallet, sessionOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()) });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
 

@@ -102,7 +102,7 @@ describe('commerce bot contract', () => {
   });
   it('retries create 502 with the same ID without a second invoice', async () => {
     const {bot,state} = await fixture(); state.create502=1;
-    const input={mesh_user_id:'buyer',amount_rp:2000,request_id:'topup'};
+    const input={mesh_user_id:'buyer',amount_rp:5000,request_id:'topup'};
     await expect(bot.createTopup(input)).rejects.toMatchObject({retryable:true,status:502});
     const invoice=await bot.createTopup(input);
     expect(await bot.createTopup(input)).toEqual(invoice);
@@ -134,10 +134,10 @@ describe('commerce bot contract', () => {
   });
   it('exposes pending and settled invoice evidence and missing invoice', async () => {
     const {bot,state}=await fixture();
-    const invoice=await bot.createTopup({mesh_user_id:'buyer',amount_rp:2000,request_id:'invoice'});
+    const invoice=await bot.createTopup({mesh_user_id:'buyer',amount_rp:5000,request_id:'invoice'});
     expect(await bot.topupStatus(invoice.invoice_id)).toMatchObject({status:'pending',credited_to:null,settled_at:null});
     state.settle(invoice.invoice_id,'mesh');
-    expect(await bot.topupStatus(invoice.invoice_id)).toMatchObject({status:'settled',credited_to:'mesh',astac_amount:100000});
+    expect(await bot.topupStatus(invoice.invoice_id)).toMatchObject({status:'settled',credited_to:'mesh',astac_amount:250000});
     await expect(bot.topupStatus('missing')).rejects.toMatchObject({code:'not_found',status:404,retryable:false});
   });
   it('requires secret header and JSON content type', async () => {
@@ -146,28 +146,28 @@ describe('commerce bot contract', () => {
     expect(res.status).toBe(403); expect(await res.json()).toEqual({ok:false,error:'forbidden'});
   });
   it.each([
-    {amount_rp:2000,astac_amount:100001},
-    {amount_rp:2001,astac_amount:100050},
-    {amount_rp:2000,astac_amount:100000,qr_image_url:'javascript:alert(1)'},
-    {amount_rp:2000,astac_amount:100000,expires_at:'bad-date'},
+    {amount_rp:5000,astac_amount:250001},
+    {amount_rp:5001,astac_amount:250050},
+    {amount_rp:5000,astac_amount:250000,qr_image_url:'javascript:alert(1)'},
+    {amount_rp:5000,astac_amount:250000,expires_at:'bad-date'},
   ])('rejects invalid create response %j', async (override) => {
     const {secretFile}=await fixture();
     const body={ok:true,invoice_id:'i',status:'pending',qr_string:'qr',qr_image_url:'https://example.test/qr',expires_at:new Date().toISOString(),...override};
     const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json(body)});
-    await expect(bot.createTopup({mesh_user_id:'buyer',amount_rp:2000,request_id:'r'})).rejects.toMatchObject({retryable:true,code:'invalid_response'});
+    await expect(bot.createTopup({mesh_user_id:'buyer',amount_rp:5000,request_id:'r'})).rejects.toMatchObject({retryable:true,code:'invalid_response'});
   });
   it('rejects settled status without complete settlement evidence', async () => {
     const {secretFile}=await fixture();
-    const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json({ok:true,invoice_id:'i',status:'settled',amount_rp:2000,astac_amount:100000,credited_to:null,settled_at:null})});
+    const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json({ok:true,invoice_id:'i',status:'settled',amount_rp:5000,astac_amount:250000,credited_to:null,settled_at:null})});
     await expect(bot.topupStatus('i')).rejects.toMatchObject({retryable:true});
   });
   it.each(['create', 'status'])('rejects array invoice status from %s without coercion', async (operation) => {
     const {secretFile}=await fixture();
-    const body={ok:true,invoice_id:'i',status:['settled'],amount_rp:2000,astac_amount:100000,
+    const body={ok:true,invoice_id:'i',status:['settled'],amount_rp:5000,astac_amount:250000,
       credited_to:null,settled_at:null,qr_string:'qr',qr_image_url:'https://example.test/qr',expires_at:new Date().toISOString()};
     const bot=new CommerceBot({secretFile,fetchImpl:async()=>Response.json(body)});
     const result=operation==='create'
-      ?bot.createTopup({mesh_user_id:'buyer',amount_rp:2000,request_id:'r'})
+      ?bot.createTopup({mesh_user_id:'buyer',amount_rp:5000,request_id:'r'})
       :bot.topupStatus('i');
     await expect(result).rejects.toMatchObject({retryable:true,code:'invalid_response'});
   });

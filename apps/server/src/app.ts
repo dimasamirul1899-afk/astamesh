@@ -1,4 +1,5 @@
 import { MarketplaceService } from './marketplace.js';
+import { WalletService } from './wallet.js';
 // App assembly: Fastify + Hub + WS. Used by main.ts and by tests.
 import Fastify, { type FastifyInstance } from 'fastify';
 import compress from '@fastify/compress';
@@ -121,6 +122,7 @@ export interface BuiltApp {
   devices: DeviceHub;
   astac: AstacService;
   marketplace: MarketplaceService;
+  wallet: WalletService;
   media: MediaService;
   attachmentsDir: string;
   bus: EventBus;
@@ -222,6 +224,8 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   (await astac.start());
   const marketplace = new MarketplaceService(db, astac, opts.astac);
   marketplace.start();
+  const wallet = new WalletService(db, astac, opts.astac);
+  wallet.start();
   const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac, bus);
   const devices = new DeviceHub(db, async (userId, ev) => {
     if (ws) await ws.sendToUser(userId, ev);
@@ -248,7 +252,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.attachMedia(media);
   hub.setAttachmentsRoot(attachmentsDir);
   media.start();
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, rateLimiters }));
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
@@ -264,11 +268,13 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     devices,
     astac,
     marketplace,
+    wallet,
     media,
     attachmentsDir,
     bus,
     close: async () => {
       await marketplace.stop();
+      await wallet.stop();
       media.stop();
       (await astac.stop());
       (await devices.close());

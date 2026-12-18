@@ -42,7 +42,7 @@ function checkInput(input: { request_id: string; tg?: string; mesh_user_id?: str
   }
 }
 function checkInvoice(j: Record<string, unknown>) {
-  if (!str(j.invoice_id) || !invoiceStatus(j.status) || !amount(j.amount_rp) || j.amount_rp < 2000 ||
+  if (!str(j.invoice_id) || !invoiceStatus(j.status) || !amount(j.amount_rp) || j.amount_rp < 5000 ||
       !amount(j.astac_amount) || !Number.isSafeInteger(j.amount_rp * 50) || j.astac_amount !== j.amount_rp * 50) malformed();
 }
 
@@ -62,6 +62,11 @@ export class CommerceBot {
         signal: AbortSignal.timeout(this.opts.timeoutMs ?? 5000),
       });
     } catch { throw new CommerceBotError('transport_error', true, null); }
+    if (res.status === 502) {
+      // Bot memakai 502 khusus invoice_failed (Cashi gagal) — retryable dengan request_id sama.
+      try { const j502 = await res.json() as Record<string, unknown>; if (j502?.error === 'invoice_failed') throw new CommerceBotError('invoice_failed', true, 502); } catch (e) { if (e instanceof CommerceBotError) throw e; }
+      throw new CommerceBotError('bot_unavailable', true, 502);
+    }
     if (res.status >= 500) { await res.body?.cancel(); throw new CommerceBotError('bot_unavailable', true, res.status); }
     try { json = await res.json(); } catch { throw new CommerceBotError('invalid_response', true, res.status); }
     if (!json || typeof json !== 'object' || Array.isArray(json)) throw new CommerceBotError('invalid_response', true, res.status);
@@ -89,10 +94,14 @@ export class CommerceBot {
     return await this.call('/internal/astac/merge', input, true) as unknown as MergeResult;
   }
   async createTopup(input: CreateTopupInput): Promise<CreateTopupResult> {
-    checkInput(input); safeAmount(input.amount_rp, 2000); safeAmount(input.amount_rp * 50);
+    checkInput(input); safeAmount(input.amount_rp, 5000); safeAmount(input.amount_rp * 50);
     const j = await this.call('/internal/topup/create', input); checkInvoice(j);
-    if (j.amount_rp !== input.amount_rp || !str(j.qr_string) || !date(j.expires_at) || !str(j.qr_image_url)) malformed();
-    try { if (!['http:', 'https:'].includes(new URL(j.qr_image_url as string).protocol)) malformed(); } catch { malformed(); }
+    // Kontrak bot: qr_image_url = PNG data-URL dari Cashi; qr_string payload mentah bila ada (boleh null).
+    if (j.amount_rp !== input.amount_rp || !(j.qr_string === null || str(j.qr_string)) || !date(j.expires_at) || !(j.qr_image_url === null || str(j.qr_image_url))) malformed();
+    if (typeof j.qr_image_url === 'string' && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(j.qr_image_url)) {
+      try { if (!['http:', 'https:'].includes(new URL(j.qr_image_url).protocol)) malformed(); } catch { malformed(); }
+    }
+    if (j.qr_string === null && j.qr_image_url === null) malformed();
     return j as unknown as CreateTopupResult;
   }
   async topupStatus(invoiceId: string): Promise<TopupStatusResult> {

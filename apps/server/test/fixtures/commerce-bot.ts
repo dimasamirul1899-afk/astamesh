@@ -48,7 +48,7 @@ export async function startCommerceBotStub() {
       return invoice?send(200,{ok:true,...invoice}):send(404,{ok:false,error:'not_found'});
     }
     const nominal=op==='create'?p.amount_rp:p.amount_astac;
-    if(!p.request_id || !Number.isSafeInteger(nominal) || nominal<(op==='create'?2000:op==='merge'?0:1) ||
+    if(!p.request_id || !Number.isSafeInteger(nominal) || nominal<(op==='create'?5000:op==='merge'?0:1) ||
        (op==='create' && (!p.mesh_user_id || !Number.isSafeInteger(nominal*50))) ||
        (op==='debit' && p.reason!=='marketplace_buy') ||
        (op==='credit' && !['marketplace_sale','marketplace_refund'].includes(p.reason))) return send(400,{ok:false,error:'bad_request'});
@@ -62,7 +62,7 @@ export async function startCommerceBotStub() {
     let result:Json;
     if(op==='create'){
       const invoice_id=`inv-${state.effects.create+1}`;
-      result={ok:true,invoice_id,qr_string:`test-qr-${invoice_id}`,qr_image_url:`http://127.0.0.1/qr/${invoice_id}`,expires_at:new Date(Date.now()+300000).toISOString(),astac_amount:nominal*50,amount_rp:nominal,status:'pending'};
+      result={ok:true,invoice_id,qr_string:`test-qr-${invoice_id}`,qr_image_url:'data:image/png;base64,iVBORw0KGgo=',expires_at:new Date(Date.now()+300000).toISOString(),astac_amount:nominal*50,amount_rp:nominal,status:'pending'};
       state.invoices.set(invoice_id,{...result,mesh_user_id:p.mesh_user_id,request_id:p.request_id,credited_to:null,settled_at:null});
     }else{
       const account=state.accounts.get(p.tg);
