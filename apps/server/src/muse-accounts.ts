@@ -19,7 +19,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } fro
 import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
-import type { BrowserContext, Page } from 'playwright-core';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseAuditEntry, type MuseEgressDetail, type MuseEgressInfo, type MuseEgressVerdict, type MuseHealthStatus, type MuseIdentityInfo, type MuseNetworkUpdate, type MuseQuotaInfo, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
 import type { Vault } from './vault.js';
@@ -482,6 +482,59 @@ export function mergeSelectors(
   return out;
 }
 
+// ---------------------------------------------------------------- timing
+
+/**
+ * Pencatat durasi per tahap satu run kirim Muse. Dipakai untuk log
+ * `[muse-timing]` + jejak UI agar latensi balasan bisa diaudit:
+ * overhead AstaMesh (browser, muat halaman, deteksi selesai) terpisah
+ * dari waktu generasi Muse sendiri (firstBubble→settle).
+ */
+export class MuseRunTiming {
+  private t0 = Date.now();
+  private last = this.t0;
+  private stages = new Map<string, number>();
+  warmingRetries = 0;
+  polls = 0;
+
+  /** Catat durasi sejak mark terakhir dengan nama tahap ini. */
+  mark(stage: string): void {
+    const now = Date.now();
+    this.stages.set(stage, (this.stages.get(stage) ?? 0) + (now - this.last));
+    this.last = now;
+  }
+
+  /** Catat durasi absolut sejak awal run (untuk firstBubble/firstText). */
+  markFromStart(stage: string): void {
+    const now = Date.now();
+    this.stages.set(stage, now - this.t0);
+    this.last = now;
+  }
+
+  get(stage: string): number {
+    return this.stages.get(stage) ?? 0;
+  }
+
+  totalMs(): number {
+    return Date.now() - this.t0;
+  }
+
+  summary(): string {
+    const parts = [...this.stages.entries()].map(([k, v]) => `${k}=${v}`);
+    return `total=${this.totalMs()} ${parts.join(' ')} polls=${this.polls} warming=${this.warmingRetries}`;
+  }
+
+  /** Ringkasan jejak UI (detik, 1 desimal). */
+  traceText(): string {
+    const s = (ms: number) => (ms / 1000).toFixed(1).replace('.', ',');
+    const browser = this.get('browserLaunch') + this.get('contextCookies') + this.get('goto') + this.get('profileLaunch') + this.get('acquire');
+    const page = this.get('networkidle') + this.get('composer');
+    const muse = Math.max(0, this.get('settleDone') - this.get('firstBubble'));
+    const first = this.get('firstBubble');
+    return `Waktu balasan: total ${s(this.totalMs())} dtk · browser ${s(browser)} dtk · halaman ${s(page)} dtk · Muse mulai ${s(first)} dtk · Muse menulis ${s(muse)} dtk.`;
+  }
+}
+
 // ---------------------------------------------------------------- manager
 
 export interface MuseManagerOptions {
@@ -493,6 +546,8 @@ export interface MuseManagerOptions {
   log?: (msg: string) => void;
   /** Poll interval for DOM settle checks (tests shrink this). */
   pollMs?: number;
+  /** Umur idle pool browser hangat mode cookie (tes memendekkan). Bawaan 20 menit. */
+  warmPoolTtlMs?: number;
   /**
    * Probe egress audit leak-guard (tes menyuntikkan mock). Tanpa
    * override: lapis 1 = fetch langsung server, lapis 2 = measureRoute,
@@ -699,6 +754,18 @@ export class MuseSessionManager {
   private directEgressInflight: Promise<string> | null = null;
   private live = new Map<string, LiveSession>();
   private ephemeralOpen = new Set<string>();
+  /**
+   * Pool browser hangat akun mode cookie: browser+konteks+halaman Muse
+   * dipertahankan antar-kirim (idle TTL) agar balasan tidak membayar
+   * cold start Chromium + muat halaman setiap pesan. Ditutup saat idle
+   * lewat TTL, saat akun dihapus, atau saat engine berhenti.
+   */
+  private warmPool = new Map<string, {
+    session: LiveSession;
+    browser: Browser;
+    routeKey: string;
+    idleTimer: ReturnType<typeof setTimeout> | null;
+  }>();
   private launching = new Map<string, Promise<LiveSession>>();
   private remoteLoginOpen = new Set<string>();
   /** Akun dengan verifikasi browser latar yang sedang berjalan. */
@@ -1695,10 +1762,11 @@ export class MuseSessionManager {
 
   /**
    * Browser efemeral untuk akun mode cookie: konteks baru tanpa profil
-   * persisten, cookie sesi dimuat dari vault, ditutup setelah dipakai.
+   * persisten, cookie sesi dimuat dari vault. Browser hasil peluncuran
+   * masuk pool hangat (lihat acquireSession) dan ditutup saat idle.
    * Engine tidak menyimpan profil Chromium untuk akun mode ini.
    */
-  private async launchEphemeral(id: string): Promise<{ session: LiveSession; release: () => Promise<void> }> {
+  private async launchEphemeral(id: string, timing?: MuseRunTiming): Promise<{ session: LiveSession; browser: Browser }> {
     if (this.closed) throw new MuseBrainError('aborted', museErrorMessage('aborted'));
     const row = (await this.row(id));
     if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
@@ -1729,6 +1797,7 @@ export class MuseSessionManager {
       );
     }
     this.ephemeralOpen.add(id);
+    timing?.mark('browserLaunch');
     let context: BrowserContext;
     try {
       context = await browser.newContext({
@@ -1745,17 +1814,10 @@ export class MuseSessionManager {
         }
       }
       const page = await context.newPage();
+      timing?.mark('contextCookies');
       await this.gotoMuse(page);
-      let released = false;
-      const release = async (): Promise<void> => {
-        if (released) return;
-        released = true;
-        this.ephemeralOpen.delete(id);
-        await context.close().catch(() => {});
-        await browser.close().catch(() => {});
-        await route?.close().catch(() => {});
-      };
-      return { session: { context, page, route }, release };
+      timing?.mark('goto');
+      return { session: { context, page, route }, browser };
     } catch (err) {
       this.ephemeralOpen.delete(id);
       await browser.close().catch(() => {});
@@ -1764,16 +1826,93 @@ export class MuseSessionManager {
     }
   }
 
+  /** Kunci rute pool: berubah bila mode jaringan/profil proxy akun berubah. */
+  private warmRouteKey(row: AccountRow): string {
+    return `${row.network_mode}|${row.proxy_profile_id ?? ''}`;
+  }
+
+  /** Tutup entri pool hangat akun (browser + rute). Aman dipanggil berulang. */
+  private async closeWarmEntry(id: string): Promise<void> {
+    const entry = this.warmPool.get(id);
+    if (!entry) return;
+    this.warmPool.delete(id);
+    this.ephemeralOpen.delete(id);
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    await entry.session.context.close().catch(() => {});
+    await entry.browser.close().catch(() => {});
+    await entry.session.route?.close().catch(() => {});
+  }
+
+  /** Jadwalkan penutupan pool setelah idle TTL; sentuhan berikutnya membatalkannya. */
+  private scheduleWarmIdleClose(id: string): void {
+    const entry = this.warmPool.get(id);
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    const ttl = this.opts.warmPoolTtlMs ?? 20 * 60_000;
+    entry.idleTimer = setTimeout(() => {
+      void this.closeWarmEntry(id);
+    }, ttl);
+    entry.idleTimer.unref?.();
+  }
+
+  /** Perpanjang umur pool (dipanggil heartbeat saat sesi terbukti hidup). */
+  private touchWarmPool(id: string): void {
+    if (this.warmPool.has(id)) this.scheduleWarmIdleClose(id);
+  }
+
+  /**
+   * Panaskan pool untuk akun cookie yang connected (dipanggil saat
+   * engine mulai): peluncuran berurutan agar pesan pertama pengguna
+   * tidak membayar cold start. Kegagalan satu akun tidak menggagalkan
+   * yang lain; kirim pertama tetap bisa meluncurkan sendiri.
+   */
+  async warmConnectedAccounts(): Promise<void> {
+    if (this.closed) return;
+    const rows = (await this.db.all(
+      `SELECT id FROM muse_accounts WHERE status = 'connected' AND session_mode = 'cookie'`,
+    ).catch(() => [])) as { id: string }[];
+    for (const r of rows) {
+      if (this.closed) return;
+      try {
+        const acquired = await this.acquireSession(r.id);
+        await acquired.release();
+      } catch {
+        this.log(`[muse] pemanasan pool akun ${r.id.slice(0, 8)} gagal; diluncurkan saat kirim pertama`);
+      }
+    }
+  }
+
   /**
    * Ambil sesi browser sesuai mode akun. Mode profil memakai sesi live
-   * persisten (release = no-op); mode cookie membuat browser efemeral
-   * baru yang wajib ditutup lewat release().
+   * persisten (release = no-op). Mode cookie memakai pool hangat:
+   * browser yang sudah terbuka dipakai ulang; release hanya menjadwalkan
+   * penutupan idle, bukan menutup seketika.
    */
-  private async acquireSession(id: string): Promise<{ session: LiveSession; release: () => Promise<void> }> {
+  private async acquireSession(id: string, timing?: MuseRunTiming): Promise<{ session: LiveSession; release: () => Promise<void> }> {
     const row = (await this.row(id));
     if (!row) throw new MuseBrainError('account_missing', museErrorMessage('account_missing'));
-    if (this.sessionModeOf(row) === 'cookie') return (await this.launchEphemeral(id));
+    if (this.sessionModeOf(row) === 'cookie') {
+      const routeKey = this.warmRouteKey(row);
+      const pooled = this.warmPool.get(id);
+      if (pooled && pooled.routeKey === routeKey && !pooled.session.page.isClosed()) {
+        if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+        pooled.idleTimer = null;
+        timing?.mark('poolHit');
+        return {
+          session: pooled.session,
+          release: async () => this.scheduleWarmIdleClose(id),
+        };
+      }
+      if (pooled) await this.closeWarmEntry(id);
+      const launched = await this.launchEphemeral(id, timing);
+      this.warmPool.set(id, { session: launched.session, browser: launched.browser, routeKey, idleTimer: null });
+      return {
+        session: launched.session,
+        release: async () => this.scheduleWarmIdleClose(id),
+      };
+    }
     const session = await this.launch(id);
+    timing?.mark('profileLaunch');
     return { session, release: async () => {} };
   }
 
@@ -2238,6 +2377,7 @@ export class MuseSessionManager {
       }
       if (probe.status === 'ok') {
         await stamp('ok');
+        this.touchWarmPool(id);
         if (probe.identity && !this.identityMismatch(row, probe.identity)) {
           await this.storeIdentity(id, probe.identity);
         }
@@ -2300,6 +2440,7 @@ export class MuseSessionManager {
     this.connectAbort.delete(id);
     await this.manualBrowser.close(id).catch(() => {});
     await this.closeLiveSession(id);
+    await this.closeWarmEntry(id);
     if (this.ephemeralOpen.has(id) || this.launching.has(id) || this.remoteLoginOpen.has(id)) {
       throw new MuseBrainError('busy', 'Tunggu aktivitas browser akun ini selesai sebelum sinkron profil.');
     }
@@ -2702,6 +2843,9 @@ export class MuseSessionManager {
           };
           await bounded(releaseBox.current?.());
           await bounded(this.closeLiveSession(id));
+          // Mode cookie: tutup paksa entri pool agar pekerjaan verify
+          // yang macet ikut berhenti (release hanya menjadwalkan idle).
+          await bounded(this.closeWarmEntry(id));
           return (await this.getAccount(id))!;
         }));
   }
@@ -2877,6 +3021,28 @@ export class MuseSessionManager {
     }
   }
 
+  /**
+   * Klik elemen pertama yang cocok+terlihat dalam SATU evaluate.
+   * findFirst+click Playwright memakan banyak roundtrip CDP yang di
+   * host sibuk masing-masing ratusan ms; evaluate tunggal jauh lebih
+   * cepat dan cukup untuk tombol SPA biasa.
+   */
+  private async clickFirstByEvaluate(page: Page, selectors: string[]): Promise<boolean> {
+    return page
+      .evaluate((sels: string[]) => {
+        for (const sel of sels) {
+          const el = document.querySelector(sel) as HTMLElement | null;
+          if (!el) continue;
+          if (el.offsetParent === null && el.getClientRects().length === 0) continue;
+          if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          el.click();
+          return true;
+        }
+        return false;
+      }, selectors)
+      .catch(() => false);
+  }
+
   private async readBubble(
     page: Page,
     selectors: MuseSelectors,
@@ -2912,7 +3078,7 @@ export class MuseSessionManager {
     return Promise.race([
       evaluated,
       new Promise<{ text: string; count: number; streaming: boolean }>((resolve) =>
-        setTimeout(() => resolve({ text: '', count: 0, streaming: false }), 5000),
+        setTimeout(() => resolve({ text: '', count: 0, streaming: false }), 2500),
       ),
     ]);
   }
@@ -2922,19 +3088,26 @@ export class MuseSessionManager {
     prompt: string,
     selectors: MuseSelectors,
     accountId = 'unknown',
+    timing?: MuseRunTiming,
   ): Promise<void> {
     // Navigasi awal gagal (mis. proxy sesaat): coba muat ulang sekali
     // sebelum menyimpulkan apa pun tentang UI.
     if (this.navErrors.has(page) || page.url().startsWith('chrome-error:')) {
       await this.gotoMuse(page);
     }
-    // SPA settle: domcontentloaded fires long before the chat UI renders.
-    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+    // Composer adalah sinyal kesiapan sebenarnya: halaman hangat dari
+    // pool sudah punya composer — jangan bakar waktu menunggu
+    // networkidle (SPA Muse bisa tidak pernah idle). Networkidle hanya
+    // jalur cadangan bila composer belum muncul.
+    let composer: Awaited<ReturnType<typeof this.findFirst>> = await this.findFirst(page, selectors.composer, 3000);
+    if (!composer) {
+      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+    }
+    timing?.mark('networkidle');
     // Aplikasi Muse kadang menampilkan batas error ("Something went
     // wrong / Try again") pada muatan pertama di konteks baru, dan di
     // server yang sibuk pemulihan satu kali sering belum cukup. Ulangi
     // sampai 3 putaran: klik Try again → tunggu composer → muat ulang.
-    let composer: Awaited<ReturnType<typeof this.findFirst>> = null;
     for (let round = 0; round < 3 && !composer; round++) {
       const bodyNow = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
       if (!/something went wrong/i.test(bodyNow)) break;
@@ -2970,60 +3143,117 @@ export class MuseSessionManager {
       }
       throw new MuseBrainError('ui_changed', museErrorMessage('ui_changed'));
     }
+    timing?.mark('composer');
     await composer.click({ timeout: 5000 }).catch(() => {});
-    try {
-      await composer.fill(prompt, { timeout: 5000 });
-    } catch {
-      await page.keyboard.insertText(prompt);
+    // Isi prompt seketika: insertText mengirim peristiwa input yang
+    // diterima composer React tanpa mengetik per karakter (prompt
+    // ribuan karakter; ketik per karakter memakan puluhan detik).
+    // Textarea/input memakai fill(); contenteditable langsung
+    // insertText. Ketik manual hanya jalan terakhir dengan delay 0.
+    const promptHead = prompt.slice(0, 20);
+    const composerHasPrompt = async (): Promise<boolean> => {
+      const entered = await composer
+        .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
+        .catch(() => '');
+      return entered.includes(promptHead);
+    };
+    const isContentEditable = await composer
+      .evaluate((el) => (el as HTMLElement).isContentEditable === true)
+      .catch(() => false);
+    let enteredOk = false;
+    if (isContentEditable) {
+      await page.keyboard.insertText(prompt).catch(() => {});
+      enteredOk = await composerHasPrompt();
+    } else {
+      try {
+        await composer.fill(prompt, { timeout: 5000 });
+        enteredOk = await composerHasPrompt();
+      } catch {
+        enteredOk = false;
+      }
+      if (!enteredOk) {
+        await page.keyboard.insertText(prompt).catch(() => {});
+        enteredOk = await composerHasPrompt();
+      }
     }
-    // Pastikan teks benar-benar masuk (composer React kadang menolak
-    // fill tanpa peristiwa keyboard): ketik ulang bila masih kosong.
-    const entered = await composer
-      .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
-      .catch(() => '');
-    if (!entered.includes(prompt.slice(0, 20))) {
+    if (!enteredOk) {
       await composer.click({ timeout: 5000 }).catch(() => {});
-      await page.keyboard.type(prompt, { delay: 10 }).catch(() => {});
+      await page.keyboard.type(prompt, { delay: 0 }).catch(() => {});
     }
-    const sendBtn = await this.findFirst(page, selectors.sendButton, 2500);
-    let sent = false;
-    if (sendBtn && (await sendBtn.isEnabled().catch(() => false))) {
-      // Klik bisa gagal karena overlay/animasi: jangan biarkan kegagalan
-      // klik membatalkan pengiriman — jatuh ke Enter.
-      sent = await sendBtn
-        .click({ timeout: 4000 })
-        .then(() => true)
-        .catch(() => false);
+    // Klik kirim satu evaluate; Enter adalah cadangan terverifikasi.
+    let sent = await this.clickFirstByEvaluate(page, selectors.sendButton);
+    if (!sent) {
+      const sendBtn = await this.findFirst(page, selectors.sendButton, 1500);
+      if (sendBtn && (await sendBtn.isEnabled().catch(() => false))) {
+        sent = await sendBtn
+          .click({ timeout: 4000 })
+          .then(() => true)
+          .catch(() => false);
+      }
     }
     if (!sent) {
       await page.keyboard.press('Enter').catch(() => {});
     }
     // Verifikasi pengiriman: composer kosong atau tombol berubah jadi
-    // tombol berhenti. Bila teks masih utuh, laporkan dengan tangkapan.
-    await page.waitForTimeout(1200);
-    const after = await composer
-      .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
-      .catch(() => '');
-    if (after.includes(prompt.slice(0, 20))) {
+    // tombol berhenti. Polling singkat — keluar begitu composer kosong,
+    // bukan menunggu tetap. Bila teks masih utuh, laporkan dengan tangkapan.
+    let stillThere = true;
+    const verifyDeadline = Date.now() + 1500;
+    while (Date.now() < verifyDeadline) {
+      const after = await composer
+        .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
+        .catch(() => '');
+      if (!after.includes(promptHead)) {
+        stillThere = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (stillThere) {
+      // Klik evaluate mungkin tidak terdaftar React: coba Enter sekali.
+      await page.keyboard.press('Enter').catch(() => {});
+      const retryDeadline = Date.now() + 1000;
+      while (Date.now() < retryDeadline) {
+        const after = await composer
+          .evaluate((el) => (el as HTMLInputElement).value ?? el.textContent ?? '')
+          .catch(() => '');
+        if (!after.includes(promptHead)) {
+          stillThere = false;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    if (stillThere) {
       await this.captureDebug(page, accountId, 'send-failed');
       throw new MuseBrainError('ui_changed', museErrorMessage('ui_changed'));
     }
+    timing?.mark('fillSend');
   }
 
   private async doSend(id: string, prompt: string, opts: MuseSendOptions, provided?: LiveSession): Promise<string> {
+    const timing = new MuseRunTiming();
     // Gerbang leak-guard sebelum sesi browser dibuka (jalur send);
     // sesi dari verify sudah terbuka, gerbang tetap menilai verdict.
     (await this.leakGuardGate(id));
+    timing.mark('leakGuard');
     const selectors = opts.selectors ?? DEFAULT_MUSE_SELECTORS;
     const timeoutMs = opts.timeoutMs ?? 240_000;
     const pollMs = this.opts.pollMs ?? 350;
     // Mode cookie: browser efemeral per kirim, ditutup di finally.
     // Mode profil: sesi live persisten. Sesi yang diberikan pemanggil
     // (verify) tidak ditutup di sini.
-    const acquired = provided ? null : await this.acquireSession(id);
+    const acquired = provided ? null : await this.acquireSession(id, timing);
+    timing.mark('acquire');
     const session = provided ?? acquired!.session;
     try {
-      return await this.doSendOnSession(id, prompt, opts, session, selectors, timeoutMs, pollMs);
+      const reply = await this.doSendOnSession(id, prompt, opts, session, selectors, timeoutMs, pollMs, timing);
+      this.log(`[muse-timing] akun ${id.slice(0, 8)} ${timing.summary()}`);
+      opts.onTrace?.(timing.traceText());
+      return reply;
+    } catch (err) {
+      this.log(`[muse-timing] akun ${id.slice(0, 8)} GAGAL ${timing.summary()}`);
+      throw err;
     } finally {
       await acquired?.release().catch(() => {});
     }
@@ -3037,6 +3267,7 @@ export class MuseSessionManager {
     selectors: MuseSelectors,
     timeoutMs: number,
     pollMs: number,
+    timing?: MuseRunTiming,
   ): Promise<string> {
     const { page } = session;
 
@@ -3048,20 +3279,34 @@ export class MuseSessionManager {
 
     let retried = false;
     for (;;) {
+      let before: { text: string; count: number; streaming: boolean };
       if ((opts.threadMode ?? 'side') === 'side') {
-        const newChat = await this.findFirst(page, selectors.newChat, 1500);
-        if (newChat) {
-          await newChat.click({ timeout: 3000 }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 600));
+        const clicked = await this.clickFirstByEvaluate(page, selectors.newChat);
+        if (clicked) {
+          // Tunggu thread berganti (gelembung lama hilang) agar snapshot
+          // "before" tidak membaca thread lama — teks balasan baru yang
+          // kebetulan sama dengan balasan lama tidak boleh terlewat.
+          const switchDeadline = Date.now() + 2000;
+          before = await this.readBubble(page, selectors);
+          while (before.count > 0 && Date.now() < switchDeadline) {
+            await new Promise((r) => setTimeout(r, 100));
+            before = await this.readBubble(page, selectors);
+          }
+        } else {
+          before = await this.readBubble(page, selectors);
         }
+      } else {
+        before = await this.readBubble(page, selectors);
       }
-      const before = await this.readBubble(page, selectors);
-      await this.typeAndSend(page, prompt, selectors, id);
+      timing?.mark('newChatBefore');
+      await this.typeAndSend(page, prompt, selectors, id, timing);
 
       const tracker = new SettleTracker();
       const startedAt = Date.now();
       const warmingDeadline = startedAt + 25_000;
       let sawReply = false;
+      let sawText = false;
+      let sawStreaming = false;
       let lastText = '';
       for (;;) {
         if (opts.signal?.aborted) {
@@ -3069,10 +3314,17 @@ export class MuseSessionManager {
           await stop?.click({ timeout: 2000 }).catch(() => {});
           throw new MuseBrainError('aborted', museErrorMessage('aborted'));
         }
+        if (timing) timing.polls++;
         const snap = await this.readBubble(page, selectors);
+        if (snap.streaming) sawStreaming = true;
         const isNew = snap.count > before.count || (snap.text !== '' && snap.text !== before.text);
         if (isNew) {
+          if (!sawReply) timing?.markFromStart('firstBubble');
           sawReply = true;
+          if (snap.text !== '' && !sawText) {
+            sawText = true;
+            timing?.markFromStart('firstText');
+          }
           lastText = snap.text;
           const quotaCode = classifyMuseError({ text: snap.text });
           if (quotaCode === 'quota_exhausted' && !snap.streaming) {
@@ -3082,13 +3334,21 @@ export class MuseSessionManager {
           const { delta, done } = tracker.push(snap.text, snap.streaming);
           if (delta) opts.onDelta?.(delta);
           if (done) {
-            await this.backupCookies(id, session);
+            timing?.markFromStart('settleDone');
+            // Cadangan cookie di latar: balasan tidak menunggu enkripsi
+            // + tulis vault. Konteks pool/live tetap hidup sesudahnya.
+            void this.backupCookies(id, session).catch(() => {});
+            timing?.mark('backupCookies');
             if ((await this.getAccount(id))?.status !== 'connected') (await this.setStatus(id, 'connected'));
             return tracker.text;
           }
-        } else if (!retried && Date.now() > warmingDeadline) {
-          // Cold start: nothing appeared. Reload once and resend.
+        } else if (!retried && !sawStreaming && Date.now() > warmingDeadline) {
+          // Cold start: nothing appeared and Muse shows no streaming
+          // sign — the send likely never landed. Reload once and resend.
+          // Bila indikator streaming pernah terlihat, Muse sedang
+          // bekerja: jangan kirim ulang (prompt ganda).
           retried = true;
+          if (timing) timing.warmingRetries++;
           opts.onTrace?.('Muse belum menjawab (cold start) — memuat ulang dan mencoba sekali lagi.');
           await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
           break;
@@ -3111,6 +3371,7 @@ export class MuseSessionManager {
   async deleteAccount(id: string, userId?: string): Promise<boolean> {
     const row = (await this.row(id, userId));
     if (!row) return false;
+    await this.closeWarmEntry(id);
     if (this.manualBrowser.isOpen(id) || this.launching.has(id) || this.testing.has(id) || this.auditing.has(id) || this.remoteLoginOpen.has(id) || this.ephemeralOpen.has(id)) throw new MuseBrainError('busy', 'Tutup jendela browser akun itu sebelum menghapus profil.');
     this.connectAbort.get(id)?.abort();
     this.connectAbort.delete(id);
@@ -3138,6 +3399,7 @@ export class MuseSessionManager {
     this.connectAbort.clear();
     await this.manualBrowser.closeAll();
     await Promise.allSettled([...this.testing.values(), ...this.auditing.values(), ...this.launching.values()]);
+    for (const id of [...this.warmPool.keys()]) await this.closeWarmEntry(id);
     for (const session of this.live.values()) {
       await session.context.close().catch(() => {});
       await session.route?.close();
