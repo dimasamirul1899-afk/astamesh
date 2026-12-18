@@ -15,6 +15,28 @@ import type { GeminiCliAccount, MuseAccount, MuseNetworkInfo, MuseNetworkUpdate,
 
 const sectionCls = 'glass-card rounded-lg p-5';
 
+/** Pesan error OTP persis dari engine; fallback hanya bila engine tidak mengirim pesan. */
+export function otpErrorMessage(err: unknown, fallback = 'Kode verifikasi gagal diproses.'): string {
+  const e = err as { message?: string; attemptsLeft?: number };
+  const base = typeof e?.message === 'string' && e.message.trim() ? e.message.trim() : fallback;
+  if (typeof e?.attemptsLeft === 'number' && !/Sisa percobaan:/i.test(base)) {
+    return `${base} Sisa percobaan: ${e.attemptsLeft}.`;
+  }
+  return base;
+}
+
+/** Baris petunjuk langkah kode: waktu kirim + peringatan email terbaru. */
+export function otpCodeHint(sentAt: string | null, expiresAt: number | null): string {
+  const sent = sentAt ? new Date(sentAt) : null;
+  const sentText = sent && !Number.isNaN(sent.getTime())
+    ? `Kode dikirim pukul ${sent.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}. `
+    : '';
+  const expiresText = expiresAt
+    ? `Berlaku sampai ${new Date(expiresAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}. `
+    : '';
+  return `${sentText}${expiresText}Gunakan kode dari email TERBARU. Mengirim ulang kode menggugurkan kode sebelumnya.`;
+}
+
 /**
  * Alur login Muse terpandu: satu tombol membuka muse.ai, lalu sesi
  * dihubungkan menjadi akun otak agent. Di engine lokal browser slot
@@ -38,6 +60,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
   const [otpCode, setOtpCode] = useState('');
   const [otpPendingId, setOtpPendingId] = useState<string | null>(null);
   const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
+  const [otpSentAt, setOtpSentAt] = useState<string | null>(null);
   const [otpAction, setOtpAction] = useState<'browser' | 'new-account' | null>(null);
   const [pending, setPending] = useState<MuseAccount | null>(null);
   const [busy, setBusy] = useState(false);
@@ -192,12 +215,13 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
       setPending(started.account);
       setOtpPendingId(started.pendingId);
       setOtpExpiresAt(Date.now() + started.expiresInSec * 1000);
+      setOtpSentAt(started.sentAt);
       setOtpCode('');
       setStep('otp');
       s.toast(`Kode verifikasi dikirim ke ${email}.`, 'success');
     } catch (err) {
-      const e = err as { message?: string; errorId?: string; code?: string };
-      setError(e.message ?? 'Kode verifikasi gagal dikirim.');
+      const e = err as { message?: string; errorId?: string; code?: string; attemptsLeft?: number };
+      setError(otpErrorMessage(e, 'Kode verifikasi gagal dikirim.'));
     } finally { setBusy(false); }
   };
 
@@ -214,7 +238,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
         pollUntilConnected(account.id);
       }
     } catch (err) {
-      const e = err as { message?: string; errorId?: string; code?: string };
+      const e = err as { message?: string; errorId?: string; code?: string; attemptsLeft?: number };
       setOtpCode('');
       if (e.code === 'otp_expired') {
         setStep('idle');
@@ -222,7 +246,7 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
       }
       if (e.code === 'profile_incomplete') setOtpAction('browser');
       if (e.code === 'identity_mismatch') setOtpAction('new-account');
-      setError(e.message ?? 'Kode verifikasi gagal diproses.');
+      setError(otpErrorMessage(e));
       await refresh().catch(() => {});
     } finally { setBusy(false); }
   };
@@ -349,9 +373,11 @@ export function MuseLoginFlow({ brainAccounts, onConnected, onAccountsChanged, p
       {step === 'otp' && (
         <>
           <p className="font-body text-body-sm text-on-surface-variant">
-            Kode verifikasi dikirim ke <strong>{otpEmail.trim()}</strong>. Masukkan kode dari email itu
-            {otpExpiresAt ? ` (berlaku sampai ${new Date(otpExpiresAt).toLocaleTimeString('id-ID')})` : ''}.
+            Kode verifikasi dikirim ke <strong>{otpEmail.trim()}</strong>. Masukkan kode dari email itu.
             Kode hanya diteruskan ke muse.ai dan tidak disimpan.
+          </p>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            {otpCodeHint(otpSentAt, otpExpiresAt)}
           </p>
           <Field label="Kode verifikasi">
             <input

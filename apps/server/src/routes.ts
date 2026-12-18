@@ -1130,9 +1130,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       const status = err.code === 'otp_expired' ? 410
         : err.code === 'otp_rate_limited' ? 429
         : err.code === 'identity_mismatch' || err.code === 'profile_incomplete' ? 409
-        : err.code === 'network' || err.code === 'bootstrap_failed' ? 502
+        : err.code === 'network' || err.code === 'bootstrap_failed' || err.code === 'csrf_failed' ? 502
         : 400;
-      return (await reply.code(status).send({ error: err.message, code: err.code }));
+      return (await reply.code(status).send({
+        error: err.message,
+        code: err.code,
+        ...(err.attemptsLeft !== undefined ? { attemptsLeft: err.attemptsLeft } : {}),
+        ...(err.upstream ? { upstreamType: err.upstream.type, upstreamStatus: err.upstream.status } : {}),
+      }));
     }
     return (await museFail(reply, err));
   };
@@ -1276,7 +1281,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         accountId: parsed.data.accountId,
         label: parsed.data.label,
       });
-      return { ok: true, pendingId: started.pendingId, expiresInSec: started.expiresInSec, account: started.account };
+      return { ok: true, pendingId: started.pendingId, expiresInSec: started.expiresInSec, sentAt: started.sentAt, account: started.account };
     } catch (err) {
       return (await otpFail(reply, err));
     }

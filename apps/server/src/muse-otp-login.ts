@@ -30,15 +30,28 @@ export type MuseOtpErrorCode =
   | 'session_rejected'
   | 'network'
   | 'bootstrap_failed'
+  | 'csrf_failed'
   | 'unknown';
 
+export interface MuseOtpUpstreamError {
+  status: number;
+  type: string | null;
+  title: string | null;
+}
+
 export class MuseOtpError extends Error {
+  readonly upstream?: MuseOtpUpstreamError;
+  readonly attemptsLeft?: number;
+
   constructor(
     readonly code: MuseOtpErrorCode,
     message: string,
+    opts: { upstream?: MuseOtpUpstreamError; attemptsLeft?: number } = {},
   ) {
     super(message);
     this.name = 'MuseOtpError';
+    this.upstream = opts.upstream;
+    this.attemptsLeft = opts.attemptsLeft;
   }
 }
 
@@ -60,6 +73,8 @@ export function museOtpErrorMessage(code: MuseOtpErrorCode): string {
       return 'Jaringan akun tidak bisa menjangkau muse.ai. Periksa pengaturan jaringan akun lalu coba lagi.';
     case 'bootstrap_failed':
       return 'Login kode email tidak bisa dimulai (muse.ai menolak persiapan login). Coba lagi atau pakai Login lewat browser.';
+    case 'csrf_failed':
+      return 'Sesi login kode email ditolak muse.ai (CSRF). Kirim kode baru atau pakai Login lewat browser.';
     default:
       return 'Login kode email gagal. Coba lagi atau pakai Login lewat browser.';
   }
@@ -376,12 +391,45 @@ const QUOTA_CANDIDATES = [
   '/api/auth/native/quota',
 ];
 
+interface UpstreamErrorInfo extends MuseOtpUpstreamError {
+  detail: string;
+  combined: string;
+}
+
+function sanitizeLogToken(value: string | null): string {
+  if (!value) return '-';
+  const clean = value.replace(/[^A-Za-z0-9 _.-]/g, '').trim().slice(0, 80);
+  return clean || '-';
+}
+
+/**
+ * Ringkasan error muse.ai yang aman untuk klasifikasi/log: hanya
+ * status + type/title/detail pendek dari payload error. Nilai kode,
+ * cookie, token CSRF, dan email tidak pernah masuk ke sini.
+ */
+function upstreamErrorInfo(res: MuseHttpResponse): UpstreamErrorInfo {
+  const rec = asRecord(res.json);
+  const nested = asRecord(rec?.error);
+  const type =
+    pickString(rec, ['type', 'error_code', 'code']) ??
+    pickString(nested, ['type', 'error_code', 'code']) ??
+    pickString(rec, ['error']);
+  const title = pickString(rec, ['title']) ?? pickString(nested, ['title']);
+  const detail =
+    pickString(rec, ['detail', 'message']) ??
+    pickString(nested, ['detail', 'message']) ??
+    pickString(rec, ['error']) ??
+    res.text.slice(0, 300);
+  const combined = [type, title, detail].filter(Boolean).join(' ');
+  return { status: res.status, type, title, detail, combined };
+}
+
+function upstreamOf(info: UpstreamErrorInfo): MuseOtpUpstreamError {
+  return { status: info.status, type: info.type, title: info.title };
+}
+
 function errorText(json: unknown, text: string): string {
-  const rec = asRecord(json);
-  const fromJson =
-    pickString(rec, ['error', 'message', 'detail', 'code', 'error_code', 'type', 'title']) ??
-    pickString(asRecord(rec?.error), ['message', 'code']);
-  return (fromJson ?? text ?? '').slice(0, 300);
+  return upstreamErrorInfo({ status: 0, setCookies: [], text, json }).combined.slice(0, 300);
 }
 
 function looksProfileIncomplete(status: number, json: unknown, text: string): boolean {
@@ -403,8 +451,14 @@ export class MuseNativeAuth {
   readonly jar = new MuseCookieJar();
   private csrf: string | null = null;
   private readonly waterfall = uuidv7();
+  private readonly log: (msg: string) => void;
 
-  constructor(private readonly transport: MuseHttpTransport) {}
+  constructor(
+    private readonly transport: MuseHttpTransport,
+    opts: { log?: (msg: string) => void } = {},
+  ) {
+    this.log = opts.log ?? (() => {});
+  }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const cookie = this.jar.header();
@@ -425,9 +479,26 @@ export class MuseNativeAuth {
       throw new MuseOtpError('network', museOtpErrorMessage('network'));
     }
     this.jar.absorb(res.setCookies);
-    const csrfCookie = this.jar.get('hatch_native_auth_csrf');
-    if (csrfCookie) this.csrf = csrfCookie;
+    // Token CSRF yang sah untuk header x-hatch-csrf-token pada alur
+    // web adalah csrf_token dari BODY /restart. Nilai cookie
+    // hatch_native_auth_csrf berbeda dan TIDAK boleh menimpa token
+    // body setelah send-otp — penimpaan itu membuat confirm-otp
+    // ditolak csrfFailed (terverifikasi ke muse.ai 18 Des 2026).
+    // Cookie hanya dipakai bila belum ada token body (fallback
+    // bootstrap mobile).
+    const bodyCsrf = pickString(asRecord(res.json), ['csrf_token', 'csrfToken', 'csrf']);
+    if (bodyCsrf) this.csrf = bodyCsrf;
+    else if (!this.csrf) {
+      const csrfCookie = this.jar.get('hatch_native_auth_csrf');
+      if (csrfCookie) this.csrf = csrfCookie;
+    }
     return res;
+  }
+
+  private logConfirmFailure(info: UpstreamErrorInfo, code: MuseOtpErrorCode): void {
+    this.log(
+      `[muse-otp] confirm gagal status=${info.status} type=${sanitizeLogToken(info.type)} title=${sanitizeLogToken(info.title)} classified=${code}`,
+    );
   }
 
   /**
@@ -463,12 +534,12 @@ export class MuseNativeAuth {
       path: '/api/auth/native/send-otp',
       body: JSON.stringify({ contact_point: email, region: 'US' }),
     });
-    if (res.status === 429) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
+    if (res.status === 429) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'), { upstream: upstreamOf(upstreamErrorInfo(res)) });
     if (res.status >= 400) {
-      const msg = errorText(res.json, res.text);
-      if (/csrf/i.test(msg)) throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
-      if (/rate|too many|throttl/i.test(msg)) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
-      throw new MuseOtpError('unknown', `Kode verifikasi gagal dikirim. ${msg ? `(${msg})` : ''}`.trim());
+      const info = upstreamErrorInfo(res);
+      if (/csrf/i.test(info.combined)) throw new MuseOtpError('csrf_failed', museOtpErrorMessage('csrf_failed'), { upstream: upstreamOf(info) });
+      if (/rate|too many|throttl/i.test(info.combined)) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'), { upstream: upstreamOf(info) });
+      throw new MuseOtpError('unknown', `Kode verifikasi gagal dikirim. ${info.detail ? `(${info.detail})` : ''}`.trim(), { upstream: upstreamOf(info) });
     }
   }
 
@@ -485,23 +556,28 @@ export class MuseNativeAuth {
       body: JSON.stringify({ otp_code: code }),
     });
     if (this.jar.has('hatch_sess')) return;
-    if (res.status === 429) throw new MuseOtpError('otp_rate_limited', museOtpErrorMessage('otp_rate_limited'));
     if (res.status >= 400) {
-      const msg = errorText(res.json, res.text);
-      // Urutan penting: kode kedaluwarsa/salah harus dikenali sebelum
-      // dugaan profil belum lengkap (cookie CSRF native-auth selalu
-      // ada sejak bootstrap dan bukan penanda profil belum lengkap).
-      if (/csrf/i.test(msg)) throw new MuseOtpError('bootstrap_failed', museOtpErrorMessage('bootstrap_failed'));
-      if (/expired|timeout|timed out|kedaluwarsa/i.test(msg)) throw new MuseOtpError('otp_expired', museOtpErrorMessage('otp_expired'));
+      const info = upstreamErrorInfo(res);
+      const upstream = upstreamOf(info);
+      const fail = (code: MuseOtpErrorCode, message = museOtpErrorMessage(code)): never => {
+        this.logConfirmFailure(info, code);
+        throw new MuseOtpError(code, message, { upstream });
+      };
+      if (res.status === 429 || /rate|too many|throttl/i.test(info.combined)) fail('otp_rate_limited');
+      // Urutan penting: tipe error muse.ai (invalidCode/csrfFailed)
+      // harus dikenali dari type+title+detail sekaligus — detail
+      // generik "Refresh the page..." tidak boleh menutupi type.
+      if (/csrf/i.test(info.combined)) fail('csrf_failed');
+      if (/expired|timeout|timed out|kedaluwarsa/i.test(info.combined)) fail('otp_expired');
       if (looksProfileIncomplete(res.status, res.json, res.text)) {
         const completed = await this.registerCompletion().catch(() => false);
         if (completed && this.jar.has('hatch_sess')) return;
-        throw new MuseOtpError('profile_incomplete', museOtpErrorMessage('profile_incomplete'));
+        fail('profile_incomplete');
       }
-      if (/otp|code|invalid|incorrect|wrong|mismatch|tidak valid/i.test(msg) || res.status === 400 || res.status === 401 || res.status === 422) {
-        throw new MuseOtpError('otp_wrong', museOtpErrorMessage('otp_wrong'));
+      if (/invalidcode|otp|code|invalid|incorrect|wrong|mismatch|tidak valid/i.test(info.combined) || res.status === 400 || res.status === 401 || res.status === 422) {
+        fail('otp_wrong');
       }
-      throw new MuseOtpError('unknown', museOtpErrorMessage('unknown'));
+      fail('unknown');
     }
     // 2xx tanpa sesi: profil belum lengkap bila ada penandanya atau
     // cookie native-auth selain CSRF (alur pendaftaran menggantung).

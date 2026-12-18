@@ -142,13 +142,13 @@ async function makeUser(email: string): Promise<string> {
 }
 
 async function otpStart(token: string, email: string, accountId?: string) {
-  return api<{ pendingId?: string; expiresInSec?: number; account?: AccountView; error?: string; code?: string }>(
+  return api<{ pendingId?: string; expiresInSec?: number; sentAt?: string; account?: AccountView; error?: string; code?: string }>(
     'POST', '/api/muse-accounts/otp/start', token, { email, ...(accountId ? { accountId } : {}) },
   );
 }
 
 async function otpConfirm(token: string, pendingId: string, code: string) {
-  return api<{ account?: AccountView; error?: string; code?: string }>(
+  return api<{ account?: AccountView; error?: string; code?: string; attemptsLeft?: number; upstreamType?: string | null }>(
     'POST', '/api/muse-accounts/otp/confirm', token, { pendingId, code },
   );
 }
@@ -172,25 +172,31 @@ beforeAll(async () => {
         if (!/Chrome\//.test(stub.lastNativeUa)) { json(403, { error: 'Forbidden' }); return; }
         if (url === '/api/auth/native/restart') {
           if (!stub.restartEnabled) { json(404, { type: 'notFound', title: 'Not found', status: 404 }); return; }
-          json(201, { csrf_token: 'csrf-fixture', flow_state: 'started' }, [
-            'hatch_native_auth_csrf=csrf-fixture; Path=/; HttpOnly',
+          // muse.ai nyata: csrf_token body BERBEDA dari cookie
+          // hatch_native_auth_csrf; header sah memakai token body.
+          json(201, { csrf_token: 'csrf-body-fixture', flow_state: 'started' }, [
+            'hatch_native_auth_csrf=csrf-cookie-fixture; Path=/; HttpOnly',
             'hatch_native_auth_temp=temp-fixture; Path=/; HttpOnly',
           ]);
           return;
         }
         if (url === '/api/auth/native/bootstrap') {
           if (stub.restartEnabled) { json(404, { type: 'notFound', title: 'Not found', detail: 'The authentication action was not found.', status: 404 }); return; }
-          json(200, { ok: true }, ['hatch_native_auth_csrf=csrf-fixture; Path=/; HttpOnly']);
+          json(200, { ok: true }, ['hatch_native_auth_csrf=csrf-body-fixture; Path=/; HttpOnly']);
           return;
         }
-        if (req.headers['x-hatch-csrf-token'] !== 'csrf-fixture') {
+        if (req.headers['x-hatch-csrf-token'] !== 'csrf-body-fixture') {
           json(403, { type: 'csrfFailed', title: 'Request blocked', detail: 'Refresh the page and try again.', status: 403 });
           return;
         }
       }
       if (url === '/api/auth/native/send-otp') {
         try { stub.lastEmail = String(JSON.parse(body || '{}').contact_point ?? ''); } catch { stub.lastEmail = ''; }
-        json(201, { registration_state: 'otp_sent', password_login_available: false, flow: 'login', has_muse_account: true });
+        // Cookie CSRF berotasi pada send-otp; confirm tetap harus
+        // memakai token body restart, bukan nilai cookie terbaru.
+        json(201, { registration_state: 'otp_sent', password_login_available: false, flow: 'login', has_muse_account: true }, [
+          'hatch_native_auth_csrf=csrf-cookie-rotated; Path=/; HttpOnly',
+        ]);
         return;
       }
       if (url === '/api/auth/native/confirm-otp') {
@@ -203,7 +209,7 @@ beforeAll(async () => {
         }
         if (code === '000000') { json(400, { error: 'otp expired' }); return; }
         if (code !== '123456') { json(400, { type: 'invalidCode', title: 'Kode tidak valid', detail: 'Kode tidak valid. Coba lagi.', status: 400 }); return; }
-        json(200, { ok: true }, [`hatch_sess=sess-${name}; Path=/; HttpOnly`, 'hatch_native_auth_csrf=csrf-fixture; Path=/']);
+        json(200, { ok: true }, [`hatch_sess=sess-${name}; Path=/; HttpOnly`, 'hatch_native_auth_csrf=csrf-cookie-rotated; Path=/']);
         return;
       }
       if (url === '/api/auth/native/register-completion') {
@@ -322,17 +328,56 @@ describe('transport native-auth (hotfix 403)', () => {
     expect(seen).toEqual(['/api/auth/native/restart', '/api/auth/native/bootstrap']);
   });
 
-  it('send-otp ditolak csrfFailed → bootstrap_failed (bukan unknown)', async () => {
+  it('send-otp ditolak csrfFailed → csrf_failed (bukan unknown)', async () => {
     const fake: MuseHttpTransport = async (req) => {
       if (req.path.endsWith('/restart')) {
-        return { status: 201, setCookies: ['hatch_native_auth_csrf=tok; Path=/'], text: '{}', json: { csrf_token: 'tok' } };
+        return { status: 201, setCookies: ['hatch_native_auth_csrf=cookie-tok; Path=/'], text: '{}', json: { csrf_token: 'body-tok' } };
       }
-      return { status: 403, setCookies: [], text: '', json: { type: 'csrfFailed', title: 'Request blocked', status: 403 } };
+      return { status: 403, setCookies: [], text: '', json: { type: 'csrfFailed', title: 'Request blocked', detail: 'Refresh the page and try again.', status: 403 } };
     };
     const auth = new MuseNativeAuth(fake);
     await auth.bootstrap();
-    await expect(auth.sendOtp('x@example.com')).rejects.toMatchObject({ code: 'bootstrap_failed' });
+    await expect(auth.sendOtp('x@example.com')).rejects.toMatchObject({ code: 'csrf_failed', upstream: { status: 403, type: 'csrfFailed' } });
     await expect(auth.sendOtp('x@example.com')).rejects.toBeInstanceOf(MuseOtpError);
+  });
+
+  it('token CSRF body restart tidak tertimpa cookie setelah send-otp', async () => {
+    const seenCsrf: (string | undefined)[] = [];
+    const logs: string[] = [];
+    const fake: MuseHttpTransport = async (req) => {
+      seenCsrf.push(req.headers?.['x-hatch-csrf-token']);
+      if (req.path.endsWith('/restart')) {
+        return { status: 201, setCookies: ['hatch_native_auth_csrf=cookie-tok; Path=/'], text: '{}', json: { csrf_token: 'body-tok' } };
+      }
+      if (req.path.endsWith('/send-otp')) {
+        return { status: 201, setCookies: ['hatch_native_auth_csrf=cookie-rotated; Path=/'], text: '{}', json: { registration_state: 'otp_sent' } };
+      }
+      return { status: 400, setCookies: [], text: '', json: { type: 'invalidCode', title: 'Kode tidak valid', detail: 'Kode tidak valid. Coba lagi.', status: 400 } };
+    };
+    const auth = new MuseNativeAuth(fake, { log: (m) => logs.push(m) });
+    await auth.bootstrap();
+    await auth.sendOtp('x@example.com');
+    await expect(auth.confirmOtp('000000')).rejects.toMatchObject({ code: 'otp_wrong', upstream: { status: 400, type: 'invalidCode' } });
+    expect(seenCsrf).toEqual([undefined, 'body-tok', 'body-tok']);
+    expect(logs.join('\n')).toContain('type=invalidCode');
+    expect(logs.join('\n')).not.toContain('000000');
+  });
+
+  it('confirm csrfFailed dengan detail generik tetap csrf_failed + tercatat di log', async () => {
+    const logs: string[] = [];
+    const fake: MuseHttpTransport = async (req) => {
+      if (req.path.endsWith('/restart')) {
+        return { status: 201, setCookies: ['hatch_native_auth_csrf=cookie-tok; Path=/'], text: '{}', json: { csrf_token: 'body-tok' } };
+      }
+      if (req.path.endsWith('/send-otp')) return { status: 201, setCookies: [], text: '{}', json: { registration_state: 'otp_sent' } };
+      return { status: 403, setCookies: [], text: '', json: { type: 'csrfFailed', title: 'Request blocked', detail: 'Refresh the page and try again.', status: 403 } };
+    };
+    const auth = new MuseNativeAuth(fake, { log: (m) => logs.push(m) });
+    await auth.bootstrap();
+    await auth.sendOtp('x@example.com');
+    await expect(auth.confirmOtp('123456')).rejects.toMatchObject({ code: 'csrf_failed', upstream: { status: 403, type: 'csrfFailed' } });
+    expect(logs.join('\n')).toContain('status=403 type=csrfFailed');
+    expect(logs.join('\n')).not.toContain('123456');
   });
 
   it('restart mati di stub → login OTP tetap jalan lewat fallback bootstrap', async () => {
@@ -354,6 +399,8 @@ describe('login OTP native', () => {
     const started = await otpStart(ownerToken, 'bung@example.com');
     expect(started.status).toBe(200);
     expect(started.json.pendingId).toBeTruthy();
+    expect(started.json.sentAt).toBeTruthy();
+    expect(Number.isNaN(Date.parse(started.json.sentAt!))).toBe(false);
     const confirmed = await otpConfirm(ownerToken, started.json.pendingId!, '123456');
     expect(confirmed.status).toBe(200);
     expect(confirmed.json.account?.status).toBe('connected');
@@ -378,6 +425,9 @@ describe('login OTP native', () => {
       const wrong = await otpConfirm(salahToken, pending2, '999999');
       expect(wrong.status).toBe(400);
       expect(wrong.json.code).toBe('otp_wrong');
+      expect(wrong.json.attemptsLeft).toBe(4 - i);
+      expect(wrong.json.upstreamType).toBe('invalidCode');
+      expect(wrong.json.error).toContain(`Sisa percobaan: ${4 - i}`);
     }
     const fifth = await otpConfirm(salahToken, pending2, '999999');
     expect(fifth.status).toBe(410);

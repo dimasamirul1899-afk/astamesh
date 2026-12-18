@@ -2032,6 +2032,7 @@ export class MuseSessionManager {
   async startOtpLogin(userId: string, email: string, opts: { accountId?: string; label?: string } = {}): Promise<{
     pendingId: string;
     expiresInSec: number;
+    sentAt: string;
     account: MuseAccountInfo;
   }> {
     const now = Date.now();
@@ -2054,7 +2055,7 @@ export class MuseSessionManager {
     }
     const row = (await this.ownedRow(account.id, userId));
     const { transport, close } = await this.museTransportFor(row);
-    const auth = new MuseNativeAuth(transport);
+    const auth = new MuseNativeAuth(transport, { log: this.log });
     try {
       await auth.bootstrap();
       await auth.sendOtp(email);
@@ -2078,7 +2079,7 @@ export class MuseSessionManager {
       closeTransport: close,
     });
     (await this.setStatus(account.id, 'connecting'));
-    return { pendingId, expiresInSec: Math.floor(ttlMs / 1000), account: (await this.getAccount(account.id, userId))! };
+    return { pendingId, expiresInSec: Math.floor(ttlMs / 1000), sentAt: nowIso(), account: (await this.getAccount(account.id, userId))! };
   }
 
   /**
@@ -2108,7 +2109,10 @@ export class MuseSessionManager {
           await cancel();
           throw new MuseOtpError('otp_expired', 'Kode salah 5 kali — sesi login dibatalkan. Kirim kode baru.');
         }
-        throw new MuseOtpError('otp_wrong', `${err.message} Sisa percobaan: ${5 - pending.attempts}.`);
+        throw new MuseOtpError('otp_wrong', `${err.message} Sisa percobaan: ${5 - pending.attempts}.`, {
+          upstream: err.upstream,
+          attemptsLeft: 5 - pending.attempts,
+        });
       }
       if (err instanceof MuseOtpError && err.code === 'profile_incomplete') {
         (await this.setStatus(pending.accountId, 'error', err.message));

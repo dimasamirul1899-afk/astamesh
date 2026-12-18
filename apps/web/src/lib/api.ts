@@ -103,11 +103,17 @@ export class ApiError extends Error {
   status?: number;
   /** Kode mesin dari engine (mis. otp_wrong) bila dikirim. */
   code?: string;
-  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, status?: number, code?: string) {
+  /** Sisa percobaan OTP dari engine bila dikirim. */
+  attemptsLeft?: number;
+  /** Tipe error upstream (mis. invalidCode) bila dikirim engine. */
+  upstreamType?: string | null;
+  constructor(message: string, errorId = `ERR-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, status?: number, code?: string, attemptsLeft?: number, upstreamType?: string | null) {
     super(message);
     this.errorId = errorId;
     this.status = status;
     this.code = code;
+    this.attemptsLeft = attemptsLeft;
+    this.upstreamType = upstreamType;
   }
 }
 
@@ -413,7 +419,7 @@ export interface AstaClient {
   deleteProxyProfile(id: string): Promise<void>;
   testProxyProfile(id: string): Promise<{ egressIp: string; elapsedMs: number }>;
   createMuseAccount(label: string, mode?: 'brain' | 'manual'): Promise<MuseAccount>;
-  startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; account: MuseAccount }>;
+  startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; sentAt: string | null; account: MuseAccount }>;
   confirmMuseOtp(pendingId: string, code: string): Promise<MuseAccount>;
   heartbeatMuseAccount(id: string): Promise<MuseAccount>;
   connectMuseAccount(id: string): Promise<MuseAccount>;
@@ -775,7 +781,14 @@ class EngineClient implements AstaClient {
       throw new ApiError(`Engine di ${this.cfg.baseUrl} tidak terjangkau. Periksa alamat dan jaringan.`);
     }
     const body = (await res.json().catch(() => ({}))) as Raw;
-    if (!res.ok) throw new ApiError(str(body.error) || `Engine menolak permintaan (${res.status}).`, undefined, res.status, typeof body.code === 'string' ? body.code : undefined);
+    if (!res.ok) throw new ApiError(
+      str(body.error) || `Engine menolak permintaan (${res.status}).`,
+      undefined,
+      res.status,
+      typeof body.code === 'string' ? body.code : undefined,
+      typeof body.attemptsLeft === 'number' ? body.attemptsLeft : undefined,
+      typeof body.upstreamType === 'string' || body.upstreamType === null ? body.upstreamType : undefined,
+    );
     return body as T;
   }
 
@@ -1587,12 +1600,12 @@ class EngineClient implements AstaClient {
     return this.mapMuseAccount(r.account);
   }
 
-  async startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; account: MuseAccount }> {
-    const r = await this.req<{ pendingId: string; expiresInSec: number; account: Raw }>('/api/muse-accounts/otp/start', {
+  async startMuseOtp(email: string, accountId?: string): Promise<{ pendingId: string; expiresInSec: number; sentAt: string | null; account: MuseAccount }> {
+    const r = await this.req<{ pendingId: string; expiresInSec: number; sentAt?: string; account: Raw }>('/api/muse-accounts/otp/start', {
       method: 'POST',
       body: JSON.stringify({ email, ...(accountId ? { accountId } : {}) }),
     });
-    return { pendingId: r.pendingId, expiresInSec: r.expiresInSec, account: this.mapMuseAccount(r.account) };
+    return { pendingId: r.pendingId, expiresInSec: r.expiresInSec, sentAt: typeof r.sentAt === 'string' ? r.sentAt : null, account: this.mapMuseAccount(r.account) };
   }
 
   async confirmMuseOtp(pendingId: string, code: string): Promise<MuseAccount> {
