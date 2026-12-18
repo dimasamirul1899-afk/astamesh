@@ -1,0 +1,45 @@
+-- Persisted commerce journals; no cascade deletes of financial history.
+CREATE TABLE IF NOT EXISTS skill_listings (
+ id TEXT PRIMARY KEY, seller_user_id TEXT NOT NULL REFERENCES users(id),
+ title TEXT NOT NULL, description TEXT NOT NULL, skill_md TEXT NOT NULL, skill_sha256 TEXT NOT NULL,
+ price_astac BIGINT NOT NULL CHECK (price_astac BETWEEN 100 AND 9007199254740991 AND price_astac = CAST(price_astac AS BIGINT)),
+ status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','unlisted','removed')),
+ sales_count BIGINT NOT NULL DEFAULT 0 CHECK (sales_count BETWEEN 0 AND 9007199254740991 AND sales_count = CAST(sales_count AS BIGINT)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS skill_purchases (
+ id TEXT PRIMARY KEY, listing_id TEXT NOT NULL REFERENCES skill_listings(id), buyer_user_id TEXT NOT NULL REFERENCES users(id),
+ price_astac BIGINT NOT NULL CHECK (price_astac BETWEEN 100 AND 9007199254740991 AND price_astac = CAST(price_astac AS BIGINT)), txid TEXT NOT NULL UNIQUE,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','refunded','failed')),
+ buyer_telegram_id TEXT, seller_telegram_id TEXT,
+ stage TEXT NOT NULL DEFAULT 'debit' CHECK (stage IN ('debit','sale','refund','done')), attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TEXT, last_error_code TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_purchases_completed ON skill_purchases(buyer_user_id,listing_id) WHERE status='completed';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_purchases_live ON skill_purchases(buyer_user_id,listing_id) WHERE status IN ('pending','completed');
+CREATE INDEX IF NOT EXISTS idx_skill_purchases_retry ON skill_purchases(status,next_retry_at,lease_until);
+CREATE TABLE IF NOT EXISTS mesh_wallets (
+ user_id TEXT PRIMARY KEY REFERENCES users(id), balance_astac BIGINT NOT NULL DEFAULT 0 CHECK (balance_astac BETWEEN 0 AND 9007199254740991 AND balance_astac = CAST(balance_astac AS BIGINT)),
+ frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0,1)),
+ merge_request_id TEXT UNIQUE, merge_amount_astac BIGINT CHECK (merge_amount_astac BETWEEN 0 AND 9007199254740991 AND merge_amount_astac = CAST(merge_amount_astac AS BIGINT)), merge_telegram_id TEXT,
+ merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none','pending','merged','error')), merge_error_code TEXT, merged_at TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS mesh_wallet_ledger (
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), delta_astac BIGINT NOT NULL CHECK (delta_astac BETWEEN -9007199254740991 AND 9007199254740991 AND delta_astac = CAST(delta_astac AS BIGINT)),
+ reason TEXT NOT NULL DEFAULT 'topup_settled' CHECK (reason IN ('topup_settled','merge_out')), ref TEXT NOT NULL UNIQUE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_wallet_ledger_user ON mesh_wallet_ledger(user_id,created_at);
+CREATE TABLE IF NOT EXISTS topup_invoices (
+ invoice_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 2000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), astac_amount BIGINT NOT NULL CHECK (astac_amount BETWEEN 100000 AND 9007199254740991 AND astac_amount = CAST(astac_amount AS BIGINT)),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','settled','expired','failed')),
+ credited_to TEXT CHECK (credited_to IN ('mesh','bot')), settled_at TEXT,
+ request_id TEXT UNIQUE, qr_string TEXT, qr_image_url TEXT, expires_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK (amount_rp <= 180143985094819 AND astac_amount = amount_rp * 50)
+);
+CREATE INDEX IF NOT EXISTS idx_topup_invoices_user ON topup_invoices(user_id,created_at);
+CREATE TABLE IF NOT EXISTS topup_requests (
+ request_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_request_id TEXT NOT NULL,
+ amount_rp BIGINT NOT NULL CHECK (amount_rp BETWEEN 2000 AND 9007199254740991 AND amount_rp = CAST(amount_rp AS BIGINT)), status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','failed')),
+ invoice_id TEXT REFERENCES topup_invoices(invoice_id), attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TEXT, last_error_code TEXT, lease_token TEXT, lease_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(user_id,client_request_id), CHECK (amount_rp <= 180143985094819)
+);
+CREATE INDEX IF NOT EXISTS idx_topup_requests_retry ON topup_requests(status,next_retry_at,lease_until);

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 import { hashPassword } from './passwords.js';
+import { migrateCommerce } from './commerce-schema.js';
 
 // Loaded via createRequire: Vite (vitest) cannot resolve the node:sqlite
 // builtin, while Node itself loads it natively.
@@ -144,6 +145,7 @@ export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db
   await db.exec('PRAGMA foreign_keys = ON;');
   await db.exec('PRAGMA busy_timeout = 5000;');
   await migrate(db, opts);
+  await migrateCommerce(db);
   return db;
 }
 
