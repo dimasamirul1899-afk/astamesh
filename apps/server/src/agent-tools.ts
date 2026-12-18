@@ -510,7 +510,7 @@ function readTextPrefix(path: string, maxBytes = 64 * 1024): string {
   }
 }
 
-export function buildDockerRunArgs(
+export function buildDockerCreateArgs(
   language: CodeLanguage,
   containerName: string,
   opts: { resourceLimits?: boolean } = {},
@@ -523,8 +523,10 @@ export function buildDockerRunArgs(
   const limits = opts.resourceLimits === false
     ? []
     : ['--memory', '256m', '--memory-swap', '256m', '--cpus', '0.5', '--pids-limit', '64'];
+  // create+start terpisah: batas 10 detik adalah waktu eksekusi kode,
+  // bukan waktu startup container di host yang sedang sibuk.
   return [
-    'run', '--rm', '-i',
+    'create', '-i',
     '--name', containerName,
     '--network', 'none',
     ...limits,
@@ -589,13 +591,13 @@ function runProcess(
 }
 
 async function defaultDockerAvailable(): Promise<boolean> {
-  const res = await runProcess('docker', ['version', '--format', '{{.Server.Version}}'], undefined, 5_000);
+  const res = await runProcess('docker', ['version', '--format', '{{.Server.Version}}'], undefined, 15_000);
   return !res.spawnError && res.exitCode === 0 && res.stdout.trim().length > 0;
 }
 
 async function ensureDockerImage(language: CodeLanguage): Promise<boolean> {
   const image = CODE_IMAGES[language];
-  const inspect = await runProcess('docker', ['image', 'inspect', image], undefined, 10_000);
+  const inspect = await runProcess('docker', ['image', 'inspect', image], undefined, 30_000);
   if (!inspect.spawnError && inspect.exitCode === 0) return true;
   const pull = await runProcess('docker', ['pull', image], undefined, 120_000);
   return !pull.spawnError && pull.exitCode === 0;
@@ -614,18 +616,24 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
       message: `image sandbox ${CODE_IMAGES[language]} tidak dapat disiapkan`,
     };
   }
-  const containerName = `astamesh-code-${randomUUID()}`;
-  let res = await runProcess('docker', buildDockerRunArgs(language, containerName), code, CODE_TIMEOUT_MS, () => {
-    void runProcess('docker', ['kill', containerName], undefined, 5_000);
-  });
+  let containerName = `astamesh-code-${randomUUID()}`;
+  let created = await runProcess('docker', buildDockerCreateArgs(language, containerName), undefined, 60_000);
   let reducedLimits = false;
-  if (res.exitCode === 125 && isDockerResourceLimitError(res.stderr)) {
+  if (created.exitCode === 125 && isDockerResourceLimitError(created.stderr)) {
     reducedLimits = true;
-    const retryName = `astamesh-code-${randomUUID()}`;
-    res = await runProcess('docker', buildDockerRunArgs(language, retryName, { resourceLimits: false }), code, CODE_TIMEOUT_MS, () => {
-      void runProcess('docker', ['kill', retryName], undefined, 5_000);
-    });
+    containerName = `astamesh-code-${randomUUID()}`;
+    created = await runProcess('docker', buildDockerCreateArgs(language, containerName, { resourceLimits: false }), undefined, 60_000);
   }
+  if (created.spawnError || created.exitCode !== 0) {
+    return {
+      status: 'error', exitCode: created.exitCode, stdout: '', stderr: created.stderr.slice(0, 500), truncated: false,
+      message: 'sandbox gagal dibuat di engine ini',
+    };
+  }
+  const res = await runProcess('docker', ['start', '-a', '-i', containerName], code, CODE_TIMEOUT_MS, () => {
+    void runProcess('docker', ['kill', containerName], undefined, 10_000);
+  });
+  void runProcess('docker', ['rm', '-f', containerName], undefined, 10_000);
   const combinedLength = res.stdout.length + res.stderr.length;
   let stdout = res.stdout;
   let stderr = res.stderr;

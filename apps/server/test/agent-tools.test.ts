@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, BrainContext, Message, Room } from '@astamesh/core';
 import {
   AgentToolsService,
-  buildDockerRunArgs,
+  buildDockerCreateArgs,
   buildPinnedLookup,
   consumeToolQuota,
   extractHtmlText,
@@ -305,17 +305,20 @@ describe('file tools', () => {
 
 describe('code.run', () => {
   it('argumen Docker mengunci jaringan, resource, dan filesystem', () => {
-    const args = buildDockerRunArgs('python', 'uji-sandbox');
+    const args = buildDockerCreateArgs('python', 'uji-sandbox');
+    // create terpisah dari start: batas 10 detik hanya waktu eksekusi.
+    expect(args[0]).toBe('create');
+    expect(args).not.toContain('--rm');
     expect(args).toEqual(expect.arrayContaining([
       '--network', 'none', '--memory', '256m', '--cpus', '0.5',
       '--pids-limit', '64', '--read-only', '--cap-drop', 'ALL',
       'python:3.12-alpine', 'python', '-',
     ]));
-    expect(buildDockerRunArgs('javascript', 'uji-sandbox')).toEqual(expect.arrayContaining(['node:22-alpine', 'node', '--input-type=module']));
+    expect(buildDockerCreateArgs('javascript', 'uji-sandbox')).toEqual(expect.arrayContaining(['node:22-alpine', 'node', '--input-type=module']));
   });
 
   it('fallback tanpa batas cgroup tetap mengunci jaringan dan filesystem', () => {
-    const args = buildDockerRunArgs('python', 'uji-sandbox', { resourceLimits: false });
+    const args = buildDockerCreateArgs('python', 'uji-sandbox', { resourceLimits: false });
     expect(args).toEqual(expect.arrayContaining(['--network', 'none', '--read-only', '--cap-drop', 'ALL', 'python:3.12-alpine']));
     expect(args).not.toContain('--cpus');
     expect(args).not.toContain('--memory');
