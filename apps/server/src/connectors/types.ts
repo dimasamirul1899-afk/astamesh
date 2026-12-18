@@ -9,5 +9,5 @@ export interface ConnectorSafe { id: string; workspaceId: string; userId: string
 export interface ConnectorDefinition { kind: ConnectorKind; label: string; description: string; credentials: readonly { key: string; label: string; secret: boolean; required: boolean }[]; capabilities: readonly string[]; }
 export interface AdapterResult { connected: boolean; summary: Record<string, unknown>; }
 export interface ConnectorAdapter { test(credentials: Credentials, config: Record<string, unknown>): Promise<AdapterResult>; sendTest?(credentials: Credentials, input: Record<string, string>): Promise<AdapterResult>; }
-export interface WhatsAppAdapter { start(id: string, sessionDir?: string): Promise<{ qr?: string; status: ConnectorStatus }>; logout(id: string): Promise<void>; sendTest(id: string, to: string, text: string): Promise<AdapterResult>; status(id: string): ConnectorStatus; }
+export interface WhatsAppAdapter { start(id: string, sessionDir?: string): Promise<{ qr?: string; status: ConnectorStatus }>; logout(id: string): Promise<void>; sendTest(id: string, to: string, text: string): Promise<AdapterResult>; status(id: string): ConnectorStatus; qr?(id: string): string | undefined; lastError?(id: string): string | null; restore?(ids: string[]): Promise<void>; }
 export interface ConnectorContext { db: Db; vault: Vault; }

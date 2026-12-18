@@ -177,6 +177,7 @@ export interface ConnectorRouteService {
   list(workspaceId: string, userId: string): Promise<unknown[]>;
   kinds(): unknown[];
   create(input: { workspaceId: string; userId: string; kind: ConnectorKind; label: string; credentials: Record<string, string> }): Promise<unknown>;
+  validate(kind: ConnectorKind, credentials: Record<string, string>): Promise<unknown>;
   get(id: string, workspaceId: string, userId: string): Promise<unknown | null>;
   delete(id: string, workspaceId: string, userId: string): Promise<boolean>;
   test(id: string, workspaceId: string, userId: string): Promise<unknown>;
@@ -310,6 +311,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
 
   app.get('/api/connectors', { preHandler: sessionOnly }, async (req) => ({ connectors: await connectorService.list(req.auth!.workspaceId, req.auth!.userId) }));
   app.get('/api/connectors/kinds', { preHandler: sessionOnly }, async () => ({ kinds: connectorService.kinds() }));
+  app.post('/api/connectors/validate', { preHandler: sessionOnly }, async (req, reply) => {
+    const input = connectorInput(req);
+    if (!input) return (await fail(reply, 400, 'payload connector tidak valid'));
+    try {
+      return (await reply.send(await connectorService.validate(input.kind, input.credentials)));
+    } catch (error) {
+      return (await fail(reply, 400, error instanceof Error ? error.message.replace(/token|key|secret/gi, 'credential') : 'payload connector tidak valid'));
+    }
+  });
   app.post('/api/connectors', { preHandler: sessionOnly }, async (req, reply) => {
     const input = connectorInput(req);
     if (!input) return (await fail(reply, 400, 'payload connector tidak valid'));
@@ -342,8 +352,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
   app.post('/api/connectors/:id/whatsapp/send-test', { preHandler: sessionOnly }, async (req, reply) => {
     const owned = await ownedConnector(req) as { kind?: string } | null; if (!owned) return (await fail(reply, 404, 'connector tidak ditemukan')); if (owned.kind !== 'whatsapp') return (await fail(reply, 400, 'aksi WhatsApp hanya tersedia untuk connector WhatsApp'));
-    const body = connectorBody(req); const to = connectorString(body, 'to'); const text = connectorString(body, 'text');
-    if (!to || !text) return (await fail(reply, 400, 'nomor dan pesan wajib diisi'));
+    const body = connectorBody(req); const to = connectorString(body, 'to') ?? ''; const text = connectorString(body, 'text');
+    if (!text) return (await fail(reply, 400, 'pesan wajib diisi'));
     return (await reply.send(await connectorService.whatsappSendTest((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string], { to, text })));
   });
   app.post('/api/connectors/:id/send-test', { preHandler: sessionOnly }, async (req, reply) => {

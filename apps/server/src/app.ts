@@ -17,7 +17,7 @@ import { ConnectorService } from './connectors/service.js';
 import { ConnectorStore } from './connectors/store.js';
 import { CONNECTOR_KINDS } from './connectors/registry.js';
 import { createHttpAdapters } from './connectors/adapters/http.js';
-import { StubWhatsAppAdapter } from './connectors/adapters/whatsapp.js';
+import { BaileysWhatsAppAdapter } from './connectors/adapters/baileys.js';
 import { MediaService } from './media.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
@@ -268,13 +268,19 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.setAttachmentsRoot(attachmentsDir);
   media.start();
   const connectorStore = new ConnectorStore(db);
-  const connectorSessionDir = opts.connectorSessionDir ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR ?? join(process.env.TEMP ?? process.env.TMPDIR ?? '.', 'astamesh-connector-sessions');
+  const connectorSessionDir = opts.connectorSessionDir
+    ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR
+    ?? (opts.dbPath === ':memory:'
+      ? join(process.env.TEMP ?? process.env.TMPDIR ?? '.', 'astamesh-connector-sessions')
+      : join(dirname(opts.dbPath), 'connector-sessions'));
   mkdirSync(connectorSessionDir, { recursive: true });
-  const whatsapp = new StubWhatsAppAdapter(connectorSessionDir);
+  const whatsapp = new BaileysWhatsAppAdapter(connectorSessionDir, vault);
   const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp, sessionDir: connectorSessionDir });
+  void connectorCore.restoreWhatsApp().catch(() => undefined);
   const connectorService: ConnectorRouteService = opts.connectorService ?? {
     list: (w, u) => connectorCore.list(w, u),
     kinds: () => Object.values(CONNECTOR_KINDS),
+    validate: (kind, credentials) => connectorCore.validate(kind, credentials),
     create: input => connectorCore.create(input),
     get: (id, w, u) => connectorCore.get(id, w, u),
     delete: (id, w, u) => connectorCore.delete(id, w, u),
