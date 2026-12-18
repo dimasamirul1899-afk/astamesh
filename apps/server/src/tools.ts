@@ -19,6 +19,7 @@ import { writeContextItem, searchMemory, isPrivateRoom, memoryScopesFor } from '
 import { requestApproval } from './approvals.js';
 import { addEvidence, createTask, DomainError, getTask } from './tasks.js';
 import { getAgentByHandle, getAgentInWorkspace, getMember, insertMessage } from './store.js';
+import { AgentToolsService } from './agent-tools.js';
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
@@ -169,9 +170,69 @@ export const TOOL_SPECS: ToolSpec[] = [
       required: ['prompt'],
     },
   },
+  {
+    name: 'web.search',
+    description: 'Cari informasi terkini di web (DuckDuckGo). Kembalikan maks 8 hasil berisi judul, URL, dan cuplikan. Kuota 30/hari per pengguna.',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'web.fetch',
+    description: 'Ambil dan ekstrak teks halaman http/https publik (maks 8.000 karakter). Alamat privat/internal ditolak. Kuota 60/hari per pengguna.',
+    parameters: {
+      type: 'object',
+      properties: { url: { type: 'string' } },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'file.list',
+    description: 'Daftar maks 50 lampiran terbaru di workspace ini (id, nama, jenis, ukuran). Kuota file gabungan 100/hari per pengguna.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'file.read',
+    description: 'Baca isi berkas teks lampiran workspace ini berdasarkan attachmentId (maks 8.000 karakter); berkas biner hanya metadata. Kuota file gabungan 100/hari per pengguna.',
+    parameters: {
+      type: 'object',
+      properties: { attachmentId: { type: 'string' } },
+      required: ['attachmentId'],
+    },
+  },
+  {
+    name: 'code.run',
+    description: 'Jalankan kode Python atau JavaScript di sandbox Docker tanpa jaringan (batas 10 detik, output maks 8.000 karakter). Kuota 20/hari per pengguna.',
+    parameters: {
+      type: 'object',
+      properties: {
+        language: { type: 'string', enum: ['python', 'javascript'] },
+        code: { type: 'string' },
+      },
+      required: ['language', 'code'],
+    },
+  },
 ];
 
-const MEDIA_TOOLS = new Set(['media.image', 'media.voice', 'media.video']);
+const CAPABILITY_TOOLS: Record<string, 'media' | 'web' | 'files' | 'code'> = {
+  'media.image': 'media',
+  'media.voice': 'media',
+  'media.video': 'media',
+  'web.search': 'web',
+  'web.fetch': 'web',
+  'file.list': 'files',
+  'file.read': 'files',
+  'code.run': 'code',
+};
+
+const CAPABILITY_LABELS: Record<string, string> = {
+  media: 'media',
+  web: 'web',
+  files: 'file',
+  code: 'kode',
+};
 
 const MIN_LEVEL: Record<string, number> = {
   'room.post': 1,
@@ -187,6 +248,11 @@ const MIN_LEVEL: Record<string, number> = {
   'media.image': 3,
   'media.voice': 3,
   'media.video': 3,
+  'web.search': 2,
+  'web.fetch': 2,
+  'file.list': 2,
+  'file.read': 2,
+  'code.run': 3,
 };
 
 export interface ToolHost {
@@ -213,19 +279,30 @@ export interface ToolHost {
 }
 
 export class ToolGateway {
+  private readonly agentTools: AgentToolsService;
+
   constructor(
     private db: Db,
     private emit: (ev: ClientEvent) => void,
     private host: ToolHost,
-  ) {}
+    agentTools?: AgentToolsService,
+  ) {
+    this.agentTools = agentTools ?? new AgentToolsService(db);
+  }
+
+  setAttachmentsRoot(root: string | null): void {
+    this.agentTools.setAttachmentsRoot(root);
+  }
 
   specsFor(agent: Agent): ToolSpec[] {
+    if (agent.card.capabilities.tools === false) return [];
     const whitelist = Array.isArray(agent.brainConfig.tools)
       ? (agent.brainConfig.tools as string[])
       : null;
     return TOOL_SPECS.filter((t) => {
       if (whitelist && !whitelist.includes(t.name)) return false;
-      if (MEDIA_TOOLS.has(t.name) && agent.card.capabilities.media !== true) return false;
+      const capability = CAPABILITY_TOOLS[t.name];
+      if (capability && agent.card.capabilities[capability] !== true) return false;
       return agent.permissionLevel >= (MIN_LEVEL[t.name] ?? 99);
     });
   }
@@ -250,8 +327,12 @@ export class ToolGateway {
     if (whitelist && !whitelist.includes(name)) {
       return { ok: false, error: `tool ${name} tidak diizinkan untuk agent ini` };
     }
-    if (MEDIA_TOOLS.has(name) && agent.card.capabilities.media !== true) {
-      return { ok: false, error: 'kapabilitas media agent ini mati — aktifkan di detail agent' };
+    if (agent.card.capabilities.tools === false) {
+      return { ok: false, error: 'kapabilitas tools agent ini mati — aktifkan di detail agent' };
+    }
+    const capability = CAPABILITY_TOOLS[name];
+    if (capability && agent.card.capabilities[capability] !== true) {
+      return { ok: false, error: `kapabilitas ${CAPABILITY_LABELS[capability]} agent ini mati — aktifkan di detail agent` };
     }
 
     try {
@@ -276,6 +357,12 @@ export class ToolGateway {
           const msg = await this.host.postAgentMessage(room.id, agent.id, text);
           return { ok: true, result: { messageId: msg.id, seq: msg.seq } };
         }
+        case 'web.search':
+        case 'web.fetch':
+        case 'file.list':
+        case 'file.read':
+        case 'code.run':
+          return await this.agentTools.execute(agent, room, name, args);
         case 'media.image':
         case 'media.voice':
         case 'media.video': {

@@ -35,6 +35,12 @@ export interface AgentCardCapabilities {
   memory: boolean;
   /** Boleh memakai tool generate media (media.image/voice/video). Default mati. */
   media?: boolean;
+  /** Boleh memakai web.search/web.fetch. Default mati. */
+  web?: boolean;
+  /** Boleh memakai file.list/file.read atas lampiran workspace. Default mati. */
+  files?: boolean;
+  /** Boleh memakai code.run di sandbox Docker. Default mati. */
+  code?: boolean;
   pushNotifications?: boolean;
 }
 

@@ -75,6 +75,9 @@ export const agentCardSchema = z.object({
       handoff: z.boolean().default(true),
       memory: z.boolean().default(true),
       media: z.boolean().optional(),
+      web: z.boolean().optional(),
+      files: z.boolean().optional(),
+      code: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
     })
     .default({ streaming: true, tools: true, handoff: true, memory: true }),

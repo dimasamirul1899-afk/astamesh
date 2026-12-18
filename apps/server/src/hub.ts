@@ -119,6 +119,7 @@ export class Hub implements ToolHost {
 
   setAttachmentsRoot(root: string): void {
     this.attachmentsRoot = root;
+    this.tools.setAttachmentsRoot(root);
   }
 
   async generateMedia(agent: Agent, room: Room, kind: MediaKind, prompt: string): Promise<GenerateResult> {

@@ -753,6 +753,16 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE INDEX IF NOT EXISTS idx_attachments_ws ON attachments(workspace_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_attachments_room ON attachments(room_id);
 
+-- Kuota harian tools agent (v0.19.0): per pengguna, tanggal WIB (Asia/Jakarta).
+CREATE TABLE IF NOT EXISTS tool_usage_daily (
+  user_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, date, tool)
+);
+
 -- Konfigurasi provider media per-workspace (v0.18.0). API key TIDAK di sini:
 -- key tinggal di vault (secrets, nama media:<workspaceId>:api_key).
 CREATE TABLE IF NOT EXISTS media_providers (
