@@ -12,7 +12,12 @@ import { MuseSessionManager } from './muse-accounts.js';
 import { RemoteLoginManager } from './muse-remote-login.js';
 import { GeminiCliService } from './gemini-cli.js';
 import { GeminiAccountsManager } from './gemini-accounts.js';
-import { registerRoutes } from './routes.js';
+import { registerRoutes, type ConnectorRouteService } from './routes.js';
+import { ConnectorService } from './connectors/service.js';
+import { ConnectorStore } from './connectors/store.js';
+import { CONNECTOR_KINDS } from './connectors/registry.js';
+import { createHttpAdapters } from './connectors/adapters/http.js';
+import { StubWhatsAppAdapter } from './connectors/adapters/whatsapp.js';
 import { MediaService } from './media.js';
 import { createTurnstile, type Turnstile } from './turnstile.js';
 import { createGoogleAuth, type GoogleAuthOptions, type GoogleAuthService } from './google-auth.js';
@@ -23,7 +28,7 @@ import { createEventBus, type EventBus } from './event-bus.js';
 import { RateLimiters, type RateLimitOptions } from './rate-limit.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -111,6 +116,9 @@ export interface AppOptions {
   attachmentsDir?: string;
   /** Agent gratis ASTAC: opsi bot/kunci operator; bawaan membaca env. */
   astac?: AstacServiceOptions;
+  connectorService?: ConnectorRouteService;
+  /** Encrypted connector session artifacts; must resolve outside the repository. */
+  connectorSessionDir?: string;
 }
 
 export interface BuiltApp {
@@ -259,7 +267,24 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.attachMedia(media);
   hub.setAttachmentsRoot(attachmentsDir);
   media.start();
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters }));
+  const connectorStore = new ConnectorStore(db);
+  const connectorSessionDir = opts.connectorSessionDir ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR ?? join(dirname(opts.dbPath === ':memory:' ? (process.env.TEMP ?? process.env.TMPDIR ?? '.') : opts.dbPath), 'connector-sessions');
+  mkdirSync(connectorSessionDir, { recursive: true });
+  const connectorCore = new ConnectorService(connectorStore, vault, { adapters: createHttpAdapters(), whatsapp: new StubWhatsAppAdapter() });
+  const whatsapp = new StubWhatsAppAdapter();
+  const connectorService: ConnectorRouteService = opts.connectorService ?? {
+    list: (w, u) => connectorCore.list(w, u),
+    kinds: () => Object.values(CONNECTOR_KINDS),
+    create: input => connectorCore.create(input),
+    get: (id, w, u) => connectorCore.get(id, w, u),
+    delete: async (id, w, u) => { const row = await connectorCore.get(id, w, u); if (!row) return false; await connectorStore.delete(id); return true; },
+    test: (id, w, u) => connectorCore.test(id, w, u),
+    whatsappStart: async (id, w, u) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; return whatsapp.start(id); },
+    whatsappLogout: async (id, w, u) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; await whatsapp.logout(id); return { status: 'disconnected' }; },
+    whatsappSendTest: async (id, w, u, input) => { if (!await connectorCore.get(id, w, u)) return { error: 'Connector tidak ditemukan' }; return whatsapp.sendTest(id, input.to, input.text); },
+    sendTest: async () => ({ connected: false, error: 'send-test hanya tersedia untuk Telegram' }),
+  };
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {

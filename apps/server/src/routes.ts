@@ -170,6 +170,21 @@ import {
   type MediaService,
 } from './media.js';
 import { PIPER_VOICES } from './tts.js';
+import { CONNECTOR_KINDS } from './connectors/registry.js';
+import type { ConnectorKind } from './connectors/types.js';
+
+export interface ConnectorRouteService {
+  list(workspaceId: string, userId: string): Promise<unknown[]>;
+  kinds(): unknown[];
+  create(input: { workspaceId: string; userId: string; kind: ConnectorKind; label: string; credentials: Record<string, string> }): Promise<unknown>;
+  get(id: string, workspaceId: string, userId: string): Promise<unknown | null>;
+  delete(id: string, workspaceId: string, userId: string): Promise<boolean>;
+  test(id: string, workspaceId: string, userId: string): Promise<unknown>;
+  whatsappStart(id: string, workspaceId: string, userId: string): Promise<unknown>;
+  whatsappLogout(id: string, workspaceId: string, userId: string): Promise<unknown>;
+  whatsappSendTest(id: string, workspaceId: string, userId: string, input: { to: string; text: string }): Promise<unknown>;
+  sendTest(id: string, workspaceId: string, userId: string, input: { chatId: string; text: string }): Promise<unknown>;
+}
 
 export interface RouteDeps {
   db: Db;
@@ -191,6 +206,7 @@ export interface RouteDeps {
   marketplace: MarketplaceService;
   wallet: WalletService;
   rateLimiters: RateLimiters;
+  connectorService: ConnectorRouteService;
 }
 
 declare module 'fastify' {
@@ -208,7 +224,7 @@ async function zodFail(reply: FastifyReply, issues: { path: (string | number)[];
 }
 
 export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Promise<void> {
-  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, astac, rateLimiters } = deps;
+  const { db, vault, hub, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, astac, rateLimiters, connectorService } = deps;
 
   /** Batas laju permintaan auth per IP (di atas lockout kegagalan). */
   const authRateGuard = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -274,6 +290,63 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   registerWalletRoutes(app, { wallet: deps.wallet, sessionOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()) });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
+
+  // ---- connectors: creator-scoped, secret-safe API ----
+  const connectorOwner = (req: FastifyRequest) => ({ workspaceId: req.auth!.workspaceId, userId: req.auth!.userId });
+  const connectorBody = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
+  const connectorString = (body: Record<string, unknown>, key: string) => typeof body[key] === 'string' ? body[key] as string : undefined;
+  const connectorInput = (req: FastifyRequest) => {
+    const body = connectorBody(req);
+    const kind = connectorString(body, 'kind');
+    const label = connectorString(body, 'label');
+    const credentials = body.credentials;
+    if (!kind || !Object.hasOwn(CONNECTOR_KINDS, kind) || !label || !credentials || typeof credentials !== 'object' || Array.isArray(credentials)) return null;
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(credentials)) if (typeof value === 'string') clean[key] = value;
+    return { kind: kind as ConnectorKind, label, credentials: clean };
+  };
+  const ownedConnector = async (req: FastifyRequest) => connectorService.get((req.params as { id: string }).id, req.auth!.workspaceId, req.auth!.userId);
+
+  app.get('/api/connectors', { preHandler: sessionOnly }, async (req) => ({ connectors: await connectorService.list(req.auth!.workspaceId, req.auth!.userId) }));
+  app.get('/api/connectors/kinds', { preHandler: sessionOnly }, async () => ({ kinds: connectorService.kinds() }));
+  app.post('/api/connectors', { preHandler: sessionOnly }, async (req, reply) => {
+    const input = connectorInput(req);
+    if (!input) return (await fail(reply, 400, 'payload connector tidak valid'));
+    try {
+      return (await reply.code(201).send(await connectorService.create({ ...input, ...connectorOwner(req) })));
+    } catch (error) {
+      return (await fail(reply, 400, error instanceof Error ? error.message.replace(/token|key|secret/gi, 'credential') : 'payload connector tidak valid'));
+    }
+  });
+  app.delete('/api/connectors/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    if (!(await connectorService.delete((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string]))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    return (await reply.code(204).send());
+  });
+  app.post('/api/connectors/:id/test', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    return (await reply.send(await connectorService.test((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
+  });
+  app.post('/api/connectors/:id/whatsapp/start', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    return (await reply.send(await connectorService.whatsappStart((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
+  });
+  app.post('/api/connectors/:id/whatsapp/logout', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    return (await reply.send(await connectorService.whatsappLogout((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string])));
+  });
+  app.post('/api/connectors/:id/whatsapp/send-test', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const body = connectorBody(req); const to = connectorString(body, 'to'); const text = connectorString(body, 'text');
+    if (!to || !text) return (await fail(reply, 400, 'nomor dan pesan wajib diisi'));
+    return (await reply.send(await connectorService.whatsappSendTest((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string], { to, text })));
+  });
+  app.post('/api/connectors/:id/send-test', { preHandler: sessionOnly }, async (req, reply) => {
+    if (!(await ownedConnector(req))) return (await fail(reply, 404, 'connector tidak ditemukan'));
+    const body = connectorBody(req); const chatId = connectorString(body, 'chatId'); const text = connectorString(body, 'text');
+    if (!chatId || !text) return (await fail(reply, 400, 'chatId dan pesan wajib diisi'));
+    return (await reply.send(await connectorService.sendTest((req.params as { id: string }).id, ...Object.values(connectorOwner(req)) as [string, string], { chatId, text })));
+  });
 
   // Workspace-scoped lookups: foreign ids resolve to null → 404 (no leak).
   const roomInWs = async (req: FastifyRequest, id: string): Promise<Room | null> =>
