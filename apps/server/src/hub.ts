@@ -13,6 +13,7 @@ import {
   type MessageKind,
   type Part,
   type Room,
+  type RoomMember,
   type Task,
   type TokenUsage,
 } from '@astamesh/core';
@@ -25,7 +26,7 @@ import type { MuseSessionManager } from './muse-accounts.js';
 import type { GeminiCliService } from './gemini-cli.js';
 import type { GeminiAccountsManager } from './gemini-accounts.js';
 import type { AstacService } from './astac-link.js';
-import { estimateTokens, quotaExhausted, release, reserve, settle } from './budget.js';
+import { estimateTokens, quotaExhaustedMany, release, reserve, settle } from './budget.js';
 import { recordAgentUsage, splitUsage } from './agent-usage.js';
 import { buildBrainMemory, isPrivateRoom, writeContextItem } from './memory.js';
 import {
@@ -50,19 +51,17 @@ import {
   verifyTask,
 } from './tasks.js';
 import {
-  activeHandoffTargets,
   getAgent,
   getMessage,
   getMessageByClientId,
   getRoom,
   insertMessage,
   insertMessageTx,
-  listAgentsByIds,
-  listMembers,
+  listMembersWithAgents,
   recordRouting,
   roomHistory,
+  routingInputs,
   setAgentStatus,
-  threadParticipants,
   updateAdmission,
   USER_AGENT_ID,
 } from './store.js';
@@ -285,16 +284,26 @@ export class Hub implements ToolHost {
     return (await this.bus?.presenceUserIds()) ?? new Set<string>();
   }
 
-  async postMessage(roomId: string, senderId: string, input: PostMessageInput): Promise<Message> {
-    const room = (await this.room(roomId));
+  async postMessage(
+    roomId: string,
+    senderId: string,
+    input: PostMessageInput,
+    opts: { room?: Room; senderKind?: Agent['kind'] } = {},
+  ): Promise<Message> {
+    // Pemanggil yang sudah memuat room (rute HTTP/WS) meneruskannya
+    // agar hub tidak membaca ulang; room yang diteruskan juga mengisi
+    // cache ruang hub.
+    const room = opts.room ?? (await this.room(roomId));
     if (!room) throw new Error('room tidak ditemukan');
+    if (opts.room) this.roomCache.set(roomId, { room, at: Date.now() });
+    // Jenis pengirim: sesi pengguna selalu agen manusia; pemanggil
+    // yang tahu meneruskannya agar tidak ada getAgent per pesan.
+    let senderKind = opts.senderKind;
+    if (!senderKind) senderKind = (await getAgent(this.db, senderId))?.kind;
     // DM hanya antar manusia: agen (termasuk lewat tool) tidak pernah
     // menulis ke ruang DM.
-    if (room.kind === 'dm') {
-      const senderAgent = (await getAgent(this.db, senderId));
-      if (!senderAgent || senderAgent.kind !== 'human') {
-        throw new DomainError('agent tidak ikut di ruang DM', 403);
-      }
+    if (room.kind === 'dm' && senderKind !== 'human') {
+      throw new DomainError('agent tidak ikut di ruang DM', 403);
     }
     const parts: Part[] =
       input.parts && input.parts.length > 0
@@ -338,8 +347,7 @@ export class Hub implements ToolHost {
         }));
     (await this.emit({ type: 'message.created', roomId, message: msg }));
 
-    const sender = (await getAgent(this.db, senderId));
-    if (sender?.kind === 'human') {
+    if (senderKind === 'human') {
       const r = (await this.rt(roomId));
       r.stretchRuns = 0;
       r.stretchId = msg.stretchId;
@@ -465,8 +473,7 @@ export class Hub implements ToolHost {
       return;
     }
 
-    const members = (await listMembers(this.db, msg.roomId));
-    const memberAgents = await listAgentsByIds(this.db, members.map((m) => m.agentId));
+    const { members, memberAgents } = await listMembersWithAgents(this.db, msg.roomId);
     const routerMembers = members
       .filter((m) => !m.paused) // B12: agen dijeda tidak dipilih router
       .map((m) => {
@@ -492,10 +499,9 @@ export class Hub implements ToolHost {
         ? routerMembers.filter((m) => audience.includes(m.agentId) || m.agentId === msg.senderId)
         : routerMembers;
 
-    const [replyToSenderId, handoffTargets, participants] = await Promise.all([
+    const [replyToSenderId, { participants, handoffTargets }] = await Promise.all([
       msg.replyTo ? getMessage(this.db, msg.replyTo).then((m) => m?.senderId ?? null) : Promise.resolve(null),
-      activeHandoffTargets(this.db, msg.roomId),
-      threadParticipants(this.db, msg.stretchId),
+      routingInputs(this.db, msg.roomId, msg.stretchId),
     ]);
     const out = selectSpeakers({
       message: msg,
@@ -526,17 +532,20 @@ export class Hub implements ToolHost {
 
     // Run chosen agents; on pass/error/quota, fall through to next candidates.
     const queue = [...chosen, ...out.candidates.map((c) => c.agentId).filter((id) => !chosen.includes(id))];
+    // Kuota seluruh antrean dalam satu query; agen kandidat diambil
+    // dari memberAgents yang sudah dimuat (tanpa getAgent ulang).
+    const exhausted = await quotaExhaustedMany(this.db, queue);
     let runs = 0;
     for (const agentId of queue) {
       if (r.stopRequested) break;
       if (runs >= MAX_SPEAKERS) break;
-      const agent = (await getAgent(this.db, agentId));
+      const agent = memberAgents.get(agentId) ?? (await getAgent(this.db, agentId));
       if (!agent || agent.kind === 'human') continue;
-      if ((await quotaExhausted(this.db, agentId))) {
+      if (exhausted.get(agentId)) {
         (await updateAdmission(this.db, msg.id, agentId, 'skip', 'quota_exhausted'));
         continue;
       }
-      const outcome = await this.runAgent(room, agent, msg);
+      const outcome = await this.runAgent(room, agent, msg, { members, memberAgents });
       if (outcome === 'replied') {
         runs++;
         r.consecutiveErrors = 0;
@@ -584,8 +593,11 @@ export class Hub implements ToolHost {
     room: Room,
     agent: Agent,
     trigger: Message,
+    passed?: { members: RoomMember[]; memberAgents: Map<string, Agent> },
   ): Promise<'replied' | 'pass' | 'error' | string> {
-    const handoff = (await getHandoffByMessage(this.db, trigger.id));
+    // Baris handoff hanya lahir untuk pesan kind 'handoff'
+    // (writeHandoff); pemicu chat tidak perlu query handoff.
+    const handoff = trigger.kind === 'handoff' ? (await getHandoffByMessage(this.db, trigger.id)) : null;
     const isHandoffTarget = handoff && handoff.toAgent === agent.id;
     if (isHandoffTarget && (handoff.status === 'stored' || handoff.status === 'delivered')) {
       (await setHandoffStatus(this.db, handoff.id, 'acknowledged'));
@@ -633,7 +645,7 @@ export class Hub implements ToolHost {
         }));
 
     const estIn = estimateTokens((await history.map((m) => messageText(m)).join('\n')));
-    const reserveId = (await reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024));
+    const reserveId = (await reserve(this.db, agent.id, room.id, trigger.taskId, estIn, 1024, agent.workspaceId));
 
     (await setAgentStatus(this.db, agent.id, 'busy'));
     (await this.emit({ type: 'agent.status', agentId: agent.id, status: 'busy' }));
@@ -656,10 +668,11 @@ export class Hub implements ToolHost {
     };
 
     try {
-      const roomMembers = await listMembers(this.db, room.id);
-      const agentsById = await listAgentsByIds(this.db, roomMembers.map((mm) => mm.agentId));
-      const members = roomMembers
-        .map((mm) => agentsById.get(mm.agentId))
+      // Anggota dari routing diteruskan agar tidak dimuat ulang;
+      // fallback query hanya bila pemanggil tidak meneruskannya.
+      const loaded = passed ?? (await listMembersWithAgents(this.db, room.id));
+      const members = loaded.members
+        .map((mm) => loaded.memberAgents.get(mm.agentId))
         .filter((a): a is Agent => !!a)
         .map((a) => ({ handle: a.handle, displayName: a.displayName, kind: a.kind, id: a.id }));
       const attachments = this.attachmentsRoot
@@ -721,7 +734,7 @@ export class Hub implements ToolHost {
     (await this.emit({ type: 'agent.status', agentId: agent.id, status: 'online' }));
 
     if (outcome === 'error') {
-      (await release(this.db, reserveId, agent.id, room.id));
+      (await release(this.db, reserveId, agent.id, room.id, agent.workspaceId));
       // A run canceled for agent deletion ends quietly — the deletion
       // flow posts its own system notes.
       if (stopped || rtRoom.stopRequested) {
@@ -754,10 +767,10 @@ export class Hub implements ToolHost {
     if (outcome === 'pass') {
       if (usage) {
         // The provider still burned tokens for this run: settle + record.
-        (await settle(this.db, reserveId, agent.id, room.id, trigger.taskId, split.tokensIn + split.estTokensIn, split.tokensOut + split.estTokensOut));
+        (await settle(this.db, reserveId, agent.id, room.id, trigger.taskId, split.tokensIn + split.estTokensIn, split.tokensOut + split.estTokensOut, agent.workspaceId));
         (await recordUsage());
       } else {
-        (await release(this.db, reserveId, agent.id, room.id));
+        (await release(this.db, reserveId, agent.id, room.id, agent.workspaceId));
       }
       // Audit record, rendered compactly by clients; audience [] keeps it
       // out of routing so a pass never triggers the next agent by itself.
@@ -791,6 +804,7 @@ export class Hub implements ToolHost {
             trigger.taskId,
             split.tokensIn + split.estTokensIn,
             split.tokensOut + split.estTokensOut,
+            agent.workspaceId,
           ));
     (await recordUsage());
 

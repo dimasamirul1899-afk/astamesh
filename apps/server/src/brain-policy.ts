@@ -54,14 +54,16 @@ export async function brainConfigPolicyError(
   brainType: string,
   cfg: Record<string, unknown>,
 ): Promise<string | null> {
-  const owner = (await isEngineOwnerUserId(db, userId));
+  // Status pemilik engine hanya menentukan brain cli/gemini-cli;
+  // brain lain tidak membayar query users per run untuk itu.
   if (brainType === 'cli') {
-    if (!owner) {
+    if (!(await isEngineOwnerUserId(db, userId))) {
       return 'brain cli hanya untuk pemilik engine karena menjalankan program di host engine';
     }
     return null;
   }
   if (brainType === 'gemini-cli') {
+    const owner = (await isEngineOwnerUserId(db, userId));
     if (!owner) {
       if (typeof cfg.command === 'string' && cfg.command.trim()) {
         return 'brain Gemini CLI: command hanya dapat diatur pemilik engine';

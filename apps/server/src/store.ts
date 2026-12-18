@@ -387,6 +387,32 @@ export async function listMembers(db: Db, roomId: string): Promise<RoomMember[]>
   ).map(rowToMember);
 }
 
+/**
+ * Anggota ruang + agennya dalam satu query JOIN (jalur panas routing:
+ * menggantikan pasangan listMembers + listAgentsByIds). Member yang
+ * agennya sudah tidak ada tetap muncul di members tetapi tidak di
+ * memberAgents, sama seperti perilaku dua query sebelumnya.
+ */
+export async function listMembersWithAgents(
+  db: Db,
+  roomId: string,
+): Promise<{ members: RoomMember[]; memberAgents: Map<string, Agent> }> {
+  const rows = (await db.all(
+    'SELECT m.*, a.* FROM room_members m LEFT JOIN agents a ON a.id = m.agent_id WHERE m.room_id = ? ORDER BY m.joined_at',
+    [roomId],
+  )) as Record<string, unknown>[];
+  const members: RoomMember[] = [];
+  const memberAgents = new Map<string, Agent>();
+  for (const row of rows) {
+    members.push(rowToMember(row));
+    if (row.id) {
+      const agent = rowToAgent(row);
+      memberAgents.set(agent.id, agent);
+    }
+  }
+  return { members, memberAgents };
+}
+
 export async function removeMember(db: Db, roomId: string, agentId: string): Promise<boolean> {
   const res = (await db.run('DELETE FROM room_members WHERE room_id = ? AND agent_id = ?', [roomId, agentId]));
   return Number(res.changes) > 0;
@@ -551,6 +577,32 @@ export async function activeHandoffTargets(db: Db, roomId: string): Promise<stri
   return rows.map((r) => r.t);
 }
 
+/**
+ * Masukan routing per pesan dalam satu query UNION: peserta stretch
+ * (threadParticipants) + target handoff aktif (activeHandoffTargets).
+ */
+export async function routingInputs(
+  db: Db,
+  roomId: string,
+  stretchId: string | null,
+): Promise<{ participants: string[]; handoffTargets: string[] }> {
+  const rows = (await db.all(
+    `SELECT sender_id AS v, 'p' AS k FROM messages WHERE stretch_id = ?
+     UNION
+     SELECT h.to_agent AS v, 't' AS k FROM handoffs h
+       JOIN messages m ON m.id = h.message_id
+       WHERE m.room_id = ? AND h.status IN ('stored','delivered','acknowledged')`,
+    [stretchId ?? '', roomId],
+  )) as { v: string; k: string }[];
+  const participants: string[] = [];
+  const handoffTargets: string[] = [];
+  for (const r of rows) {
+    if (r.k === 'p') participants.push(String(r.v));
+    else handoffTargets.push(String(r.v));
+  }
+  return { participants, handoffTargets };
+}
+
 export async function recordRouting(
   db: Db,
   messageId: string,
@@ -559,14 +611,28 @@ export async function recordRouting(
   policyVersion: string,
   admissions: { agentId: string; decision: string; reason: string }[],
 ): Promise<void> {
-  (await tx(db, async () => {
-        (await (await db.run(`INSERT INTO routing_decisions (message_id, candidates, judge_output, chosen, policy_version, created_at)
+  const decisionParams = [messageId, JSON.stringify(candidates), JSON.stringify(chosen), policyVersion, nowIso()];
+  const decisionSql = `INSERT INTO routing_decisions (message_id, candidates, judge_output, chosen, policy_version, created_at)
        VALUES (?, ?, NULL, ?, ?, ?)
-       ON CONFLICT(message_id) DO UPDATE SET candidates = excluded.candidates, chosen = excluded.chosen, policy_version = excluded.policy_version`, [messageId, JSON.stringify(candidates), JSON.stringify(chosen), policyVersion, nowIso()])));
-        for (const a of admissions) {
-          (await (await db.run(`INSERT INTO admissions (message_id, agent_id, decision, reason) VALUES (?, ?, ?, ?)
-         ON CONFLICT(message_id, agent_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason`, [messageId, a.agentId, a.decision, a.reason])));
-        }
+       ON CONFLICT(message_id) DO UPDATE SET candidates = excluded.candidates, chosen = excluded.chosen, policy_version = excluded.policy_version`;
+  if (admissions.length === 0) {
+    (await db.run(decisionSql, decisionParams));
+    return;
+  }
+  // Admissions ditulis multi-row dalam satu statement (bukan satu
+  // INSERT per kandidat); di PG keputusan + admissions digabung satu
+  // statement CTE. Keduanya atomik dalam transaksi pemanggil/tx ini.
+  const valuesSql = admissions.map(() => '(?, ?, ?, ?)').join(', ');
+  const admissionParams = admissions.flatMap((a) => [messageId, a.agentId, a.decision, a.reason]);
+  const admissionsSql = `INSERT INTO admissions (message_id, agent_id, decision, reason) VALUES ${valuesSql}
+         ON CONFLICT(message_id, agent_id) DO UPDATE SET decision = excluded.decision, reason = excluded.reason`;
+  if (db.dialect === 'postgres') {
+    (await db.run(`WITH d AS (${decisionSql} RETURNING message_id) ${admissionsSql}`, [...decisionParams, ...admissionParams]));
+    return;
+  }
+  (await tx(db, async () => {
+        (await db.run(decisionSql, decisionParams));
+        (await db.run(admissionsSql, admissionParams));
       }));
 }
 

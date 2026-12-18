@@ -14,6 +14,14 @@ async function agentWorkspaceId(db: Db, agentId: string): Promise<string> {
   return row?.workspace_id ?? (await defaultWorkspaceId(db));
 }
 
+/**
+ * Workspace untuk baris ledger: pemanggil yang sudah memuat agent
+ * meneruskan workspaceId agar tidak ada SELECT ulang per run.
+ */
+async function ledgerWorkspaceId(db: Db, agentId: string, workspaceId?: string): Promise<string> {
+  return workspaceId ?? (await agentWorkspaceId(db, agentId));
+}
+
 export async function reserve(
   db: Db,
   agentId: string,
@@ -21,10 +29,11 @@ export async function reserve(
   taskId: string | null,
   estIn: number,
   estOut: number,
+  workspaceId?: string,
 ): Promise<string> {
   const id = uuidv7();
   (await db.run(`INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, ?, ?, 'reserve', ?, ?, 0, NULL, ?)`, [id, (await agentWorkspaceId(db, agentId)), agentId, roomId, taskId, estIn, estOut, nowIso()]));
+     VALUES (?, ?, ?, ?, ?, 'reserve', ?, ?, 0, NULL, ?)`, [id, (await ledgerWorkspaceId(db, agentId, workspaceId)), agentId, roomId, taskId, estIn, estOut, nowIso()]));
   return id;
 }
 
@@ -36,14 +45,15 @@ export async function settle(
   taskId: string | null,
   actualIn: number,
   actualOut: number,
+  workspaceId?: string,
 ): Promise<void> {
   (await db.run(`INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, ?, ?, 'settle', ?, ?, 0, ?, ?)`, [uuidv7(), (await agentWorkspaceId(db, agentId)), agentId, roomId, taskId, actualIn, actualOut, reserveId, nowIso()]));
+     VALUES (?, ?, ?, ?, ?, 'settle', ?, ?, 0, ?, ?)`, [uuidv7(), (await ledgerWorkspaceId(db, agentId, workspaceId)), agentId, roomId, taskId, actualIn, actualOut, reserveId, nowIso()]));
 }
 
-export async function release(db: Db, reserveId: string, agentId: string, roomId: string | null): Promise<void> {
+export async function release(db: Db, reserveId: string, agentId: string, roomId: string | null, workspaceId?: string): Promise<void> {
   (await db.run(`INSERT INTO usage_ledger (id, workspace_id, agent_id, room_id, task_id, kind, tokens_in, tokens_out, cost_est, ref_id, created_at)
-     VALUES (?, ?, ?, ?, NULL, 'release', 0, 0, 0, ?, ?)`, [uuidv7(), (await agentWorkspaceId(db, agentId)), agentId, roomId, reserveId, nowIso()]));
+     VALUES (?, ?, ?, ?, NULL, 'release', 0, 0, 0, ?, ?)`, [uuidv7(), (await ledgerWorkspaceId(db, agentId, workspaceId)), agentId, roomId, reserveId, nowIso()]));
 }
 
 export async function recordQuota(
@@ -52,9 +62,10 @@ export async function recordQuota(
   remaining: number | null,
   resetAt: string | null,
   source: string,
+  workspaceId?: string,
 ): Promise<QuotaSnapshot> {
   const takenAt = nowIso();
-  const workspaceId = (await agentWorkspaceId(db, agentId));
+  workspaceId = (await ledgerWorkspaceId(db, agentId, workspaceId));
   (await db.run('INSERT INTO quota_snapshots (id, workspace_id, agent_id, remaining, reset_at, source, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [uuidv7(), workspaceId, agentId, remaining, resetAt, source, takenAt]));
   return { workspaceId, agentId, remaining, resetAt, source, takenAt };
 }
@@ -78,6 +89,36 @@ export async function quotaExhausted(db: Db, agentId: string): Promise<boolean> 
   if (!q || q.remaining === null) return false;
   if (q.resetAt && Date.parse(q.resetAt) <= Date.now()) return false;
   return q.remaining <= 0;
+}
+
+/**
+ * quotaExhausted untuk banyak agent dalam satu query (snapshot
+ * terakhir per agent): jalur routing memeriksa seluruh antrean
+ * kandidat tanpa satu SELECT per kandidat.
+ */
+export async function quotaExhaustedMany(db: Db, agentIds: string[]): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  const unique = [...new Set(agentIds)];
+  if (unique.length === 0) return out;
+  for (const id of unique) out.set(id, false);
+  const rows = (await db.all(
+    `SELECT q.agent_id, q.remaining, q.reset_at FROM quota_snapshots q
+      WHERE q.agent_id IN (${unique.map(() => '?').join(', ')})
+        AND q.taken_at = (SELECT MAX(taken_at) FROM quota_snapshots WHERE agent_id = q.agent_id)`,
+    unique,
+  )) as Record<string, unknown>[];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const agentId = String(row.agent_id);
+    if (seen.has(agentId)) continue;
+    seen.add(agentId);
+    const remaining = row.remaining === null ? null : Number(row.remaining);
+    if (remaining === null) continue;
+    const resetAt = row.reset_at === null ? null : String(row.reset_at);
+    if (resetAt && Date.parse(resetAt) <= Date.now()) continue;
+    out.set(agentId, remaining <= 0);
+  }
+  return out;
 }
 
 export interface UsageSummaryRow {

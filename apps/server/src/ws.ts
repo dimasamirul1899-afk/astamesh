@@ -283,7 +283,7 @@ export class WsHub {
           kind: 'chat',
           text: msg.text,
           replyTo: typeof msg.replyTo === 'string' ? msg.replyTo : null,
-        });
+        }, { room, senderKind: client.auth.viaApiToken ? undefined : 'human' });
       } catch (err) {
         (await this.send(client.ws, { type: 'error', roomId: msg.roomId, message: String(err) }));
       }

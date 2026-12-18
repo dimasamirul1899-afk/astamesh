@@ -1939,7 +1939,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       audience: parsed.data.audience ?? null,
       meta: parsed.data.meta,
       clientMessageId: parsed.data.clientMessageId,
-    });
+    }, { room, senderKind: req.auth!.viaApiToken ? undefined : 'human' });
     return (await reply.code(201).send({ message }));
   });
 
