@@ -119,9 +119,10 @@ describe.skipIf(!REDIS_URL)('dua engine satu basis data + Redis', () => {
 
   it('event pesan dari engine A sampai ke klien WS engine B; agent menjawab sekali', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'astamesh-bus-'));
-    const shared = DB_URL
-      ? { dbPath: join(dir, 'engine.db'), dbUrl: DB_URL }
-      : { dbPath: join(dir, 'engine.db') };
+    // Lewat dbPath saja: mode PG test memetakan path yang sama ke skema
+    // yang sama (segar per proses). dbUrl langsung memakai skema public
+    // persisten sehingga run kedua menabrak handle lama.
+    const shared = { dbPath: join(dir, 'engine.db') };
     appA = await buildApp({ ...shared, redisUrl: REDIS_URL, passphrase: 'uji-pass' });
     appB = await buildApp({ ...shared, redisUrl: REDIS_URL, passphrase: 'uji-pass' });
     await appA.app.listen({ port: 0, host: '127.0.0.1' });

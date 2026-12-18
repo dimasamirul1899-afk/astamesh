@@ -132,7 +132,12 @@ export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db
   if (envUrl && path === ':memory:') return openPgDb(envUrl, opts, { dropOnClose: true });
   if (envUrl && process.env.ASTAMESH_PG_TEST === '1') {
     const schema = `t_${createHash('sha256').update(resolve(path)).digest('hex').slice(0, 24)}`;
-    return openPgDb(envUrl, opts, { schema, dropOnClose: false });
+    // Segar per proses test: skema per path dibuang pada open pertama di
+    // proses ini (file SQLite test selalu baru), reopen dalam proses yang
+    // sama tetap melihat data yang sama.
+    const freshSchema = !pgTestSchemasSeen.has(schema);
+    pgTestSchemasSeen.add(schema);
+    return openPgDb(envUrl, opts, { schema, dropOnClose: false, freshSchema });
   }
   const db = new SqliteDb(new DatabaseSync(path));
   await db.exec('PRAGMA journal_mode = WAL;');
@@ -278,10 +283,12 @@ async function runPgMigrations(db: PgDb): Promise<void> {
   }
 }
 
+const pgTestSchemasSeen = new Set<string>();
+
 async function openPgDb(
   url: string,
   opts: OpenDbOptions,
-  mode: { schema?: string; dropOnClose: boolean },
+  mode: { schema?: string; dropOnClose: boolean; freshSchema?: boolean },
 ): Promise<Db> {
   const pg = await import('pg');
   // COUNT/SUM int8 → number (row mapper mengharapkan number).
@@ -293,6 +300,7 @@ async function openPgDb(
   if (schema !== 'public') {
     const boot = new pg.Pool({ connectionString: url, max: 1 });
     try {
+      if (mode.freshSchema) await boot.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await boot.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
     } finally {
       await boot.end();
