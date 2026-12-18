@@ -6,9 +6,9 @@ import type {
   BrainEvent,
   QuotaSnapshot,
 } from '@astamesh/core';
-import { anthropicTools, buildToolNameMap, historyToChat, sseJson } from './shared.js';
+import { anthropicTools, BrainDeadline, buildToolNameMap, historyToChat, sseJson, type BrainTimeoutOptions } from './shared.js';
 
-export interface AnthropicConfig {
+export interface AnthropicConfig extends BrainTimeoutOptions {
   model: string;
   apiKey?: string;
   baseUrl?: string;
@@ -59,7 +59,10 @@ export class AnthropicBrain implements Brain {
     let estTokensOut = 0;
     const base = (this.cfg.baseUrl ?? 'https://api.anthropic.com').replace(/\/$/, '');
 
+    const deadline = new BrainDeadline(ctx.signal, this.cfg);
+    try {
     for (let iter = 0; iter < 5; iter++) {
+      deadline.touch();
       let res: Response;
       try {
         res = await fetch(`${base}/v1/messages`, {
@@ -77,10 +80,10 @@ export class AnthropicBrain implements Brain {
             stream: true,
             ...(tools.length > 0 ? { tools } : {}),
           }),
-          signal: ctx.signal,
+          signal: deadline.signal,
         });
       } catch (err) {
-        yield { type: 'brain.error', message: `gagal menghubungi Anthropic: ${String(err)}` };
+        yield { type: 'brain.error', message: deadline.timeoutMessage('Anthropic') ?? `gagal menghubungi Anthropic: ${String(err)}` };
         return;
       }
       if (!res.ok || !res.body) {
@@ -98,7 +101,8 @@ export class AnthropicBrain implements Brain {
       let iterIn: number | null = null;
       let iterOut: number | null = null;
       let iterTextChars = 0;
-      for await (const payload of sseJson(res.body)) {
+      try {
+      for await (const payload of sseJson(res.body, () => deadline.touch())) {
         const p = payload as {
           type?: string;
           index?: number;
@@ -139,6 +143,12 @@ export class AnthropicBrain implements Brain {
             iterOut = Math.max(iterOut ?? 0, p.usage.output_tokens);
           }
         }
+      }
+      } catch (err) {
+        const tm = deadline.timeoutMessage('Anthropic');
+        if (!tm) throw err;
+        yield { type: 'brain.error', message: tm };
+        return;
       }
 
       if (iterIn !== null || iterOut !== null) {
@@ -189,6 +199,7 @@ export class AnthropicBrain implements Brain {
         const originalName = nameMap.fromProvider.get(b.name ?? '') ?? b.name ?? '';
         yield { type: 'brain.tool_call', callId: b.id ?? 'tool', name: originalName, args: input };
         const result = await ctx.callTool(originalName, input);
+        deadline.touch();
         results.push({
           type: 'tool_result',
           tool_use_id: b.id,
@@ -199,5 +210,8 @@ export class AnthropicBrain implements Brain {
       messages.push({ role: 'user', content: results });
     }
     yield { type: 'brain.error', message: 'tool loop melebihi 5 iterasi' };
+    } finally {
+      deadline.dispose(ctx.signal);
+    }
   }
 }

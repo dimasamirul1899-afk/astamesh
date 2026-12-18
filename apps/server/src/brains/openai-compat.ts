@@ -8,14 +8,16 @@ import type {
   QuotaSnapshot,
 } from '@astamesh/core';
 import {
+  BrainDeadline,
   buildToolNameMap,
   historyToChat,
   openAiTools,
   sseJson,
+  type BrainTimeoutOptions,
   type ChatMessage,
 } from './shared.js';
 
-export interface OpenAiCompatConfig {
+export interface OpenAiCompatConfig extends BrainTimeoutOptions {
   baseUrl: string;
   model: string;
   apiKey?: string;
@@ -146,8 +148,13 @@ export class OpenAiCompatBrain implements Brain {
 
     const maxToolRounds = Math.max(0, Math.floor(this.cfg.maxToolRounds ?? 5));
     let toolRounds = 0;
+    // Timeout keras: provider yang menggantung tidak boleh mengunci
+    // antrean ruang selamanya (total 120 dtk, idle SSE 30 dtk).
+    const deadline = new BrainDeadline(ctx.signal, this.cfg);
+    try {
     for (;;) {
       pruneToolResultsForContext(messages, this.cfg.contextCapTokens);
+      deadline.touch();
       let res: Response;
       try {
         res = await fetch(url, {
@@ -166,10 +173,10 @@ export class OpenAiCompatBrain implements Brain {
             ...(this.cfg.maxTokens !== undefined ? { max_tokens: this.cfg.maxTokens } : {}),
             ...(this.cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
           }),
-          signal: ctx.signal,
+          signal: deadline.signal,
         });
       } catch (err) {
-        yield { type: 'brain.error', message: `gagal menghubungi endpoint: ${String(err)}` };
+        yield { type: 'brain.error', message: deadline.timeoutMessage('endpoint') ?? `gagal menghubungi endpoint: ${String(err)}` };
         return;
       }
       if (!res.ok || !res.body) {
@@ -187,7 +194,8 @@ export class OpenAiCompatBrain implements Brain {
       // prompt/completion counts are what we record.
       let iterUsage: { prompt: number; completion: number } | null = null;
 
-      for await (const payload of sseJson(res.body)) {
+      try {
+      for await (const payload of sseJson(res.body, () => deadline.touch())) {
         const p = payload as {
           choices?: {
             delta?: {
@@ -232,6 +240,12 @@ export class OpenAiCompatBrain implements Brain {
           if (tc.function?.arguments) acc.argsText += tc.function.arguments;
           toolCalls.set(tc.index, acc);
         }
+      }
+      } catch (err) {
+        const tm = deadline.timeoutMessage('endpoint');
+        if (!tm) throw err;
+        yield { type: 'brain.error', message: tm };
+        return;
       }
 
       if (iterUsage) {
@@ -285,6 +299,8 @@ export class OpenAiCompatBrain implements Brain {
         const originalName = (await nameMap.fromProvider.get(call.name)) ?? call.name;
         yield { type: 'brain.tool_call', callId: call.id, name: originalName, args };
         const result = await ctx.callTool(originalName, args);
+        // Waktu eksekusi tool bukan diam provider: geser tenggat idle.
+        deadline.touch();
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -292,6 +308,9 @@ export class OpenAiCompatBrain implements Brain {
         });
       }
       toolRounds++;
+    }
+    } finally {
+      deadline.dispose(ctx.signal);
     }
   }
 }

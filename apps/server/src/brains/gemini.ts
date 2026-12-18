@@ -6,9 +6,9 @@ import type {
   BrainEvent,
   QuotaSnapshot,
 } from '@astamesh/core';
-import { buildToolNameMap, geminiTools, historyToChat, sseJson } from './shared.js';
+import { BrainDeadline, buildToolNameMap, geminiTools, historyToChat, sseJson, type BrainTimeoutOptions } from './shared.js';
 
-export interface GeminiConfig {
+export interface GeminiConfig extends BrainTimeoutOptions {
   model: string;
   apiKey?: string;
   baseUrl?: string;
@@ -48,7 +48,10 @@ export class GeminiBrain implements Brain {
     let estTokensIn = 0;
     let estTokensOut = 0;
 
+    const deadline = new BrainDeadline(ctx.signal, this.cfg);
+    try {
     for (let iter = 0; iter < 5; iter++) {
+      deadline.touch();
       let res: Response;
       try {
         res = await fetch(`${base}/v1beta/models/${this.cfg.model}:streamGenerateContent?alt=sse`, {
@@ -62,10 +65,10 @@ export class GeminiBrain implements Brain {
             contents,
             ...(tools.length > 0 ? { tools } : {}),
           }),
-          signal: ctx.signal,
+          signal: deadline.signal,
         });
       } catch (err) {
-        yield { type: 'brain.error', message: `gagal menghubungi Gemini: ${String(err)}` };
+        yield { type: 'brain.error', message: deadline.timeoutMessage('Gemini') ?? `gagal menghubungi Gemini: ${String(err)}` };
         return;
       }
       if (!res.ok || !res.body) {
@@ -81,7 +84,8 @@ export class GeminiBrain implements Brain {
       let iterIn: number | null = null;
       let iterOut: number | null = null;
       let iterTextChars = 0;
-      for await (const payload of sseJson(res.body)) {
+      try {
+      for await (const payload of sseJson(res.body, () => deadline.touch())) {
         const p = payload as {
           candidates?: {
             content?: {
@@ -112,6 +116,12 @@ export class GeminiBrain implements Brain {
           }
         }
       }
+      } catch (err) {
+        const tm = deadline.timeoutMessage('Gemini');
+        if (!tm) throw err;
+        yield { type: 'brain.error', message: tm };
+        return;
+      }
 
       if (iterIn !== null || iterOut !== null) {
         tokensIn += iterIn ?? 0;
@@ -141,6 +151,7 @@ export class GeminiBrain implements Brain {
         const originalName = nameMap.fromProvider.get(fc.name) ?? fc.name;
         yield { type: 'brain.tool_call', callId: `gemini-${fc.name}`, name: originalName, args: fc.args };
         const result = await ctx.callTool(originalName, fc.args);
+        deadline.touch();
         responseParts.push({
           functionResponse: { name: fc.name, response: { result: JSON.stringify(result).slice(0, 4000) } },
         });
@@ -148,5 +159,8 @@ export class GeminiBrain implements Brain {
       contents.push({ role: 'user', parts: responseParts });
     }
     yield { type: 'brain.error', message: 'tool loop melebihi 5 iterasi' };
+    } finally {
+      deadline.dispose(ctx.signal);
+    }
   }
 }

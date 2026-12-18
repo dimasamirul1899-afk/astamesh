@@ -176,8 +176,81 @@ export function geminiTools(tools: ToolSpec[], nameMap?: ToolNameMap): unknown[]
   ];
 }
 
+/** Batas waktu brain API: total per run + idle antar-chunk SSE. */
+export const BRAIN_TOTAL_TIMEOUT_MS = 120_000;
+export const BRAIN_IDLE_TIMEOUT_MS = 30_000;
+
+export interface BrainTimeoutOptions {
+  /** Batas total satu run (seluruh iterasi tool). */
+  timeoutMs?: number;
+  /** Batas diam provider: tidak ada chunk SSE selama ini = timeout. */
+  idleTimeoutMs?: number;
+}
+
+function envTimeoutMs(name: string): number | undefined {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+/**
+ * Tenggat satu run brain API: menggabungkan sinyal Stop pengguna,
+ * timeout total, dan timeout idle SSE ke satu AbortSignal untuk
+ * fetch. touch() dipanggil setiap aktivitas provider (chunk SSE,
+ * hasil tool) untuk menggeser tenggat idle; timeout total tidak
+ * pernah bergeser. timedOut membedakan sebab abort agar pesan error
+ * jujur (timeout vs Stop pengguna).
+ */
+export class BrainDeadline {
+  readonly signal: AbortSignal;
+  timedOut: 'total' | 'idle' | null = null;
+  readonly totalMs: number;
+  readonly idleMs: number;
+  private controller = new AbortController();
+  private totalTimer: NodeJS.Timeout;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private onUserAbort: () => void;
+
+  constructor(userSignal: AbortSignal, opts: BrainTimeoutOptions = {}) {
+    this.totalMs = opts.timeoutMs ?? envTimeoutMs('ASTAMESH_BRAIN_TIMEOUT_MS') ?? BRAIN_TOTAL_TIMEOUT_MS;
+    this.idleMs = opts.idleTimeoutMs ?? envTimeoutMs('ASTAMESH_BRAIN_IDLE_TIMEOUT_MS') ?? BRAIN_IDLE_TIMEOUT_MS;
+    this.signal = this.controller.signal;
+    this.onUserAbort = () => this.controller.abort(userSignal.reason);
+    if (userSignal.aborted) this.controller.abort(userSignal.reason);
+    else userSignal.addEventListener('abort', this.onUserAbort, { once: true });
+    this.totalTimer = setTimeout(() => {
+      this.timedOut = 'total';
+      this.controller.abort(new Error('brain total timeout'));
+    }, this.totalMs);
+    this.totalTimer.unref?.();
+    this.touch();
+  }
+
+  /** Aktivitas provider/tool: geser tenggat idle. */
+  touch(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.timedOut = 'idle';
+      this.controller.abort(new Error('brain idle timeout'));
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  /** Pesan error jujur untuk timeout (null bila bukan timeout). */
+  timeoutMessage(provider: string): string | null {
+    if (this.timedOut === 'total') return `${provider} tidak selesai dalam ${Math.round(this.totalMs / 1000)} detik (timeout total) — coba lagi`;
+    if (this.timedOut === 'idle') return `${provider} tidak mengirim data selama ${Math.round(this.idleMs / 1000)} detik (timeout idle) — coba lagi`;
+    return null;
+  }
+
+  dispose(userSignal: AbortSignal): void {
+    clearTimeout(this.totalTimer);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    userSignal.removeEventListener('abort', this.onUserAbort);
+  }
+}
+
 /** Parse an SSE byte stream into JSON payloads of `data:` lines. */
-export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator<unknown> {
+export async function* sseJson(body: ReadableStream<Uint8Array>, onActivity?: () => void): AsyncGenerator<unknown> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -185,6 +258,7 @@ export async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      onActivity?.();
       buffer += decoder.decode(value, { stream: true });
       let idx: number;
       while ((idx = buffer.indexOf('\n')) >= 0) {

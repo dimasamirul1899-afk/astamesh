@@ -64,6 +64,8 @@ export async function createBrain(agent: Agent, deps: BrainDeps): Promise<Brain>
         temperature: typeof cfg.temperature === 'number' ? cfg.temperature : undefined,
         maxTokens: typeof cfg.maxTokens === 'number' ? cfg.maxTokens : undefined,
         vision: cfg.vision === false ? false : undefined,
+        timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        idleTimeoutMs: typeof cfg.idleTimeoutMs === 'number' ? cfg.idleTimeoutMs : undefined,
       } satisfies OpenAiCompatConfig);
     }
     case 'anthropic': {
@@ -73,6 +75,8 @@ export async function createBrain(agent: Agent, deps: BrainDeps): Promise<Brain>
         apiKey,
         baseUrl: typeof cfg.baseUrl === 'string' ? cfg.baseUrl : undefined,
         maxTokens: typeof cfg.maxTokens === 'number' ? cfg.maxTokens : undefined,
+        timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        idleTimeoutMs: typeof cfg.idleTimeoutMs === 'number' ? cfg.idleTimeoutMs : undefined,
       } satisfies AnthropicConfig);
     }
     case 'gemini': {
@@ -81,6 +85,8 @@ export async function createBrain(agent: Agent, deps: BrainDeps): Promise<Brain>
         model: String(cfg.model ?? 'gemini-2.5-flash'),
         apiKey,
         baseUrl: typeof cfg.baseUrl === 'string' ? cfg.baseUrl : undefined,
+        timeoutMs: typeof cfg.timeoutMs === 'number' ? cfg.timeoutMs : undefined,
+        idleTimeoutMs: typeof cfg.idleTimeoutMs === 'number' ? cfg.idleTimeoutMs : undefined,
       } satisfies GeminiConfig);
     }
     case 'cli':
