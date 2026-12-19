@@ -3579,9 +3579,11 @@ export class MuseSessionManager {
           let target: HTMLElement | null = null;
           document.querySelectorAll('button, [role="button"], a').forEach((el) => {
             const label = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`.toLowerCase();
-            if (!target && /\b(download|unduh)\b/.test(label)) target = el as HTMLElement;
+            const current = target as HTMLElement | null;
+            if (!current && /\b(download|unduh)\b/.test(label)) target = el as HTMLElement;
           });
-          target?.click();
+          const btn = target as HTMLElement | null;
+          btn?.click();
         })
         .catch(() => {});
       const download = await downloadPromise;
