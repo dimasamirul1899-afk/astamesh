@@ -531,7 +531,9 @@ export class MuseRunTiming {
     const page = this.get('networkidle') + this.get('composer');
     const muse = Math.max(0, this.get('settleDone') - this.get('firstBubble'));
     const first = this.get('firstBubble');
-    return `Waktu balasan: total ${s(this.totalMs())} dtk · browser ${s(browser)} dtk · halaman ${s(page)} dtk · Muse mulai ${s(first)} dtk · Muse menulis ${s(muse)} dtk.`;
+    const media = this.get('mediaCapture');
+    const mediaPart = media > 0 ? ` · media ${s(media)} dtk` : '';
+    return `Waktu balasan: total ${s(this.totalMs())} dtk · browser ${s(browser)} dtk · halaman ${s(page)} dtk · Muse mulai ${s(first)} dtk · Muse menulis ${s(muse)} dtk${mediaPart}.`;
   }
 }
 
@@ -577,6 +579,101 @@ export interface MuseSendOptions {
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;
   onTrace?: (text: string) => void;
+}
+
+/** Media yang terdeteksi di gelembung balasan Muse (dari DOM). */
+export interface MuseMediaItem {
+  url: string;
+  kind: 'image' | 'video' | 'audio' | 'file';
+  /** true bila dari elemen img/video/audio; false bila tautan unduhan. */
+  fromElement: boolean;
+  name?: string;
+}
+
+/** Media yang berhasil diunduh dari balasan Muse. */
+export interface MuseDownloadedMedia {
+  name: string;
+  mimeType: string;
+  data: Buffer;
+}
+
+/** Hasil satu kiriman ke Muse: teks + media hasil generate yang tertangkap. */
+export interface MuseSendResult {
+  text: string;
+  media: MuseDownloadedMedia[];
+  /** Media terdeteksi tetapi gagal diunduh — dilaporkan jujur ke user. */
+  mediaFailed: { kind: string; reason: string }[];
+  /** URL thread Muse saat balasan selesai (tautan buka di Muse). */
+  threadUrl: string;
+}
+
+/** Batas unduhan media Muse: sama dengan batas lampiran AstaMesh. */
+export const MUSE_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+/** Maksimum media yang diunduh per balasan. */
+export const MUSE_MEDIA_MAX_ITEMS = 4;
+
+/**
+ * Gerbang keamanan unduhan media Muse. URL wajib berasal dari DOM
+ * gelembung balasan (bukan teks): elemen media (img/video/audio)
+ * boleh dari CDN https mana pun yang dirujuk DOM itu; tautan unduhan
+ * hanya dari origin Muse (host dasar / subdomain muse.ai).
+ * data: URL hanya untuk elemen media. Validasi content-type tetap
+ * dilakukan saat unduhan.
+ */
+export function isAllowedMuseMediaUrl(raw: string, baseUrl: string, fromElement: boolean): boolean {
+  if (raw.startsWith('data:')) {
+    return fromElement && /^data:(image|video|audio)\//i.test(raw);
+  }
+  let u: URL;
+  let base: URL;
+  try {
+    u = new URL(raw);
+    base = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  const sameHost = u.hostname === base.hostname;
+  if (u.protocol !== 'https:' && !sameHost) return false;
+  if (sameHost || u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) return true;
+  return fromElement;
+}
+
+/** Media baru sejak snapshot sebelum kirim (dedupe per URL tanpa fragmen). */
+export function newMuseMedia(before: MuseMediaItem[], after: MuseMediaItem[]): MuseMediaItem[] {
+  const key = (u: string) => u.split('#')[0];
+  const seen = new Set(before.map((m) => key(m.url)));
+  const out: MuseMediaItem[] = [];
+  for (const m of after) {
+    const k = key(m.url);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(m);
+  }
+  return out;
+}
+
+const MIME_EXT: Record<string, string> = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+  'image/svg+xml': 'svg', 'video/mp4': 'mp4', 'video/webm': 'webm',
+  'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+};
+
+/** Nama berkas lampiran dari URL/media; fallback muse-<jenis>-<n>.<ext>. */
+export function museMediaFileName(item: MuseMediaItem, mimeType: string, index: number): string {
+  const clean = (s: string) => s.replace(/[^\w.\- ]+/g, '_').slice(0, 120);
+  if (item.name && /\.[a-z0-9]{2,5}$/i.test(item.name)) return clean(item.name);
+  try {
+    const base = new URL(item.url).pathname.split('/').filter(Boolean).pop() ?? '';
+    if (/\.[a-z0-9]{2,5}$/i.test(base)) return clean(decodeURIComponent(base));
+  } catch { /* data: URL */ }
+  const ext = MIME_EXT[mimeType] ?? (item.kind === 'image' ? 'png' : item.kind === 'video' ? 'mp4' : item.kind === 'audio' ? 'mp3' : 'bin');
+  return `muse-${item.kind}-${index + 1}.${ext}`;
+}
+
+/** Content-type yang diterima sebagai media Muse. */
+export function isMuseMediaMime(mimeType: string): boolean {
+  const m = mimeType.split(';')[0].trim().toLowerCase();
+  return m.startsWith('image/') || m.startsWith('video/') || m.startsWith('audio/');
 }
 
 /**
@@ -2802,7 +2899,7 @@ export class MuseSessionManager {
                 threadMode: 'side',
                 timeoutMs: 75_000,
               }, session);
-              if (!/\bOK\b/.test(reply)) {
+              if (!/\bOK\b/.test(reply.text)) {
                 (await setStatusLive('error', 'Pesan tes tidak dijawab sesuai harapan.'));
                 return (await this.getAccount(id))!;
               }
@@ -2894,10 +2991,10 @@ export class MuseSessionManager {
 
   // ---- sending ----
 
-  async send(id: string, prompt: string, opts: MuseSendOptions = {}): Promise<string> {
+  async send(id: string, prompt: string, opts: MuseSendOptions = {}): Promise<MuseSendResult> {
     try {
       const reply = await this.queue.run(id, async () => (await this.doSend(id, prompt, opts)));
-      (await this.recordUsage(id, Math.ceil(prompt.length / 4), Math.ceil(reply.length / 4)));
+      (await this.recordUsage(id, Math.ceil(prompt.length / 4), Math.ceil(reply.text.length / 4)));
       return reply;
     } catch (err) {
       (await this.recordUsage(id, Math.ceil(prompt.length / 4), 0));
@@ -3046,7 +3143,7 @@ export class MuseSessionManager {
   private async readBubble(
     page: Page,
     selectors: MuseSelectors,
-  ): Promise<{ text: string; count: number; streaming: boolean }> {
+  ): Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }> {
     // Renderer yang macet membuat evaluate menggantung; batasi 5 detik
     // agar loop polling tetap berjalan dan batas waktu kirim tercapai.
     const evaluated = page
@@ -3054,11 +3151,36 @@ export class MuseSessionManager {
         ({ bubble, streaming }) => {
           let text = '';
           let count = 0;
+          const media: { url: string; kind: string; fromElement: boolean; name?: string }[] = [];
           for (const sel of bubble) {
             const els = document.querySelectorAll(sel);
             if (els.length > 0) {
               count = els.length;
-              text = (els[els.length - 1] as HTMLElement).innerText ?? '';
+              const last = els[els.length - 1] as HTMLElement;
+              text = last.innerText ?? '';
+              // Media hasil generate Muse hidup sebagai elemen di dalam
+              // gelembung balasan (img/video/audio) atau tautan unduhan.
+              last.querySelectorAll('img, video, audio, source').forEach((el) => {
+                const tag = el.tagName;
+                const src = (el as HTMLMediaElement).currentSrc || (el as HTMLImageElement).src || el.getAttribute('src') || '';
+                if (!src) return;
+                if (tag === 'IMG') {
+                  const img = el as HTMLImageElement;
+                  // Lewati spacer/tracking 1-2px yang termuat; gambar
+                  // rusak (naturalWidth 0) tetap dicoba diunduh agar
+                  // kegagalannya dilaporkan, bukan hilang diam-diam.
+                  if (img.complete && img.naturalWidth >= 1 && img.naturalWidth <= 2 && img.naturalHeight <= 2) return;
+                }
+                media.push({
+                  url: src,
+                  kind: tag === 'IMG' ? 'image' : tag === 'VIDEO' ? 'video' : tag === 'AUDIO' ? 'audio' : 'file',
+                  fromElement: true,
+                });
+              });
+              last.querySelectorAll('a[download], a[href*="download"]').forEach((a) => {
+                const href = (a as HTMLAnchorElement).href;
+                if (href) media.push({ url: href, kind: 'file', fromElement: false, name: a.getAttribute('download') ?? undefined });
+              });
               break;
             }
           }
@@ -3070,17 +3192,92 @@ export class MuseSessionManager {
               break;
             }
           }
-          return { text, count, streaming: isStreaming };
+          return { text, count, streaming: isStreaming, media };
         },
         { bubble: selectors.bubble, streaming: selectors.streaming },
       )
-      .catch(() => ({ text: '', count: 0, streaming: false }));
+      .catch(() => ({ text: '', count: 0, streaming: false, media: [] as MuseMediaItem[] }));
     return Promise.race([
-      evaluated,
-      new Promise<{ text: string; count: number; streaming: boolean }>((resolve) =>
-        setTimeout(() => resolve({ text: '', count: 0, streaming: false }), 2500),
+      evaluated as Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }>,
+      new Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }>((resolve) =>
+        setTimeout(() => resolve({ text: '', count: 0, streaming: false, media: [] }), 2500),
       ),
     ]);
+  }
+
+  /**
+   * Unduh media baru dari gelembung balasan terakhir melalui konteks
+   * request terautentikasi yang sama (cookie sesi akun ikut). Setiap
+   * berkas divalidasi: gerbang URL, status 200, content-type
+   * gambar/video/audio, ukuran ≤25MB. Kegagalan dicatat per berkas
+   * agar pemanggil bisa melaporkannya jujur — tidak diam-diam hilang.
+   */
+  private async captureReplyMedia(
+    session: LiveSession,
+    selectors: MuseSelectors,
+    beforeMedia: MuseMediaItem[],
+    timing?: MuseRunTiming,
+  ): Promise<{ media: MuseDownloadedMedia[]; mediaFailed: { kind: string; reason: string }[] }> {
+    const { page } = session;
+    // Media bisa muncul sesaat setelah teks settle (gambar selesai
+    // dirender belakangan): polling singkat sampai daftar media stabil.
+    let snap = await this.readBubble(page, selectors);
+    let sig = snap.media.map((m) => m.url).join('|');
+    const deadline = Date.now() + 8000;
+    let stable = 0;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      const next = await this.readBubble(page, selectors);
+      const nextSig = next.media.map((m) => m.url).join('|');
+      snap = next;
+      if (nextSig === sig) {
+        stable++;
+        if (stable >= 2) break;
+      } else {
+        stable = 0;
+        sig = nextSig;
+      }
+      if (sig === '' && stable >= 1) break;
+    }
+    const fresh = newMuseMedia(beforeMedia, snap.media).slice(0, MUSE_MEDIA_MAX_ITEMS);
+    const media: MuseDownloadedMedia[] = [];
+    const mediaFailed: { kind: string; reason: string }[] = [];
+    for (let i = 0; i < fresh.length; i++) {
+      const item = fresh[i];
+      try {
+        if (!isAllowedMuseMediaUrl(item.url, this.baseUrl(), item.fromElement)) {
+          mediaFailed.push({ kind: item.kind, reason: 'URL media di luar origin Muse' });
+          continue;
+        }
+        let mimeType = '';
+        let data: Buffer;
+        if (item.url.startsWith('data:')) {
+          const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(item.url);
+          if (!m) throw new Error('data URL tidak valid');
+          mimeType = m[1].toLowerCase();
+          data = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+        } else {
+          const res = await session.context.request.get(item.url, { timeout: 30_000, maxRedirects: 3 });
+          if (!isAllowedMuseMediaUrl(res.url(), this.baseUrl(), item.fromElement)) {
+            mediaFailed.push({ kind: item.kind, reason: 'redirect media ke luar origin Muse' });
+            continue;
+          }
+          if (!res.ok()) throw new Error(`HTTP ${res.status()}`);
+          mimeType = (res.headers()['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+          const len = Number(res.headers()['content-length'] ?? 0);
+          if (len > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
+          data = await res.body();
+        }
+        if (!isMuseMediaMime(mimeType)) throw new Error(`content-type bukan media (${mimeType || 'kosong'})`);
+        if (data.length > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
+        if (data.length === 0) throw new Error('berkas kosong');
+        media.push({ name: museMediaFileName(item, mimeType, i), mimeType, data });
+      } catch (err) {
+        mediaFailed.push({ kind: item.kind, reason: String(err instanceof Error ? err.message : err).slice(0, 160) });
+      }
+    }
+    timing?.mark('mediaCapture');
+    return { media, mediaFailed };
   }
 
   private async typeAndSend(
@@ -3231,7 +3428,7 @@ export class MuseSessionManager {
     timing?.mark('fillSend');
   }
 
-  private async doSend(id: string, prompt: string, opts: MuseSendOptions, provided?: LiveSession): Promise<string> {
+  private async doSend(id: string, prompt: string, opts: MuseSendOptions, provided?: LiveSession): Promise<MuseSendResult> {
     const timing = new MuseRunTiming();
     // Gerbang leak-guard sebelum sesi browser dibuka (jalur send);
     // sesi dari verify sudah terbuka, gerbang tetap menilai verdict.
@@ -3268,7 +3465,7 @@ export class MuseSessionManager {
     timeoutMs: number,
     pollMs: number,
     timing?: MuseRunTiming,
-  ): Promise<string> {
+  ): Promise<MuseSendResult> {
     const { page } = session;
 
     const cookies = await session.context.cookies().catch(() => []);
@@ -3279,7 +3476,7 @@ export class MuseSessionManager {
 
     let retried = false;
     for (;;) {
-      let before: { text: string; count: number; streaming: boolean };
+      let before: { text: string; count: number; streaming: boolean; media: MuseMediaItem[] };
       if ((opts.threadMode ?? 'side') === 'side') {
         const clicked = await this.clickFirstByEvaluate(page, selectors.newChat);
         if (clicked) {
@@ -3308,6 +3505,18 @@ export class MuseSessionManager {
       let sawText = false;
       let sawStreaming = false;
       let lastText = '';
+      // Balasan media-saja (gambar tanpa teks) tidak pernah memenuhi
+      // settle teks; media yang stabil + streaming berhenti = selesai.
+      let lastMediaSig = '';
+      let mediaStable = 0;
+      let sawMedia = false;
+      const finishWithMedia = async (text: string): Promise<MuseSendResult> => {
+        const captured = await this.captureReplyMedia(session, selectors, before.media, timing);
+        void this.backupCookies(id, session).catch(() => {});
+        timing?.mark('backupCookies');
+        if ((await this.getAccount(id))?.status !== 'connected') (await this.setStatus(id, 'connected'));
+        return { text, media: captured.media, mediaFailed: captured.mediaFailed, threadUrl: page.url() };
+      };
       for (;;) {
         if (opts.signal?.aborted) {
           const stop = await this.findFirst(page, selectors.stopButton, 800);
@@ -3317,7 +3526,13 @@ export class MuseSessionManager {
         if (timing) timing.polls++;
         const snap = await this.readBubble(page, selectors);
         if (snap.streaming) sawStreaming = true;
-        const isNew = snap.count > before.count || (snap.text !== '' && snap.text !== before.text);
+        const freshMedia = newMuseMedia(before.media, snap.media);
+        const mediaSig = freshMedia.map((m) => m.url).join('|');
+        if (mediaSig !== '' && mediaSig === lastMediaSig) mediaStable++;
+        else mediaStable = 0;
+        lastMediaSig = mediaSig;
+        if (freshMedia.length > 0) sawMedia = true;
+        const isNew = snap.count > before.count || (snap.text !== '' && snap.text !== before.text) || freshMedia.length > 0;
         if (isNew) {
           if (!sawReply) timing?.markFromStart('firstBubble');
           sawReply = true;
@@ -3333,14 +3548,12 @@ export class MuseSessionManager {
           }
           const { delta, done } = tracker.push(snap.text, snap.streaming);
           if (delta) opts.onDelta?.(delta);
-          if (done) {
+          const mediaDone = !snap.streaming && freshMedia.length > 0 && mediaStable >= 3;
+          if (done || mediaDone) {
             timing?.markFromStart('settleDone');
             // Cadangan cookie di latar: balasan tidak menunggu enkripsi
             // + tulis vault. Konteks pool/live tetap hidup sesudahnya.
-            void this.backupCookies(id, session).catch(() => {});
-            timing?.mark('backupCookies');
-            if ((await this.getAccount(id))?.status !== 'connected') (await this.setStatus(id, 'connected'));
-            return tracker.text;
+            return finishWithMedia(tracker.text);
           }
         } else if (!retried && !sawStreaming && Date.now() > warmingDeadline) {
           // Cold start: nothing appeared and Muse shows no streaming
@@ -3357,7 +3570,7 @@ export class MuseSessionManager {
           if (!sawReply) {
             throw new MuseBrainError('warming', museErrorMessage('warming'));
           }
-          if (lastText.trim()) return lastText;
+          if (lastText.trim() || sawMedia) return finishWithMedia(lastText);
           throw new MuseBrainError('unknown', 'Muse tidak menyelesaikan jawaban dalam batas waktu.');
         }
         await new Promise((r) => setTimeout(r, pollMs));

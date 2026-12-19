@@ -1,7 +1,8 @@
 // Muse-session brain: drives the engine owner's own muse.ai account
-// through a persistent Chromium profile (see muse-accounts.ts). Text-only
-// in v1: no tool calls are executed from Muse replies. Token usage is
-// estimated from text length (chars/4) and flagged `estimated`.
+// through a persistent Chromium profile (see muse-accounts.ts). Text +
+// media hasil generate Muse ditangkap sebagai lampiran; tool AstaMesh
+// tidak dijalankan dari balasan Muse. Token usage is estimated from
+// text length (chars/4) and flagged `estimated`.
 import {
   messageText,
   type Brain,
@@ -118,7 +119,7 @@ export class MuseSessionBrain implements Brain {
     if (ctx.tools.length > 0) {
       yield {
         type: 'brain.tool_trace',
-        text: 'Brain Sesi Muse v1 menjawab teks saja; tool tidak dijalankan dari balasan Muse.',
+        text: 'Brain Sesi Muse: teks + media hasil generate Muse ditangkap sebagai lampiran; tool AstaMesh tidak dijalankan dari balasan Muse.',
       };
     }
 
@@ -142,9 +143,9 @@ export class MuseSessionBrain implements Brain {
         onDelta: (delta) => push({ type: 'brain.delta', text: delta }),
         onTrace: (text) => push({ type: 'brain.tool_trace', text }),
       })
-      .then(async (text) => {
-        const trimmed = text.trim();
-        if (/^\[PASS\]$/i.test(trimmed)) {
+      .then(async (result) => {
+        const trimmed = result.text.trim();
+        if (/^\[PASS\]$/i.test(trimmed) && result.media.length === 0) {
           // Pass tetap eksekusi yang dapat diatribusikan ke agen ini:
           // sertakan estimasi agar hub mencatatnya per agen (B11).
           push({
@@ -153,6 +154,18 @@ export class MuseSessionBrain implements Brain {
             usage: { tokensIn: Math.ceil(prompt.length / 4), tokensOut: 1, estimated: true },
           });
           return;
+        }
+        for (const m of result.media) {
+          push({ type: 'brain.media', name: m.name, mimeType: m.mimeType, dataBase64: m.data.toString('base64') });
+        }
+        if (result.mediaFailed.length > 0) {
+          // Jujur: media terdeteksi tetapi gagal diambil — jangan
+          // diam-diam menghilangkan; beri tautan thread Muse.
+          const kinds = [...new Set(result.mediaFailed.map((f) => (f.kind === 'image' ? 'gambar' : f.kind === 'video' ? 'video' : f.kind === 'audio' ? 'audio' : 'berkas')))].join('/');
+          push({
+            type: 'brain.delta',
+            text: `${trimmed ? '\n\n' : ''}Catatan: Muse membuat ${kinds} tetapi gagal diambil ke AstaMesh (${result.mediaFailed[0].reason}). Buka di Muse: ${result.threadUrl}`,
+          });
         }
         push({
           type: 'brain.done',

@@ -2,6 +2,7 @@
 // mimics the muse.ai chat UI. No real Muse account is ever touched.
 import { bootstrapOwnerId } from '../src/db.js';
 import { createServer, type Server } from 'node:http';
+import { deflateSync, crc32 } from 'node:zlib';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,8 +12,12 @@ import {
   classifyMuseError,
   filterMuseCookies,
   hasHatchSession,
+  isAllowedMuseMediaUrl,
+  isMuseMediaMime,
   mergeSelectors,
+  museMediaFileName,
   MuseRunTiming,
+  newMuseMedia,
   parseCookiesInput,
   SerialQueue,
   SettleTracker,
@@ -34,6 +39,41 @@ describe('MuseRunTiming', () => {
     expect(t.summary()).toContain('total=');
     expect(t.summary()).toContain('browserLaunch=');
     expect(t.traceText()).toContain('Waktu balasan: total');
+  });
+});
+
+describe('media Muse: gerbang URL + dedupe + nama berkas', () => {
+  const base = 'https://muse.ai';
+  it('elemen media: origin Muse dan CDN https DOM diizinkan; tautan unduhan hanya origin Muse', () => {
+    expect(isAllowedMuseMediaUrl('https://muse.ai/api/media/1.png', base, true)).toBe(true);
+    expect(isAllowedMuseMediaUrl('https://cdn.muse.ai/x.png', base, false)).toBe(true);
+    expect(isAllowedMuseMediaUrl('https://storage.example-cdn.com/x.png', base, true)).toBe(true);
+    expect(isAllowedMuseMediaUrl('https://storage.example-cdn.com/x.png', base, false)).toBe(false);
+    expect(isAllowedMuseMediaUrl('http://storage.example-cdn.com/x.png', base, true)).toBe(false);
+    expect(isAllowedMuseMediaUrl('https://evil.example/x.png', base, false)).toBe(false);
+    expect(isAllowedMuseMediaUrl('data:image/png;base64,AAAA', base, true)).toBe(true);
+    expect(isAllowedMuseMediaUrl('data:text/html;base64,AAAA', base, true)).toBe(false);
+    expect(isAllowedMuseMediaUrl('bukan-url', base, true)).toBe(false);
+    // Fixture lokal: http host-dasar yang sama diizinkan.
+    expect(isAllowedMuseMediaUrl('http://127.0.0.1:9999/media/peta.png', 'http://127.0.0.1:9999', true)).toBe(true);
+  });
+
+  it('dedupe: media lama dari snapshot sebelum kirim tidak diunduh ulang', () => {
+    const before = [{ url: 'https://muse.ai/a.png#x', kind: 'image' as const, fromElement: true }];
+    const after = [
+      { url: 'https://muse.ai/a.png', kind: 'image' as const, fromElement: true },
+      { url: 'https://muse.ai/b.png', kind: 'image' as const, fromElement: true },
+      { url: 'https://muse.ai/b.png', kind: 'image' as const, fromElement: true },
+    ];
+    expect(newMuseMedia(before, after).map((m) => m.url)).toEqual(['https://muse.ai/b.png']);
+  });
+
+  it('nama berkas + validasi mime', () => {
+    expect(museMediaFileName({ url: 'https://muse.ai/media/peta%20indonesia.png', kind: 'image', fromElement: true }, 'image/png', 0)).toBe('peta indonesia.png');
+    expect(museMediaFileName({ url: 'https://muse.ai/api/media/abc', kind: 'image', fromElement: true }, 'image/webp', 1)).toBe('muse-image-2.webp');
+    expect(isMuseMediaMime('image/png; charset=binary')).toBe(true);
+    expect(isMuseMediaMime('text/html')).toBe(false);
+    expect(isMuseMediaMime('application/pdf')).toBe(false);
   });
 });
 
@@ -234,15 +274,20 @@ function doSend() {
   user.textContent = prompt;
   messages.appendChild(user);
   let reply = 'Balasan fixture.';
+  let mediaSrc = '';
+  let mediaOnly = false;
   if (prompt.includes('Balas persis: OK')) reply = 'OK';
   else if (prompt.includes('uji kuota')) reply = 'Kuota tercapai. Coba lagi nanti.';
+  else if (prompt.includes('gambar rusak')) { reply = 'Ini gambarnya.'; mediaSrc = '/media/rusak.png'; }
+  else if (prompt.includes('gambar saja')) { mediaSrc = '/media/peta.png'; mediaOnly = true; }
+  else if (prompt.includes('gambar')) { reply = 'Ini peta buatannya.'; mediaSrc = '/media/peta.png'; }
   else if (prompt.includes('halo')) reply = 'Halo dari fixture Muse.';
   const bubble = document.createElement('div');
   bubble.className = 'prose';
   messages.appendChild(bubble);
   typing.style.display = 'block';
   stopBtn.style.display = 'block';
-  const words = reply.split(' ');
+  const words = mediaOnly ? [] : reply.split(' ');
   let i = 0;
   timer = setInterval(() => {
     i++;
@@ -251,6 +296,13 @@ function doSend() {
       clearInterval(timer);
       typing.style.display = 'none';
       stopBtn.style.display = 'none';
+      // Media hasil generate muncul sesaat sesudah teks selesai.
+      if (mediaSrc) setTimeout(() => {
+        const img = document.createElement('img');
+        img.src = mediaSrc;
+        img.alt = 'hasil generate';
+        bubble.appendChild(img);
+      }, 300);
     }
   }, 150);
 }
@@ -307,6 +359,35 @@ async function waitFinal(id: string) {
 
 beforeAll(async () => {
   fixture = createServer((req, res) => {
+    if (req.url === '/media/peta.png') {
+      // PNG 64x64 valid (dibangun manual: IHDR + IDAT zlib + IEND).
+      const chunk = (type: string, data: Buffer) => {
+        const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type), data]);
+        const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body) >>> 0);
+        return Buffer.concat([len, body, crc]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(64, 0); ihdr.writeUInt32BE(64, 4);
+      ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+      const raw = Buffer.alloc(64 * (1 + 64 * 3));
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+        const o = y * (1 + 64 * 3) + 1 + x * 3;
+        raw[o] = 0; raw[o + 1] = 120; raw[o + 2] = 200;
+      }
+      const png = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+      ]);
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(png);
+      return;
+    }
+    if (req.url === '/media/rusak.png') {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('tidak ada');
+      return;
+    }
     if (req.url === '/api/session') {
       const cookie = req.headers.cookie ?? '';
       if (cookie.includes('hatch_sess=') && !cookie.includes('hatch_sess=expired')) {
@@ -557,6 +638,58 @@ describe('E2E fixture muse-session', async () => {
     expect(JSON.stringify(adopted)).not.toContain('fixture-valid');
     expect((await waitFinal(id)).status).toBe('connected');
     await api('DELETE', `/api/muse-accounts/${id}`, ownerToken);
+  }, 900_000);
+
+  it('media gambar Muse tertangkap jadi lampiran pesan (termasuk media-saja + gagal jujur)', async () => {
+    const agent = await api<{ agent: { id: string } }>('POST', '/api/agents', ownerToken, {
+      handle: 'muse-media',
+      displayName: 'Muse Media',
+      brainType: 'muse-session',
+      permissionLevel: 3,
+      brainConfig: { accountId, threadMode: 'side' },
+    });
+    const mediaAgentId = agent.json.agent.id;
+    const room = await api<{ room: { id: string } }>('POST', '/api/rooms', ownerToken, {
+      name: 'Ruang Media',
+      memberIds: [mediaAgentId],
+    });
+    const roomId = room.json.room.id;
+    type Msg = { id: string; senderId: string; kind: string; parts: Array<{ type: string; text?: string; uri?: string; mimeType?: string; name?: string }> };
+    const listMsgs = async () => (await api<{ messages: Msg[] }>('GET', `/api/rooms/${roomId}/messages`, ownerToken)).json.messages;
+
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media buatkan gambar peta' });
+    const withImage = await waitFor(async () => {
+      const msgs = await listMsgs();
+      return msgs.find((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file' && p.mimeType === 'image/png')) ?? null;
+    });
+    expect(withImage.parts.some((p) => p.text?.includes('Ini peta buatannya.'))).toBe(true);
+    const filePart = withImage.parts.find((p) => p.type === 'file')!;
+    expect(filePart.name).toBe('peta.png');
+    const attRes = await fetch(`${base}${filePart.uri}`, { headers: { authorization: `Bearer ${ownerToken}` } });
+    expect(attRes.status).toBe(200);
+    const bytes = Buffer.from(await attRes.arrayBuffer());
+    expect(bytes.subarray(0, 4).toString('hex')).toBe('89504e47');
+    const trace = (await listMsgs()).find((m) => m.kind === 'tool_trace' && m.parts.some((p) => p.text?.includes('media hasil generate Muse ditangkap')));
+    expect(trace).toBeTruthy();
+
+    // Media-saja (tanpa teks) tetap balasan, bukan pass.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media gambar saja' });
+    const mediaOnly = await waitFor(async () => {
+      const msgs = await listMsgs();
+      const files = msgs.filter((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file'));
+      return files.length >= 2 ? files[1] : null;
+    });
+    expect(mediaOnly.id).not.toBe(withImage.id);
+
+    // Media rusak: catatan jujur + tautan thread, tanpa lampiran.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media gambar rusak' });
+    const failed = await waitFor(async () => {
+      const msgs = await listMsgs();
+      return msgs.find((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.text?.includes('gagal diambil'))) ?? null;
+    });
+    expect(failed.parts.some((p) => p.text?.includes('Buka di Muse:'))).toBe(true);
+    expect(failed.parts.some((p) => p.text?.includes(fixtureBase))).toBe(true);
+    expect(failed.parts.some((p) => p.type === 'file')).toBe(false);
   }, 900_000);
 
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {

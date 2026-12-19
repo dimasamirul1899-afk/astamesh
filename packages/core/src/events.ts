@@ -85,7 +85,10 @@ export type StreamEvent =
   | { type: 'brain.tool_call'; callId: string; name: string; args: Record<string, unknown> }
   | { type: 'brain.pass'; reason?: string; usage?: TokenUsage }
   | { type: 'brain.done'; usage?: TokenUsage }
-  | { type: 'brain.error'; message: string };
+  | { type: 'brain.error'; message: string }
+  /** Media hasil generate brain (mis. gambar Muse): hub menyimpannya
+   * sebagai lampiran pesan balasan. dataBase64 dibatasi hub 25MB. */
+  | { type: 'brain.media'; name: string; mimeType: string; dataBase64: string };
 
 export type BrainEvent = Extract<StreamEvent, { type: `brain.${string}` }>;
 export type ClientEvent = Exclude<StreamEvent, BrainEvent>;

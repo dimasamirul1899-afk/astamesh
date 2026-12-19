@@ -69,7 +69,7 @@ import {
 } from './store.js';
 import { ToolGateway, type ToolHost } from './tools.js';
 import { agentRunSemaphoreFromEnv, RunSemaphore, SemaphoreBusyError } from './run-semaphore.js';
-import { resolveAttachmentsForBrain } from './attachments.js';
+import { resolveAttachmentsForBrain, saveAttachment, filePart, MAX_ATTACHMENT_BYTES } from './attachments.js';
 import type { GenerateResult, MediaKind, MediaService } from './media.js';
 
 /** Default per-room brake: max consecutive agent turns in one chat stretch. */
@@ -764,6 +764,9 @@ export class Hub implements ToolHost {
     let text = '';
     let usage: TokenUsage | undefined;
     const traces: string[] = [];
+    // Media hasil generate brain (mis. gambar Muse): disimpan sebagai
+    // lampiran pesan balasan saat run selesai 'replied'.
+    const brainMedia: { name: string; mimeType: string; dataBase64: string }[] = [];
     let outcome: 'replied' | 'pass' | 'error' = 'error';
     let errorMessage = '';
     let stopped = false;
@@ -812,6 +815,8 @@ export class Hub implements ToolHost {
                       }));
         } else if (ev.type === 'brain.tool_trace') {
           traces.push(ev.text);
+        } else if (ev.type === 'brain.media') {
+          brainMedia.push({ name: ev.name, mimeType: ev.mimeType, dataBase64: ev.dataBase64 });
         } else if (ev.type === 'brain.tool_call') {
           traces.push(`tool: ${ev.name}(${JSON.stringify(ev.args).slice(0, 200)})`);
         } else if (ev.type === 'brain.pass') {
@@ -821,8 +826,9 @@ export class Hub implements ToolHost {
           usage = ev.usage;
           // A literal [PASS] reply is a pass, not a chat message: it must
           // not re-enter routing as a new trigger (that built the chains).
+          // Balasan media-saja tetap balasan, bukan pass.
           const trimmed = text.trim();
-          outcome = trimmed && trimmed !== '[PASS]' ? 'replied' : 'pass';
+          outcome = (trimmed && trimmed !== '[PASS]') || brainMedia.length > 0 ? 'replied' : 'pass';
         } else if (ev.type === 'brain.error') {
           outcome = 'error';
           errorMessage = ev.message;
@@ -913,11 +919,42 @@ export class Hub implements ToolHost {
           ));
     (await recordUsage());
 
+    // Simpan media brain sebagai lampiran pesan balasan. Gagal simpan
+    // (root lampiran tidak ada / berkas >25MB) dilaporkan jujur dalam
+    // teks, bukan diam-diam hilang.
+    const replyParts: Part[] = [];
+    let replyText = text.trim();
+    if (brainMedia.length > 0) {
+      if (this.attachmentsRoot) {
+        for (const m of brainMedia) {
+          try {
+            const data = Buffer.from(m.dataBase64, 'base64');
+            if (data.length > MAX_ATTACHMENT_BYTES) throw new Error('berkas melebihi 25MB');
+            const att = await saveAttachment(this.db, this.attachmentsRoot, {
+              workspaceId: agent.workspaceId,
+              roomId: room.id,
+              uploaderId: agent.id,
+              name: m.name,
+              mimeType: m.mimeType,
+              data,
+              source: 'generated',
+            });
+            replyParts.push(filePart(att));
+          } catch (err) {
+            replyText += `${replyText ? '\n\n' : ''}Catatan: media dari brain (${m.name}) gagal disimpan sebagai lampiran: ${String(err instanceof Error ? err.message : err).slice(0, 160)}`;
+          }
+        }
+      } else {
+        replyText += `${replyText ? '\n\n' : ''}Catatan: brain menghasilkan ${brainMedia.length} media tetapi engine ini tidak memiliki penyimpanan lampiran.`;
+      }
+    }
+    if (replyText) replyParts.unshift({ type: 'text', text: replyText });
+
     const reply = (await insertMessage(this.db, {
           roomId: room.id,
           senderId: agent.id,
           kind: 'chat',
-          parts: [{ type: 'text', text: text.trim() }],
+          parts: replyParts,
           replyTo: trigger.id,
           taskId: trigger.taskId,
           hop: trigger.hop + 1,
