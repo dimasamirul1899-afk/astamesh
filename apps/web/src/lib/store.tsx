@@ -83,6 +83,7 @@ interface Store {
   draftTick: number;
   inviteAgentToRoom: (roomId: string, agentId: string) => Promise<void>;
   removeAgentFromRoom: (roomId: string, agentId: string) => Promise<void>;
+  deleteRoom: (roomId: string) => Promise<{ ok: boolean; hidden?: boolean; deleted?: { messages: number; attachments: number; tasks: number } }>;
   updateRoomHopLimit: (roomId: string, hopLimit: number) => Promise<void>;
   refreshMemory: (q: string, scope: string) => Promise<void>;
   refreshTask: (id: string) => Promise<void>;
@@ -359,6 +360,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // dan ruang langsung segar tanpa refresh manual.
         reloadRef.current();
         break;
+      case 'room.deleted': {
+        // Ruang dihapus pengguna lain (atau tab lain): keluarkan dari
+        // daftar; bila sedang dibuka, reload memilih ruang tersisa
+        // dengan pesan jujur — bukan layar rusak.
+        setRooms((rs) => rs.filter((r) => r.id !== e.roomId));
+        setMessages((ms) => ms.filter((m) => m.roomId !== e.roomId));
+        roomPagesRef.current.delete(e.roomId);
+        if (activeRoomRef.current === e.roomId) setActiveRoomIdState(null);
+        toast(`Ruang "${e.name}" telah dihapus.`, 'info');
+        reloadRef.current();
+        break;
+      }
       case 'agent.deleted': {
         setAgents((as) => as.filter((a) => a.id !== e.agentId));
         const gone = new Set(e.privateRoomIds);
@@ -674,6 +687,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       : r)));
   }, [client]);
 
+  /** Ruang hilang dari state lokal; bila sedang dibuka, pindah ke ruang tersisa. */
+  const dropRoomLocal = useCallback((roomId: string) => {
+    setRooms((rs) => {
+      const rest = rs.filter((r) => r.id !== roomId);
+      if (activeRoomRef.current === roomId) {
+        const next = rest.find((r) => r.kind !== 'dm') ?? rest[0] ?? null;
+        setActiveRoomIdState(next?.id ?? null);
+        if (next) {
+          const page = roomPagesRef.current.get(next.id);
+          if (page && !page.loaded) void loadRoomLatest(next.id);
+          void loadHandoffs(next.id);
+        }
+      }
+      return rest;
+    });
+    setMessages((ms) => ms.filter((m) => m.roomId !== roomId));
+    roomPagesRef.current.delete(roomId);
+  }, [loadRoomLatest, loadHandoffs]);
+
+  const deleteRoom = useCallback(async (roomId: string) => {
+    const res = await client.deleteRoom(roomId);
+    dropRoomLocal(roomId);
+    return res;
+  }, [client, dropRoomLocal]);
+
   const updateRoomHopLimit = useCallback(async (roomId: string, hopLimit: number) => {
     const updated = await client.updateRoomHopLimit(roomId, hopLimit);
     setRooms((rs) => rs.map((r) => (r.id === roomId ? { ...r, hopLimit: updated.hopLimit } : r)));
@@ -887,9 +925,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     activeRoomId, setActiveRoomId, view, setView, selectedAgentId, openAgent, rightTab, setRightTab,
     rightOpen, setRightOpen, selectedTaskId, setSelectedTaskId,
     theme, setTheme, toasts, toast, dismissToast, queuedCount,
-    sendMessage, sendMessageWithFiles, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
+    sendMessage, sendMessageWithFiles, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, deleteRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName,
     switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById,
-  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, upsertRoom, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, connectors, refreshConnectors, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
+  }), [client, connection, setConnection, connected, online, loading, loadError, loadAll, agents, upsertAgent, removeAgent, rooms, upsertRoom, messages, tasks, handoffs, createHandoff, setMemberPaused, handoffDialog, openHandoffDialog, closeHandoffDialog, memory, memoryError, memoryHint, knowledge, approvals, usage, devices, deviceExecs, refreshDevices, refreshDeviceExecs, upsertDeviceExec, connectors, refreshConnectors, activeRoomId, setActiveRoomId, view, selectedAgentId, rightTab, rightOpen, selectedTaskId, theme, setTheme, toasts, toast, dismissToast, queuedCount, sendMessage, loadOlderMessages, hasOlderMessages, getDraft, setDraft, draftTick, inviteAgentToRoom, removeAgentFromRoom, deleteRoom, updateRoomHopLimit, refreshMemory, refreshTask, upsertTask, meId, me, myRole, activeWorkspaceName, switchWorkspace, logout, setMe, refreshMe, resendVerification, agentById]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

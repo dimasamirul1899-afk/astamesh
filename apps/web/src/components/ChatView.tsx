@@ -239,7 +239,12 @@ export function ChatView() {
       )}
       <div ref={scrollRef} onScroll={onScroll} className="scroll-area flex-1 overflow-y-auto" role="log" aria-label="Riwayat pesan room">
         <div ref={contentRef} className="chat-column flex flex-col px-4 py-5 sm:px-6 lg:px-8">
-          {roomMessages.length === 0 ? (
+          {!room ? (
+            <EmptyState
+              title="Belum ada ruang"
+              body="Workspace ini belum punya ruang. Buat ruang baru lewat tombol Ruang baru di sidebar kiri untuk mulai mengobrol dengan agent."
+            />
+          ) : roomMessages.length === 0 ? (
             isDm ? (
               <EmptyState
                 title="Mulai percakapan"

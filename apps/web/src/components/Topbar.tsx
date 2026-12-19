@@ -1,6 +1,7 @@
 import { ArrowLeftRight, Menu, PanelLeft, PanelRight, Square, Users, Wifi, WifiOff } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { Avatar, Button, IconButton } from './ui';
+import { RoomMenu } from './DeleteRoomDialog';
 
 const MODE_LABEL: Record<string, string> = {
   open: 'Terbuka', sequential: 'Bergiliran', moderator: 'Moderator', workflow: 'Workflow',
@@ -30,6 +31,7 @@ export function Topbar({ onOpenSidebar, sidebarCollapsed, onToggleSidebar }: { o
                 <span className="font-mono text-mono-md text-primary" aria-hidden>#</span>
               )}
               <h1 className="max-w-[38vw] truncate font-title text-title-md text-on-surface sm:max-w-[320px]">{room?.name ?? 'Room'}</h1>
+              {room && <RoomMenu room={room} />}
             </div>
             {room?.kind === 'dm' ? (
               <>

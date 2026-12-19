@@ -519,6 +519,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_friendships_pair
 CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status);
 CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships(addressee_id, status);
 
+-- v0.22.10 Hapus ruang: DM disembunyikan per pengguna (bukan dihapus
+-- sepihak); muncul lagi bila ada pesan lebih baru dari hidden_at.
+CREATE TABLE IF NOT EXISTS dm_hidden (
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  user_id TEXT NOT NULL,
+  hidden_at TEXT NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dm_hidden_user ON dm_hidden(user_id);
+
 CREATE TABLE IF NOT EXISTS room_members (
   room_id TEXT NOT NULL REFERENCES rooms(id),
   agent_id TEXT NOT NULL REFERENCES agents(id),

@@ -335,6 +335,93 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
 
 // ---------- rooms ----------
 
+export interface RoomDeletionResult {
+  messageCount: number;
+  attachmentCount: number;
+  taskCount: number;
+  /** Berkas fisik lampiran yang harus dihapus pemanggil sesudah transaksi. */
+  files: { workspaceId: string; storageName: string; thumbName: string | null }[];
+}
+
+export interface RoomDeleteInfo {
+  messageCount: number;
+  attachmentCount: number;
+  taskCount: number;
+}
+
+export async function roomDeleteInfo(db: Db, roomId: string): Promise<RoomDeleteInfo> {
+  const row = (await db.get(
+    `SELECT
+       (SELECT COUNT(*) FROM messages WHERE room_id = ?) AS messages,
+       (SELECT COUNT(*) FROM attachments WHERE room_id = ?) AS attachments,
+       (SELECT COUNT(*) FROM tasks WHERE room_id = ?) AS tasks`,
+    [roomId, roomId, roomId],
+  )) as { messages: number | string; attachments: number | string; tasks: number | string } | undefined;
+  return {
+    messageCount: Number(row?.messages ?? 0),
+    attachmentCount: Number(row?.attachments ?? 0),
+    taskCount: Number(row?.tasks ?? 0),
+  };
+}
+
+/**
+ * Hapus ruang biasa secara permanen dalam satu transaksi: pesan,
+ * lampiran (barisnya; berkas fisik dikembalikan ke pemanggil), tugas +
+ * evidence/verifikasi/handoff terkait, routing/admission per pesan,
+ * memori scope ruang, keanggotaan, lalu baris ruang. Persetujuan
+ * pending di ruang ditolak (jejak audit tetap), job media yang belum
+ * selesai digagalkan agar poller tidak menulis ke ruang yang hilang.
+ * usage_ledger dipertahankan sebagai audit pemakaian.
+ */
+export async function deleteRoomCascade(db: Db, room: Room): Promise<RoomDeletionResult> {
+  return tx(db, async () => {
+    const roomId = room.id;
+    const now = nowIso();
+    const info = await roomDeleteInfo(db, roomId);
+    const files = (await db.all(
+      'SELECT workspace_id AS "workspaceId", storage_name AS "storageName", thumb_name AS "thumbName" FROM attachments WHERE room_id = ?',
+      [roomId],
+    )) as RoomDeletionResult['files'];
+
+    if (db.dialect === 'sqlite') {
+      await db.run('DELETE FROM context_fts WHERE id IN (SELECT id FROM context_items WHERE scope = ?)', [`/room/${roomId}`]);
+    }
+    await db.run('DELETE FROM context_items WHERE scope = ?', [`/room/${roomId}`]);
+
+    await db.run("UPDATE approvals SET status = 'rejected', decided_by = 'system' WHERE room_id = ? AND status = 'pending'", [roomId]);
+    await db.run("UPDATE media_jobs SET status = 'failed', error = 'ruang dihapus', updated_at = ? WHERE room_id = ? AND status = 'pending'", [now, roomId]);
+
+    await db.run('DELETE FROM task_evidence WHERE task_id IN (SELECT id FROM tasks WHERE room_id = ?)', [roomId]);
+    await db.run('DELETE FROM task_verifications WHERE task_id IN (SELECT id FROM tasks WHERE room_id = ?)', [roomId]);
+    await db.run('DELETE FROM handoffs WHERE task_id IN (SELECT id FROM tasks WHERE room_id = ?) OR message_id IN (SELECT id FROM messages WHERE room_id = ?)', [roomId, roomId]);
+    await db.run('DELETE FROM tasks WHERE room_id = ?', [roomId]);
+
+    await db.run('DELETE FROM routing_decisions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)', [roomId]);
+    await db.run('DELETE FROM admissions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)', [roomId]);
+    await db.run('DELETE FROM messages WHERE room_id = ?', [roomId]);
+    await db.run('DELETE FROM attachments WHERE room_id = ?', [roomId]);
+    await db.run('DELETE FROM room_members WHERE room_id = ?', [roomId]);
+    await db.run('DELETE FROM dm_hidden WHERE room_id = ?', [roomId]);
+    await db.run('DELETE FROM rooms WHERE id = ?', [roomId]);
+
+    return { ...info, files };
+  });
+}
+
+/** Sembunyikan DM dari daftar satu pengguna (pihak lain tidak terpengaruh). */
+export async function hideDmForUser(db: Db, roomId: string, userId: string): Promise<void> {
+  await db.run(
+    'INSERT INTO dm_hidden (room_id, user_id, hidden_at) VALUES (?, ?, ?) ON CONFLICT (room_id, user_id) DO UPDATE SET hidden_at = excluded.hidden_at',
+    [roomId, userId, nowIso()],
+  );
+}
+
+/** DM dibuka/dikirim lagi oleh pengguna → tidak lagi tersembunyi baginya. */
+export async function unhideDmForUser(db: Db, roomId: string, userId: string): Promise<void> {
+  await db.run('DELETE FROM dm_hidden WHERE room_id = ? AND user_id = ?', [roomId, userId]);
+}
+
+
 export async function createRoom(
   db: Db,
   input: {

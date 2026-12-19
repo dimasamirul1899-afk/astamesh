@@ -180,6 +180,8 @@ export interface Room {
   dmPeer?: { userId: string; name: string } | null;
   /** DM: boleh kirim hanya saat friendship accepted. */
   dmCanSend?: boolean;
+  /** v0.22.10: pengguna ini boleh menghapus ruang (owner/pembuat). */
+  canDelete?: boolean;
   /** Batas giliran agent beruntun per stretch chat (1–20). */
   hopLimit: number;
   memberIds: string[];
@@ -341,6 +343,7 @@ export type StreamEvent =
   | { type: 'agent.updated'; agentId: string }
   | { type: 'agent.deleted'; agentId: string; privateRoomIds: string[] }
   | { type: 'room.created'; roomId: string }
+  | { type: 'room.deleted'; roomId: string; name: string }
   | { type: 'task.updated'; task: Task }
   | { type: 'handoff.updated'; roomId: string; handoff: Handoff }
   | { type: 'member.paused'; roomId: string; agentId: string; paused: boolean }

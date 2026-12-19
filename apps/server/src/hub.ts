@@ -302,6 +302,27 @@ export class Hub implements ToolHost {
     (await this.emit({ type: 'room.created', roomId }, workspaceId));
   }
 
+  /**
+   * Batalkan run aktif ruang sebelum ruang dihapus: abort brain yang
+   * berjalan, tandai stop agar antrean pembicara berikutnya dilewati,
+   * siarkan stop ke instance lain. Pemanggil menunggu whenIdle
+   * (berbatas) lalu menghapus baris; announceRoomDeleted sesudahnya.
+   * Berbeda dari stopRoom: tidak menulis pesan sistem ke ruang yang
+   * akan hilang.
+   */
+  cancelRoomRuns(roomId: string): void {
+    this.applyRemoteStop(roomId);
+    void this.bus?.publishControl('stop-room', { roomId });
+  }
+
+  /** Ruang terhapus: klien yang membukanya berpindah dengan pesan jujur. */
+  async announceRoomDeleted(roomId: string, workspaceId: string, name: string): Promise<void> {
+    this.roomCache.delete(roomId);
+    this.runtime.delete(roomId);
+    this.queues.delete(roomId);
+    (await this.emit({ type: 'room.deleted', roomId, name }, workspaceId));
+  }
+
   /** User dengan koneksi WS aktif (untuk presence Friends). */
   async onlineUserIds(): Promise<Set<string>> {
     return (await this.bus?.presenceUserIds()) ?? new Set<string>();

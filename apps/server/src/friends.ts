@@ -306,7 +306,11 @@ export async function openDm(db: Db, friendshipId: string, userId: string, creat
   }
   const peer = otherParty(f, userId);
   const existing = await getDmRoom(db, userId, peer);
-  if (existing) return existing;
+  if (existing) {
+    // Membuka DM secara eksplisit memunculkannya lagi bagi pembuka.
+    await db.run('DELETE FROM dm_hidden WHERE room_id = ? AND user_id = ?', [existing.id, userId]);
+    return existing;
+  }
   try {
     return await createRoom(db, {
       workspaceId: null,
@@ -365,11 +369,17 @@ export async function listDmRoomsForUser(db: Db, userId: string): Promise<Room[]
  * workspace menurut created_at, lalu DM menurut created_at.
  */
 export async function listRoomsForBootstrap(db: Db, workspaceId: string, userId: string): Promise<Room[]> {
+  // DM yang disembunyikan pengguna (Hapus percakapan) tersaring di
+  // query yang sama: tersembunyi kecuali ada pesan lebih baru dari
+  // hidden_at. Tanpa query tambahan — anggaran bootstrap tetap.
   const rows = (await db.all(
-    `SELECT * FROM rooms
-      WHERE workspace_id = ? OR (kind = 'dm' AND (dm_pair_key LIKE ? OR dm_pair_key LIKE ?))
-      ORDER BY created_at`,
-    [workspaceId, `${userId}:%`, `%:${userId}`],
+    `SELECT r.* FROM rooms r
+      LEFT JOIN dm_hidden h ON h.room_id = r.id AND h.user_id = ?
+      WHERE (r.workspace_id = ? OR (r.kind = 'dm' AND (r.dm_pair_key LIKE ? OR r.dm_pair_key LIKE ?)))
+        AND NOT (r.kind = 'dm' AND h.hidden_at IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.room_id = r.id AND m.created_at > h.hidden_at))
+      ORDER BY r.created_at`,
+    [userId, workspaceId, `${userId}:%`, `%:${userId}`],
   )) as Row[];
   const wsRooms: Room[] = [];
   const dmRooms: Room[] = [];

@@ -397,6 +397,8 @@ export interface AstaClient {
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
   addRoomMember(roomId: string, agentId: string): Promise<void>;
   removeRoomMember(roomId: string, agentId: string): Promise<void>;
+  roomDeleteInfo(roomId: string): Promise<{ kind: 'room' | 'dm'; name: string; canDelete: boolean; canHide: boolean; messageCount: number; attachmentCount: number; taskCount: number }>;
+  deleteRoom(roomId: string): Promise<{ ok: boolean; hidden?: boolean; deleted?: { messages: number; attachments: number; tasks: number } }>;
   updateRoomHopLimit(roomId: string, hopLimit: number): Promise<Room>;
   listMessages(roomId: string, opts?: ListMessagesOpts): Promise<MessagePageResult>;
   sendMessage(roomId: string, text: string, replyTo?: string, clientMessageId?: string): Promise<Message>;
@@ -624,6 +626,7 @@ function mapRoom(raw: Raw): Room {
     kind,
     dmPeer,
     dmCanSend: raw.dmCanSend === true,
+    canDelete: raw.canDelete === true,
     hopLimit: typeof raw.hopLimit === 'number' ? raw.hopLimit : 3,
     memberIds: members.map((m) => str(m.agentId)),
     pausedMemberIds: members.filter((m) => m.paused === true).map((m) => str(m.agentId)),
@@ -942,6 +945,9 @@ class EngineClient implements AstaClient {
       case 'room.created':
         emit({ type: 'room.created', roomId: str(raw.roomId) });
         break;
+      case 'room.deleted':
+        emit({ type: 'room.deleted', roomId: str(raw.roomId), name: str(raw.name) });
+        break;
       case 'presence':
         for (const a of arr(raw.agents) as Raw[]) {
           const status = str(a.status, 'offline') as Agent['status'];
@@ -1211,6 +1217,16 @@ class EngineClient implements AstaClient {
 
   async removeRoomMember(roomId: string, agentId: string): Promise<void> {
     await this.req(`/api/rooms/${roomId}/members/${agentId}`, { method: 'DELETE' });
+  }
+
+  /** Info sebelum hapus ruang: jumlah pesan/lampiran/tugas + izin. */
+  async roomDeleteInfo(roomId: string): Promise<{ kind: 'room' | 'dm'; name: string; canDelete: boolean; canHide: boolean; messageCount: number; attachmentCount: number; taskCount: number }> {
+    return this.req(`/api/rooms/${roomId}/delete-info`);
+  }
+
+  /** Ruang biasa: hapus permanen. DM: sembunyikan dari daftar sendiri. */
+  async deleteRoom(roomId: string): Promise<{ ok: boolean; hidden?: boolean; deleted?: { messages: number; attachments: number; tasks: number } }> {
+    return this.req(`/api/rooms/${roomId}`, { method: 'DELETE' });
   }
 
   async listMessages(roomId: string, opts: ListMessagesOpts = {}): Promise<MessagePageResult> {

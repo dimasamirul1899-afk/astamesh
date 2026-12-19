@@ -7,6 +7,7 @@ import {
 import { useStore, type View } from '../lib/store';
 import { Avatar, Button, Chip, Field, IconButton, Logo, SkeletonRows, StatusDot, cx, inputCls } from './ui';
 import { SidebarDownloads } from './DownloadButtons';
+import { RoomMenu } from './DeleteRoomDialog';
 import { UpdateButton } from './UpdateButton';
 import { fmtNumber } from '../lib/format';
 
@@ -367,13 +368,13 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
                     const active = room.id === s.activeRoomId && s.view === 'chat';
                     const working = workingInRoom(room.memberIds);
                     return (
-                      <li key={room.id}>
+                      <li key={room.id} className="group/room flex items-center">
                         <button
                           type="button"
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { s.setActiveRoomId(room.id); s.setView('chat'); onClose(); }}
                           className={cx(
-                            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)] max-md:min-h-11',
+                            'flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)] max-md:min-h-11',
                             active
                               ? 'glass-soft text-on-surface shadow-sm'
                               : 'text-on-surface-variant hover:bg-surface-container/60',
@@ -393,6 +394,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
                             <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
                           ) : null}
                         </button>
+                        <RoomMenu room={room} className="opacity-0 transition-opacity duration-[var(--motion-state)] group-hover/room:opacity-100 focus-within:opacity-100 max-md:opacity-100" />
                       </li>
                     );
                   })}

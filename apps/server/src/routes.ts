@@ -11,6 +11,8 @@ import { registerDownloadRoutes } from './downloads.js';
 // health/login/register/card. Every tenant query is scoped to the
 // session's active workspace; cross-workspace access returns 404.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   addMemberSchema,
   approvalDecideSchema,
@@ -107,6 +109,10 @@ import {
   createRoom,
   agentDeletionPreview,
   deleteAgentCascade,
+  deleteRoomCascade,
+  hideDmForUser,
+  roomDeleteInfo,
+  unhideDmForUser,
   getAgent,
   getAgentByHandle,
   getAgentInWorkspace,
@@ -395,7 +401,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   /** Serialisasi ruang untuk API: dmPairKey tidak keluar; DM membawa lawan bicara + izin kirim. */
   const serializeRoom = async (req: FastifyRequest, room: Room) => {
     const { dmPairKey: _omit, privateAgentId: _omitPrivate, ...rest } = room;
-    if (room.kind !== 'dm') return { ...rest, kind: 'room' as const };
+    if (room.kind !== 'dm') {
+      const canDelete = req.auth!.workspaceRole === 'owner' || room.createdBy === req.auth!.agentId;
+      return { ...rest, kind: 'room' as const, canDelete };
+    }
     const access = await dmAccess(db, room, req.auth!.userId);
     return {
       ...rest,
@@ -500,7 +509,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.22.9' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.22.10' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -797,7 +806,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.get('/.well-known/agent-card.json', async () => ({
         name: 'AstaMesh Engine',
         description: 'Multi-agent workspace engine',
-        version: '0.22.9',
+        version: '0.22.10',
         capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
       }));
@@ -1825,12 +1834,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
           rooms: all.map((r) => {
             const { dmPairKey: _omit, privateAgentId: _omitPrivate, ...rest } = r;
             if (r.kind !== 'dm') {
-              return { ...rest, kind: 'room' as const, members: membersByRoom.get(r.id) ?? [] };
+              // Hapus ruang: owner workspace atau pembuat ruang.
+              const canDelete = req.auth!.workspaceRole === 'owner' || r.createdBy === req.auth!.agentId;
+              return { ...rest, kind: 'room' as const, canDelete, members: membersByRoom.get(r.id) ?? [] };
             }
             const info = dmInfo.get(r.id);
             return {
               ...rest,
               kind: 'dm' as const,
+              canDelete: false,
               dmPeer: info?.peer ?? null,
               dmCanSend: info?.canSend ?? false,
               members: [],
@@ -1897,6 +1909,53 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
     if (!parsed.success) return (await zodFail(reply, parsed.error.issues));
     const updated = (await updateRoomHopLimit(db, room.id, parsed.data.hopLimit));
     return { room: updated, members: (await listMembers(db, room.id)) };
+  });
+
+  // Info sebelum hapus ruang: jumlah yang ikut terhapus + izin pemanggil.
+  app.get('/api/rooms/:id/delete-info', { preHandler: sessionOnly }, async (req, reply) => {
+    const room = (await roomForChat(req, (req.params as { id: string }).id));
+    if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
+    const info = await roomDeleteInfo(db, room.id);
+    const canDelete = room.kind !== 'dm' && (req.auth!.workspaceRole === 'owner' || room.createdBy === req.auth!.agentId);
+    return { kind: room.kind, name: room.name, canDelete, canHide: room.kind === 'dm', ...info };
+  });
+
+  // Hapus ruang (session only). Ruang biasa: permanen untuk semua —
+  // hanya owner workspace atau pembuat ruang. DM: tidak dihapus
+  // sepihak; "hapus percakapan" menyembunyikannya dari daftar
+  // pemanggil saja dan muncul lagi bila ada pesan baru.
+  app.delete('/api/rooms/:id', { preHandler: sessionOnly }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const room = await getRoom(db, id);
+    if (!room) return (await fail(reply, 404, 'room tidak ditemukan'));
+    if (room.kind === 'dm') {
+      if (!(await dmAccess(db, room, req.auth!.userId))) return (await fail(reply, 404, 'room tidak ditemukan'));
+      await hideDmForUser(db, room.id, req.auth!.userId);
+      return { ok: true, hidden: true };
+    }
+    if (room.workspaceId !== req.auth!.workspaceId) return (await fail(reply, 404, 'room tidak ditemukan'));
+    const canDelete = req.auth!.workspaceRole === 'owner' || room.createdBy === req.auth!.agentId;
+    if (!canDelete) return (await fail(reply, 403, 'hanya owner workspace atau pembuat ruang yang bisa menghapus ruang ini'));
+    // Batalkan run aktif dulu agar tidak ada proses yatim menulis ke
+    // ruang yang hilang; tunggu terbatas, penghapusan tetap jalan.
+    hub.cancelRoomRuns(room.id);
+    await Promise.race([
+      hub.whenIdle(room.id),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+    const result = await deleteRoomCascade(db, room);
+    // Berkas fisik lampiran ikut dihapus sesudah transaksi berhasil.
+    for (const f of result.files) {
+      try { rmSync(join(deps.attachmentsDir, f.workspaceId, f.storageName), { force: true }); } catch { /* berkas hilang bukan alasan gagal */ }
+      if (f.thumbName) {
+        try { rmSync(join(deps.attachmentsDir, f.workspaceId, f.thumbName), { force: true }); } catch { /* abaikan */ }
+      }
+    }
+    await hub.announceRoomDeleted(room.id, room.workspaceId, room.name);
+    return {
+      ok: true,
+      deleted: { messages: result.messageCount, attachments: result.attachmentCount, tasks: result.taskCount },
+    };
   });
 
   app.post('/api/rooms/:id/members', { preHandler: authGuard }, async (req, reply) => {
@@ -1995,6 +2054,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       meta: parsed.data.meta,
       clientMessageId: parsed.data.clientMessageId,
     }, { room, senderKind: req.auth!.viaApiToken ? undefined : 'human' });
+    // Mengirim ke DM yang disembunyikan memunculkannya lagi bagi pengirim.
+    if (room.kind === 'dm' && req.auth!.userId) await unhideDmForUser(db, roomId, req.auth!.userId);
     return (await reply.code(201).send({ message }));
   });
 
