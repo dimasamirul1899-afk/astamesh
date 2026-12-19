@@ -5,6 +5,7 @@ import { Button, Field, Logo, cx, inputCls } from './ui';
 import {
   SHOW_ENGINE_FIELD,
   fetchAuthConfig,
+  isNativeShell,
   loginEngine,
   loginWithEmail,
   registerWithEmail,
@@ -12,6 +13,7 @@ import {
   resetPasswordWithToken,
   verifyEmailToken,
 } from '../lib/api';
+import { startNativeGoogleLogin } from '../lib/native-google';
 import { TurnstileWidget, type TurnstileHandle } from './Turnstile';
 
 type Tab = 'masuk' | 'daftar';
@@ -211,7 +213,18 @@ export function ConnectScreen({ notice }: { notice?: string }) {
                   type="button"
                   variant="secondary"
                   className="w-full"
-                  onClick={() => { window.location.href = `${baseUrl.replace(/\/$/, '')}/api/auth/google/start`; }}
+                  onClick={() => {
+                    if (isNativeShell()) {
+                      // Aplikasi native: login lewat browser sistem, hasil
+                      // kembali ke aplikasi lewat deep link (lihat App.tsx).
+                      setMsg('Membuka login Google di browser… Selesaikan di sana, lalu Anda kembali ke aplikasi.');
+                      void startNativeGoogleLogin(baseUrl).catch(() => {
+                        setMsg('Tidak bisa membuka browser untuk login Google. Silakan coba lagi.');
+                      });
+                    } else {
+                      window.location.href = `${baseUrl.replace(/\/$/, '')}/api/auth/google/start`;
+                    }
+                  }}
                 >
                   <GoogleIcon /> Masuk dengan Google
                 </Button>

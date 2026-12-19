@@ -74,7 +74,7 @@ import {
 import { consumeEmailToken, countRecentEmailTokens, createEmailToken, emailTokenRetryAfterSeconds } from './email-tokens.js';
 import type { Mailer } from './mailer.js';
 import type { Turnstile } from './turnstile.js';
-import type { GoogleAuthService } from './google-auth.js';
+import { MOBILE_AUTH_DEEP_LINK, type GoogleAuthService } from './google-auth.js';
 import { latestQuota, recordQuota } from './budget.js';
 import { bootstrapOwnerId, type Db } from './db.js';
 import type { Hub } from './hub.js';
@@ -509,7 +509,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.22.10' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.22.11' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -518,17 +518,28 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       }));
 
   // ---- login Google (OAuth 2.0 + PKCE, env-gated) ----
-  app.get('/api/auth/google/start', async (_req, reply) => {
+  app.get('/api/auth/google/start', async (req, reply) => {
         if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
-        return reply.redirect((await googleAuth.startAuthorization()), 302);
+        const query = (req.query ?? {}) as { flow?: string; nonce?: string };
+        const flow = query.flow === 'mobile' ? 'mobile' : 'web';
+        const nonce = typeof query.nonce === 'string' ? query.nonce : '';
+        if (flow === 'mobile' && !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
+          return (await fail(reply, 400, 'nonce aplikasi tidak sah'));
+        }
+        return reply.redirect((await googleAuth.startAuthorization({ flow, nonce })), 302);
       });
 
   app.get('/api/auth/google/callback', async (req, reply) => {
-        const failRedirect = () => reply.redirect(`${googleAuth.publicUrl}/?auth_error=google`, 302);
-        if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
         const query = (req.query ?? {}) as { code?: string; state?: string; error?: string };
-        if (query.error || !query.code) return failRedirect();
+        // State dikonsumsi lebih dulu agar alur mobile gagal pun kembali ke
+        // aplikasi (deep link error), bukan membuka web app di browser.
         const pending = (await googleAuth.consumeState(query.state));
+        const isMobile = pending?.flow === 'mobile';
+        const failRedirect = () => isMobile
+          ? reply.redirect(`${MOBILE_AUTH_DEEP_LINK}?error=google`, 302)
+          : reply.redirect(`${googleAuth.publicUrl}/?auth_error=google`, 302);
+        if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
+        if (query.error || !query.code) return failRedirect();
         if (!pending) return failRedirect();
         const profile = await googleAuth.exchangeCode(query.code, pending.codeVerifier);
         if (!profile) return failRedirect();
@@ -554,9 +565,31 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
         }
         const info = (await sessionInfo(db, user, null));
         if (!info) return failRedirect();
+        if (isMobile) {
+          // Aplikasi native: jangan taruh token sesi di URL. Terbitkan kode
+          // tukar sekali pakai (≤2 menit, terikat nonce aplikasi) dan
+          // kembalikan pengguna ke aplikasi lewat deep link.
+          const code = googleAuth.issueMobileCode(pending, user.id, info.activeWorkspaceId);
+          if (!code) return failRedirect();
+          return reply.redirect(`${MOBILE_AUTH_DEEP_LINK}?code=${encodeURIComponent(code)}`, 302);
+        }
         const { token } = (await createSession(db, user.id, info.activeWorkspaceId));
         // Token di fragment: tidak terkirim ke server/log, dibaca SPA lalu dibersihkan.
         return reply.redirect(`${googleAuth.publicUrl}/#token=${encodeURIComponent(token)}`, 302);
+      });
+
+  /** Tukar kode deep link aplikasi native → sesi. Kode sekali pakai dan
+   *  hanya sah bersama nonce yang dibuat aplikasi saat memulai login. */
+  app.post('/api/auth/google/mobile/exchange', { preHandler: authRateGuard }, async (req, reply) => {
+        if (!googleAuth.enabled) return (await fail(reply, 404, 'login Google tidak aktif'));
+        const body = (req.body ?? {}) as { code?: unknown; nonce?: unknown };
+        const code = typeof body.code === 'string' ? body.code : '';
+        const nonce = typeof body.nonce === 'string' ? body.nonce : '';
+        const exchanged = googleAuth.consumeMobileCode(code, nonce);
+        if (!exchanged) return (await fail(reply, 401, 'Kode login aplikasi tidak sah atau kedaluwarsa. Coba masuk lagi.'));
+        const user = (await getUserById(db, exchanged.userId));
+        if (!user) return (await fail(reply, 401, 'Kode login aplikasi tidak sah atau kedaluwarsa. Coba masuk lagi.'));
+        return (await startSession(reply, user));
       });
 
   const TURNSTILE_FAIL = 'Verifikasi keamanan gagal. Coba lagi.';
@@ -806,7 +839,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.get('/.well-known/agent-card.json', async () => ({
         name: 'AstaMesh Engine',
         description: 'Multi-agent workspace engine',
-        version: '0.22.10',
+        version: '0.22.11',
         capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
       }));

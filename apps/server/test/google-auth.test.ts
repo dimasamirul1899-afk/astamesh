@@ -131,6 +131,86 @@ describe('login Google', async () => {
   });
 });
 
+describe('login Google alur mobile (aplikasi Android)', async () => {
+  const NONCE = 'nonce-aplikasi-uji-0123456789abcdef';
+
+  async function startMobileAndGetState(nonce = NONCE): Promise<string> {
+    const res = await fetch(`${base}/api/auth/google/start?flow=mobile&nonce=${nonce}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    const url = new URL((await res.headers.get('location')) ?? '');
+    return url.searchParams.get('state')!;
+  }
+
+  async function exchange(code: string, nonce: string) {
+    return fetch(`${base}/api/auth/google/mobile/exchange`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, nonce }),
+    });
+  }
+
+  it('start mobile tanpa nonce sah ditolak 400', async () => {
+    const res = await fetch(`${base}/api/auth/google/start?flow=mobile&nonce=pendek`, { redirect: 'manual' });
+    expect(res.status).toBe(400);
+  });
+
+  it('callback mobile redirect deep link berisi kode, tukar kode memberi sesi', async () => {
+    profile = { sub: 'google-sub-mobile', email: 'mobile@gmail.com', email_verified: true, name: 'Mobile Uji' };
+    const state = await startMobileAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-m1&state=${state}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    const location = (await res.headers.get('location')) ?? '';
+    expect(location.startsWith('id.astastore.astamesh://auth/callback?code=')).toBe(true);
+    expect(location).not.toContain('token=');
+    const code = decodeURIComponent(location.split('code=')[1]);
+
+    const exchanged = await exchange(code, NONCE);
+    expect(exchanged.status).toBe(200);
+    const payload = (await exchanged.json()) as { token: string; user: { email: string } };
+    expect(payload.token.startsWith('ams_')).toBe(true);
+    expect(payload.user.email).toBe('mobile@gmail.com');
+    const me = await fetch(`${base}/api/auth/me`, { headers: { authorization: `Bearer ${payload.token}` } });
+    expect(me.status).toBe(200);
+
+    // Kode sekali pakai: tukar ulang ditolak.
+    const replay = await exchange(code, NONCE);
+    expect(replay.status).toBe(401);
+  });
+
+  it('nonce salah ditolak dan kode ikut hangus', async () => {
+    const state = await startMobileAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-m2&state=${state}`, { redirect: 'manual' });
+    const code = decodeURIComponent(((await res.headers.get('location')) ?? '').split('code=')[1]);
+    const wrong = await exchange(code, 'nonce-lain-0123456789abcdef0123');
+    expect(wrong.status).toBe(401);
+    const retry = await exchange(code, NONCE);
+    expect(retry.status).toBe(401);
+  });
+
+  it('callback mobile gagal redirect deep link error, bukan web', async () => {
+    profile = { sub: 'google-sub-mobile-2', email: 'gagal@gmail.com', email_verified: false, name: 'Gagal' };
+    const state = await startMobileAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-m3&state=${state}`, { redirect: 'manual' });
+    expect((await res.headers.get('location'))).toBe('id.astastore.astamesh://auth/callback?error=google');
+  });
+
+  it('kode mobile kedaluwarsa ditolak', async () => {
+    profile = { sub: 'google-sub-mobile-3', email: 'kedaluwarsa@gmail.com', email_verified: true, name: 'Kedaluwarsa' };
+    const state = await startMobileAndGetState();
+    const res = await fetch(`${base}/api/auth/google/callback?code=kode-m4&state=${state}`, { redirect: 'manual' });
+    const code = decodeURIComponent(((await res.headers.get('location')) ?? '').split('code=')[1]);
+    // Paksa kedaluwarsa: geser jam melewati TTL 2 menit.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3 * 60 * 1000;
+    try {
+      const expired = await exchange(code, NONCE);
+      expect(expired.status).toBe(401);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+});
+
 describe('login Google nonaktif tanpa env', async () => {
   it('config googleLogin false dan start 404', async () => {
     const off = (await buildApp({

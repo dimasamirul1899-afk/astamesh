@@ -76,7 +76,7 @@ export interface ConnectionConfig {
 
 const LS_KEY = 'astamesh.connection';
 
-function isNativeShell(): boolean {
+export function isNativeShell(): boolean {
   const w = window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } };
   return w.Capacitor?.isNativePlatform?.() === true;
 }
@@ -226,6 +226,14 @@ export async function loginWithEmail(baseUrl: string, email: string, password: s
 export async function registerWithEmail(baseUrl: string, name: string, email: string, password: string, turnstileToken?: string): Promise<AuthResult> {
   const body = await authRequest(baseUrl, '/api/auth/register', { name, email, password, turnstileToken });
   if (typeof body.token !== 'string') throw new ApiError('Pendaftaran gagal: engine tidak menerbitkan token.');
+  return { ...mapMe(body), token: body.token };
+}
+
+/** Tukar kode deep link login Google aplikasi native → sesi. Kode sekali
+ *  pakai dari engine; nonce membuktikan aplikasi ini yang memulai login. */
+export async function exchangeGoogleMobileCode(baseUrl: string, code: string, nonce: string): Promise<AuthResult> {
+  const body = await authRequest(baseUrl, '/api/auth/google/mobile/exchange', { code, nonce });
+  if (typeof body.token !== 'string') throw new ApiError('Login Google gagal: engine tidak menerbitkan token.');
   return { ...mapMe(body), token: body.token };
 }
 
