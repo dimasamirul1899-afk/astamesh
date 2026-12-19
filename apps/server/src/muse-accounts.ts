@@ -3315,18 +3315,25 @@ export class MuseSessionManager {
               // Kartu artefak Muse (chip berkas hasil generate, mis.
               // "menu-sederhana.html HTML"): bukan tautan — diklik
               // untuk membuka penampil artefak saat tangkap berkas.
+              // Elemen kartu bisa div/span polos: ambil elemen
+              // terkecil yang memuat nama berkas (kliknya merambat
+              // ke handler kartu).
               {
                 const fileRe = /([\w][\w.-]*\.(?:html?|md|txt|json|csv|xml|js|mjs|ts|css|py|pdf|zip))\b/i;
-                const seenCard = new Set<string>();
-                last.querySelectorAll('button, [role="button"], a, [tabindex]').forEach((el) => {
+                const byName = new Map<string, number>();
+                last.querySelectorAll('*').forEach((el) => {
                   const t = (el.textContent ?? '').trim();
+                  if (!t || t.length > 160) return;
+                  // Kartu artefak: teks pendek (nama berkas + label
+                  // jenis), bukan kalimat yang menyebut nama berkas.
+                  if (t.split(/\s+/).length > 6) return;
                   const m = fileRe.exec(t);
-                  if (!m || t.length > 120) return;
+                  if (!m) return;
                   const name = m[1];
-                  if (seenCard.has(name)) return;
-                  seenCard.add(name);
-                  cards.push(name);
+                  const prev = byName.get(name);
+                  if (prev === undefined || t.length < prev) byName.set(name, t.length);
                 });
+                for (const name of byName.keys()) cards.push(name);
               }
               break;
             }
@@ -3509,6 +3516,13 @@ export class MuseSessionManager {
         }
       }
     }
+    // Diagnosis: teks balasan menyebut nama berkas tetapi tidak ada
+    // berkas tertangkap — simpan HTML gelembung agar struktur kartu
+    // artefak Muse bisa diperiksa dari muse-debug.
+    if (!fileCaptured) {
+      const named = /([\w][\w.-]*\.(?:html?|md|txt|json|csv|xml|js|mjs|ts|css|py|pdf|zip))\b/i.exec(snap.text);
+      if (named) await this.dumpArtifactDebug(session, selectors, named[1]).catch(() => {});
+    }
     timing?.mark('mediaCapture');
     return { media, mediaFailed, finalText: snap.text };
   }
@@ -3522,20 +3536,22 @@ export class MuseSessionManager {
     const { page } = session;
     const clicked = await page
       .evaluate((args: { bubble: string[]; filename: string }) => {
+        const findIn = (root: Element | Document): HTMLElement | null => {
+          let best: HTMLElement | null = null;
+          root.querySelectorAll('*').forEach((el) => {
+            const t = (el.textContent ?? '').trim();
+            if (!t.includes(args.filename) || t.length > 160) return;
+            const current = best as HTMLElement | null;
+            if (!current || t.length < (current.textContent ?? '').trim().length) best = el as HTMLElement;
+          });
+          return best as HTMLElement | null;
+        };
         let last: Element | null = null;
         for (const sel of args.bubble) {
           const els = document.querySelectorAll(sel);
           if (els.length > 0) { last = els[els.length - 1]; break; }
         }
-        if (!last) return false;
-        let best: HTMLElement | null = null;
-        last.querySelectorAll('button, [role="button"], a, [tabindex], div, span').forEach((el) => {
-          const t = (el.textContent ?? '').trim();
-          if (!t.includes(args.filename) || t.length > 160) return;
-          const current = best as HTMLElement | null;
-          if (!current || t.length < (current.textContent ?? '').trim().length) best = el as HTMLElement;
-        });
-        const target = best as HTMLElement | null;
+        const target = (last ? findIn(last) : null) ?? findIn(document);
         if (!target) return false;
         target.click();
         return true;
