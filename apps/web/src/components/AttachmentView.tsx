@@ -3,6 +3,7 @@ import { Download, FileText, Loader2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import type { MessageAttachment } from '../lib/types';
 import { cx } from './ui';
+import { ImageLightbox } from './ImageLightbox';
 
 // Cache URL objek per lampiran agar daftar pesan tidak mengunduh ulang.
 const blobCache = new Map<string, Promise<string>>();
@@ -37,7 +38,7 @@ export function AttachmentView({ att, compact = false }: { att: MessageAttachmen
   const isVideo = att.mimeType.startsWith('video/');
   const thumbUrl = useAttachmentUrl(att.id, isImage);
   const fullUrl = useAttachmentUrl(att.id, false);
-  const [expanded, setExpanded] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const download = async () => {
     try {
@@ -54,12 +55,13 @@ export function AttachmentView({ att, compact = false }: { att: MessageAttachmen
   };
 
   if (isImage) {
-    const src = expanded ? fullUrl : thumbUrl ?? fullUrl;
+    const src = thumbUrl ?? fullUrl;
+    const lightboxSrc = fullUrl ?? thumbUrl;
     return (
       <figure className={cx('mt-2', compact && 'mt-0')}>
         {src ? (
-          <button type="button" onClick={() => setExpanded((v) => !v)} className="block cursor-pointer" aria-label={expanded ? 'Perkecil gambar' : 'Perbesar gambar'}>
-            <img src={src} alt={att.name} className={cx('rounded-md border border-outline-variant object-contain', expanded ? 'max-h-[70vh] w-auto max-w-full' : 'max-h-64 w-auto max-w-full')} loading="lazy" />
+          <button type="button" onClick={() => setLightboxOpen(true)} className="block cursor-pointer" aria-label={`Lihat gambar ${att.name} layar penuh`}>
+            <img src={src} alt={att.name} className="max-h-64 w-auto max-w-full rounded-md border border-outline-variant object-contain" loading="lazy" />
           </button>
         ) : (
           <div className="flex h-32 w-48 items-center justify-center rounded-md border border-outline-variant text-on-surface-variant" role="status" aria-label="Memuat gambar">
@@ -72,6 +74,14 @@ export function AttachmentView({ att, compact = false }: { att: MessageAttachmen
             <Download size={13} aria-hidden /> Unduh
           </button>
         </figcaption>
+        {lightboxOpen && lightboxSrc ? (
+          <ImageLightbox
+            src={lightboxSrc}
+            name={att.name}
+            onClose={() => setLightboxOpen(false)}
+            onDownload={() => void download()}
+          />
+        ) : null}
       </figure>
     );
   }
