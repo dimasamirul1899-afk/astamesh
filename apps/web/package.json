@@ -37,5 +37,5 @@
     "test": "vitest run"
   },
   "type": "module",
-  "version": "0.22.4"
+  "version": "0.22.5"
 }
