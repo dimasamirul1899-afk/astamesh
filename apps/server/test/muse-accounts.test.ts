@@ -384,9 +384,9 @@ describe('VPN per slot Muse (API)', async () => {
 
 describe('usage token per akun Muse', async () => {
   it('run sukses dan gagal tercatat sebagai estimasi harian', async () => {
-    const muse = built.muse as unknown as { doSend: (id: string, prompt: string) => Promise<string> };
+    const muse = built.muse as unknown as { doSend: (id: string, prompt: string) => Promise<{ text: string; media: never[]; mediaFailed: never[]; threadUrl: string }> };
     const original = (await muse.doSend.bind(built.muse));
-    muse.doSend = async () => 'jawaban fixture yang cukup panjang';
+    muse.doSend = async () => ({ text: 'jawaban fixture yang cukup panjang', media: [], mediaFailed: [], threadUrl: 'https://muse.ai/' });
     try {
       await built.muse.send(aniLegacyAccountId, 'prompt uji satu');
     } finally {

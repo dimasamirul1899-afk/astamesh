@@ -284,7 +284,7 @@ describe('impor sesi dari aplikasi (mode cookie)', async () => {
 
     // Kirim pesan lewat brain efemeral.
     const reply = await built.muse.send(accountId, 'Balas persis: OK', { timeoutMs: 60_000 });
-    expect(reply).toContain('OK');
+    expect(reply.text).toContain('OK');
 
     // Mode cookie tidak membuat profil Chromium persisten di engine.
     const profileDir = (await join(tmp, 'profiles', accountId));
@@ -328,7 +328,7 @@ describe('sinkron profil dari aplikasi (mode profile)', async () => {
     expect((await waitAccount(ownerToken, accountId)).status).toBe('connected');
 
     const reply = await built.muse.send(accountId, 'Balas persis: OK', { timeoutMs: 60_000 });
-    expect(reply).toContain('OK');
+    expect(reply.text).toContain('OK');
     await api('DELETE', `/api/muse-accounts/${accountId}`, ownerToken);
   }, 180_000);
 

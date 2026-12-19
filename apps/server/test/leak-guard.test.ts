@@ -432,7 +432,7 @@ describe('gerbang kirim leak-guard', async () => {
     expect((await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict).toBe('leak');
 
     const reply = await built.muse.send(accountA, 'halo');
-    expect(reply).toContain('Halo dari fixture Muse.');
+    expect(reply.text).toContain('Halo dari fixture Muse.');
 
     const info = (await built.muse.getAccount(accountA, ani.user.id))!;
     expect(info.egress.detail?.warnedAt).toBeTruthy();
@@ -447,7 +447,7 @@ describe('gerbang kirim leak-guard', async () => {
     plans.set(accountA, {});
 
     const reply = await built.muse.send(accountA, 'halo');
-    expect(reply).toContain('Halo dari fixture Muse.');
+    expect(reply.text).toContain('Halo dari fixture Muse.');
 
     const verdict = await waitFor(async () => {
       const v = (await built.muse.getAccount(accountA, ani.user.id))?.egress.verdict;
@@ -476,7 +476,7 @@ describe('gerbang kirim leak-guard', async () => {
     process.env.ASTAMESH_LEAK_GUARD = 'block';
     try {
       const reply = await built.muse.send(accountDirect, 'halo');
-      expect(reply).toContain('Halo dari fixture Muse.');
+      expect(reply.text).toContain('Halo dari fixture Muse.');
     } finally {
       delete process.env.ASTAMESH_LEAK_GUARD;
     }
