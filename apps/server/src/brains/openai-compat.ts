@@ -188,7 +188,6 @@ export class OpenAiCompatBrain implements Brain {
       const toolCalls = new Map<number, ToolCallAcc>();
       let assistantText = '';
       let assistantReasoning = '';
-      let finishReason: string | null = null;
       // Providers report usage once per request (final chunk, choices may
       // be empty). DeepSeek also sends prompt_cache_hit_tokens; the measured
       // prompt/completion counts are what we record.
@@ -224,7 +223,6 @@ export class OpenAiCompatBrain implements Brain {
         }
         const choice = p.choices?.[0];
         if (!choice) continue;
-        if (choice.finish_reason) finishReason = choice.finish_reason;
         const delta = choice.delta;
         // Thinking-mode reasoning (DeepSeek V4 default) is kept for the tool
         // loop only — never streamed to the room as the answer.
@@ -257,7 +255,10 @@ export class OpenAiCompatBrain implements Brain {
         estTokensOut += Math.ceil((assistantText.length + assistantReasoning.length) / 4);
       }
 
-      if (toolCalls.size === 0 || finishReason !== 'tool_calls') {
+      // Tool loop berjalan bila provider mengirim tool_calls, apa pun
+      // finish_reason-nya (sebagian gateway mengembalikan 'stop'
+      // bersama tool_calls; mengabaikannya membuang panggilan tool).
+      if (toolCalls.size === 0) {
         yield {
           type: 'brain.done',
           usage: {

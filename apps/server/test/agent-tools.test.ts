@@ -11,11 +11,14 @@ import {
   buildDockerCreateArgs,
   buildPinnedLookup,
   consumeToolQuota,
+  decodeBingUrl,
   extractHtmlText,
   fetchPublicUrl,
   isDockerResourceLimitError,
   isPublicIpAddress,
+  parseBingHtml,
   parseDuckDuckGoHtml,
+  searchWebLayered,
   type PublicHttpRequest,
 } from '../src/agent-tools.js';
 import { saveAttachment } from '../src/attachments.js';
@@ -40,6 +43,14 @@ const PAGE_HTML = `
 <html><head><title>Judul &amp; Halaman</title><style>.x{color:red}</style></head>
 <body><script>alert(1)</script><h1>Judul Utama</h1><p>Isi pertama.</p>
 <ul><li>Poin satu</li><li>Poin dua</li></ul><p>Angka &copy; 2026</p></body></html>`;
+
+const BING_HTML = `
+<html><body><ol id="b_results">
+  <li class="b_algo"><h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9iZXJpdGEtdGVya2luaQ&amp;ntb=1">Berita Terkini &amp; Fakta</a></h2>
+  <div class="b_caption"><p>Ringkasan <strong>berita</strong> terbaru hari ini.</p></div></li>
+  <li class="b_algo"><h2><a href="https://news.example.org/langsung">Tautan Langsung</a></h2>
+  <div class="b_caption"><p>Cuplikan kedua.</p></div></li>
+</ol></body></html>`;
 
 interface Fixture {
   db: Db;
@@ -171,6 +182,31 @@ describe('web tools', () => {
     expect(results[1].snippet).toBe('Ringkasan berita <terkini>.');
   });
 
+  it('parse Bing: judul, URL ck/a terdekode, cuplikan', () => {
+    const results = parseBingHtml(BING_HTML);
+    expect(results).toHaveLength(2);
+    expect(results[0]).toEqual({
+      title: 'Berita Terkini & Fakta',
+      url: 'https://example.com/berita-terkini',
+      snippet: 'Ringkasan berita terbaru hari ini.',
+    });
+    expect(results[1].url).toBe('https://news.example.org/langsung');
+    expect(decodeBingUrl('https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9iZXJpdGEtdGVya2luaQ')).toBe('https://example.com/berita-terkini');
+  });
+
+  it('pencarian berlapis: DDG diblokir (202) → Bing memberi hasil', async () => {
+    const outcome = await searchWebLayered('berita terkini', {
+      lookup: publicLookup,
+      httpRequest: async (url) => url.hostname.includes('duckduckgo')
+        ? { status: 202, headers: {}, body: Buffer.from('<html><body>anomaly</body></html>'), truncated: false }
+        : { status: 200, headers: {}, body: Buffer.from(BING_HTML), truncated: false },
+    });
+    expect(outcome.engine).toBe('bing');
+    expect(outcome.results).toHaveLength(2);
+    expect(outcome.attempts[0]).toMatchObject({ engine: 'duckduckgo', status: 'empty' });
+    expect(outcome.attempts[1]).toMatchObject({ engine: 'bing', status: 'ok' });
+  });
+
   it('ekstrak teks membuang script/style dan mendekode entitas', () => {
     const out = extractHtmlText(PAGE_HTML);
     expect(out.title).toBe('Judul & Halaman');
@@ -207,11 +243,13 @@ describe('web tools', () => {
       });
       const res = await svc.execute(fx.agent, fx.room, 'web.search', { query: 'kurs dolar' });
       expect(res.ok).toBe(true);
-      const result = res.result as { results: unknown[]; status: number; note: string };
+      const result = res.result as { results: unknown[]; attempts: { engine: string; status: string }[]; note: string };
       expect(result.results).toHaveLength(0);
-      expect(result.status).toBe(202);
-      expect(result.note).toContain('tidak mengembalikan hasil');
+      expect(result.attempts).toHaveLength(2);
+      expect(result.attempts.every((a) => a.status !== 'ok')).toBe(true);
+      expect(result.note).toContain('Semua mesin pencari gagal');
       expect(result.note).toContain('web.fetch');
+      expect(result.note).toContain('jangan katakan tools tidak tersedia');
     } finally {
       await fx.cleanup();
     }

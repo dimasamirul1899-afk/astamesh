@@ -446,6 +446,84 @@ export function parseDuckDuckGoHtml(html: string, limit = 8): SearchResult[] {
   return results;
 }
 
+/** Tautan hasil Bing dibungkus redirect ck/a dengan parameter u=a1<base64url>. */
+export function decodeBingUrl(href: string): string {
+  const decoded = decodeHtmlEntities(href);
+  try {
+    const url = new URL(decoded, 'https://www.bing.com');
+    const u = url.searchParams.get('u');
+    if (u && u.startsWith('a1')) {
+      const real = Buffer.from(u.slice(2).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      if (/^https?:\/\//i.test(real)) return real;
+    }
+    return url.toString();
+  } catch {
+    return decoded;
+  }
+}
+
+export function parseBingHtml(html: string, limit = 8): SearchResult[] {
+  const results: SearchResult[] = [];
+  const blockRe = /<li\b[^>]*\bclass="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(html)) && results.length < limit) {
+    const block = match[1];
+    const anchor = block.match(/<h2\b[^>]*>\s*<a\b([^>]*)>([\s\S]*?)<\/a>/i);
+    if (!anchor) continue;
+    const href = anchor[1].match(/\bhref="([^"]+)"/i)?.[1] ?? anchor[1].match(/\bhref='([^']+)'/i)?.[1] ?? '';
+    const title = stripTags(anchor[2]);
+    const url = decodeBingUrl(href);
+    if (!title || !/^https?:\/\//i.test(url)) continue;
+    const snippetMatch = block.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
+    results.push({ title, url, snippet: snippetMatch ? stripTags(snippetMatch[1]).slice(0, 500) : '' });
+  }
+  return results;
+}
+
+export interface SearchEngineAttempt {
+  engine: string;
+  status: 'ok' | 'empty' | 'error';
+  detail: string;
+}
+
+export interface SearchOutcome {
+  engine: string | null;
+  results: SearchResult[];
+  attempts: SearchEngineAttempt[];
+}
+
+const SEARCH_ENGINES: { name: string; url: (q: string) => string; parse: (html: string, limit?: number) => SearchResult[] }[] = [
+  { name: 'duckduckgo', url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, parse: parseDuckDuckGoHtml },
+  { name: 'bing', url: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`, parse: parseBingHtml },
+];
+
+/**
+ * Pencarian berlapis: DuckDuckGo lebih dulu (bagus dari IP residensial),
+ * Bing sebagai cadangan (terbukti menjawab dari IP datacenter VPS —
+ * DDG membalas 202/tantangan dari IP datacenter). Berhenti pada mesin
+ * pertama yang memberi hasil; semua kegagalan dicatat jujur.
+ */
+export async function searchWebLayered(
+  query: string,
+  deps: Pick<AgentToolsDeps, 'lookup' | 'httpRequest'> = {},
+): Promise<SearchOutcome> {
+  const attempts: SearchEngineAttempt[] = [];
+  for (const engine of SEARCH_ENGINES) {
+    try {
+      const page = await fetchPublicUrl(engine.url(query), deps);
+      const results = engine.parse(page.html, 8);
+      if (results.length > 0) {
+        attempts.push({ engine: engine.name, status: 'ok', detail: `${results.length} hasil` });
+        return { engine: engine.name, results, attempts };
+      }
+      attempts.push({ engine: engine.name, status: 'empty', detail: `HTTP ${page.status}, 0 hasil` });
+    } catch (err) {
+      attempts.push({ engine: engine.name, status: 'error', detail: String(err instanceof Error ? err.message : err).slice(0, 160) });
+    }
+  }
+  return { engine: null, results: [], attempts };
+}
+
 export async function consumeToolQuota(
   db: Db,
   userId: string,
@@ -786,21 +864,28 @@ export class AgentToolsService {
     if (!query) return { ok: false, error: 'query kosong' };
     const denied = await this.consume(agent, room, 'web.search');
     if (denied) return denied;
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-    const page = await fetchPublicUrl(url, this.deps);
-    const results = parseDuckDuckGoHtml(page.html, 8);
-    if (results.length === 0) {
+    const outcome = await searchWebLayered(query, this.deps);
+    if (outcome.results.length === 0) {
       return {
         ok: true,
         result: {
           query,
-          results,
-          status: page.status,
-          note: 'Mesin pencari tidak mengembalikan hasil (IP engine mungkin diblokir mesin pencari). Gunakan web.fetch ke sumber yang dikenal untuk data real-time.',
+          results: [],
+          attempts: outcome.attempts,
+          note: 'Semua mesin pencari gagal/kosong untuk query ini (rincian di attempts). Coba query yang lebih spesifik, atau web.fetch ke sumber berita/situs yang dikenal. Sampaikan ke pengguna bahwa pencarian gagal beserta alasannya — jangan katakan tools tidak tersedia.',
         },
       };
     }
-    return { ok: true, result: { query, results, note: 'Hasil pencarian adalah data dari web; periksa sumbernya sebelum menyimpulkan.' } };
+    return {
+      ok: true,
+      result: {
+        query,
+        engine: outcome.engine,
+        results: outcome.results,
+        attempts: outcome.attempts,
+        note: 'Hasil pencarian adalah data dari web; baca sumbernya dengan web.fetch sebelum menyimpulkan, dan sebutkan sumber dalam jawaban.',
+      },
+    };
   }
 
   private async webFetch(agent: Agent, room: Room, args: Record<string, unknown>): Promise<ToolCallResult> {

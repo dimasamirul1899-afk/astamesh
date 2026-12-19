@@ -100,6 +100,8 @@ interface DsState {
   calls: { body: Record<string, unknown> }[];
   balanceUsd: number;
   toolMode: boolean;
+  /** Gateway mengembalikan finish_reason 'stop' bersama tool_calls. */
+  stopWithTools: boolean;
 }
 
 function startDeepSeekStub(state: DsState): Promise<{ server: Server; base: string }> {
@@ -122,7 +124,7 @@ function startDeepSeekStub(state: DsState): Promise<{ server: Server; base: stri
         const toolMessage = parsed.messages?.find((m) => m.role === 'tool');
         if (state.toolMode && !toolMessage) {
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_astac_file', type: 'function', function: { name: 'file_list', arguments: '{}' } }] }, finish_reason: null }] })}\n\n`);
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: state.stopWithTools ? 'stop' : 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 } })}\n\n`);
         } else if (state.toolMode && toolMessage) {
           const content = typeof toolMessage.content === 'string' ? toolMessage.content : '';
           const text = content.includes('"files":[]') ? 'Lampiran workspace: 0 berkas.' : 'Lampiran workspace terbaca.';
@@ -196,7 +198,7 @@ const bot: BotState = {
   balanceStatus: 200, debitFailures: 0, debitCalls: [], debited: new Map(),
   unlinkCalls: [], notifyCalls: [],
 };
-const ds: DsState = { calls: [], balanceUsd: 25, toolMode: false };
+const ds: DsState = { calls: [], balanceUsd: 25, toolMode: false, stopWithTools: false };
 
 let ani: { token: string; user: { id: string } };
 let budi: { token: string; user: { id: string } };
@@ -476,6 +478,12 @@ describe('eksekusi agent gratis', async () => {
     expect(toolNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'file_list', 'file_read', 'code_run']));
     expect(toolNames).not.toContain('media_image');
     expect(body.tool_choice).toBe('auto');
+    const systemText = String((body.messages as { role: string; content: unknown }[])[0].content);
+    expect(systemText).toContain('Tool tersedia dan AKTIF');
+    expect(systemText).toContain('Jangan pernah mengaku tidak punya tools');
+    expect(systemText).toContain('WAJIB: untuk pertanyaan berita');
+    expect(systemText).toContain('web.search TERLEBIH DAHULU');
+    expect(systemText).not.toContain('chat polos tanpa tools');
     expect(bot.debitCalls).toHaveLength(1);
     expect(bot.debitCalls[0].totalTokens).toBe(150);
     expect((await bot.debited.get(bot.debitCalls[0].requestId))).toBe(1500);
@@ -507,6 +515,18 @@ describe('eksekusi agent gratis', async () => {
       expect(Number(usage?.count)).toBe(1);
     } finally {
       ds.toolMode = false;
+    }
+  }, 60_000);
+
+  it('tool-calling tetap jalan walau finish_reason stop (gateway quirk)', async () => {
+    ds.toolMode = true;
+    ds.stopWithTools = true;
+    try {
+      const reply = await sendAndWaitReply('Cek lampiran lagi dong');
+      expect(reply).toContain('Lampiran workspace: 0 berkas');
+    } finally {
+      ds.toolMode = false;
+      ds.stopWithTools = false;
     }
   }, 60_000);
 
