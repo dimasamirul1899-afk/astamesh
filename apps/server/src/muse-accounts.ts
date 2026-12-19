@@ -615,15 +615,19 @@ export const MUSE_MEDIA_MAX_ITEMS = 4;
 /**
  * Gerbang keamanan unduhan media Muse. URL wajib berasal dari DOM
  * gelembung balasan (bukan teks): elemen media (img/video/audio)
- * boleh dari CDN https mana pun yang dirujuk DOM itu; tautan unduhan
- * hanya dari origin Muse (host dasar / subdomain muse.ai).
- * data: URL hanya untuk elemen media. Validasi content-type tetap
- * dilakukan saat unduhan.
+ * atau tautan unduhan di dalam gelembung itu. https diizinkan untuk
+ * host mana pun yang dirujuk DOM tersebut (CDN Muse); http hanya
+ * host dasar yang sama (fixture lokal); data:/blob: hanya elemen
+ * media. Validasi content-type + batas ukuran tetap dilakukan saat
+ * unduhan sebagai gerbang keras.
  */
 export function isAllowedMuseMediaUrl(raw: string, baseUrl: string, fromElement: boolean): boolean {
   if (raw.startsWith('data:')) {
     return fromElement && /^data:(image|video|audio)\//i.test(raw);
   }
+  // blob: URL hanya hidup di konteks halaman Muse itu sendiri —
+  // terverifikasi DOM secara definisi; diunduh lewat fetch in-page.
+  if (raw.startsWith('blob:')) return fromElement;
   let u: URL;
   let base: URL;
   try {
@@ -634,8 +638,21 @@ export function isAllowedMuseMediaUrl(raw: string, baseUrl: string, fromElement:
   }
   const sameHost = u.hostname === base.hostname;
   if (u.protocol !== 'https:' && !sameHost) return false;
-  if (sameHost || u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) return true;
-  return fromElement;
+  // URL berasal dari DOM gelembung balasan (elemen media atau tautan
+  // unduhan di dalamnya): host https mana pun adalah CDN yang dirujuk
+  // Muse sendiri. Gerbang kerasnya adalah validasi content-type
+  // media + batas ukuran saat unduhan. Tautan teks biasa tidak pernah
+  // dikumpulkan, jadi URL arbitrer dari teks tidak bisa masuk.
+  return true;
+}
+
+/** Host URL untuk catatan kegagalan (tanpa query/token). */
+export function museMediaHost(raw: string): string {
+  try {
+    return new URL(raw).hostname || raw.split(':')[0];
+  } catch {
+    return raw.split(':')[0].slice(0, 40);
+  }
 }
 
 /** Media baru sejak snapshot sebelum kirim (dedupe per URL tanpa fragmen). */
@@ -3212,12 +3229,63 @@ export class MuseSessionManager {
    * gambar/video/audio, ukuran ≤25MB. Kegagalan dicatat per berkas
    * agar pemanggil bisa melaporkannya jujur — tidak diam-diam hilang.
    */
+  /**
+   * Unduh satu berkas media: fetch in-page lebih dulu (kredensial
+   * sesi + menangani blob: URL yang hanya hidup di halaman), lalu
+   * request context Playwright sebagai cadangan. Mengembalikan
+   * mimeType + data; melempar Error dengan alasan singkat bila gagal.
+   */
+  private async downloadMuseMedia(session: LiveSession, item: MuseMediaItem): Promise<{ mimeType: string; data: Buffer }> {
+    if (item.url.startsWith('data:')) {
+      const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(item.url);
+      if (!m) throw new Error('data URL tidak valid');
+      const data = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+      return { mimeType: m[1].toLowerCase(), data };
+    }
+    const inPage = await session.page.evaluate(async (url: string) => {
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) return { ok: false as const, error: `HTTP ${res.status}` };
+        const buf = new Uint8Array(await res.arrayBuffer());
+        let bin = '';
+        const CHUNK = 0x8000;
+        for (let i = 0; i < buf.length; i += CHUNK) {
+          bin += String.fromCharCode(...buf.subarray(i, i + CHUNK));
+        }
+        return {
+          ok: true as const,
+          mimeType: (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase(),
+          base64: btoa(bin),
+          finalUrl: res.url,
+        };
+      } catch (err) {
+        return { ok: false as const, error: String(err).slice(0, 160) };
+      }
+    }, item.url).catch((err) => ({ ok: false as const, error: String(err).slice(0, 160) }));
+    if (inPage.ok) {
+      if (!isAllowedMuseMediaUrl(inPage.finalUrl || item.url, this.baseUrl(), item.fromElement)) {
+        throw new Error(`redirect media ke luar gerbang (${museMediaHost(inPage.finalUrl)})`);
+      }
+      return { mimeType: inPage.mimeType, data: Buffer.from(inPage.base64, 'base64') };
+    }
+    if (item.url.startsWith('blob:')) throw new Error(`unduh in-page gagal: ${inPage.error}`);
+    const res = await session.context.request.get(item.url, { timeout: 30_000, maxRedirects: 3 });
+    if (!isAllowedMuseMediaUrl(res.url(), this.baseUrl(), item.fromElement)) {
+      throw new Error(`redirect media ke luar gerbang (${museMediaHost(res.url())})`);
+    }
+    if (!res.ok()) throw new Error(`HTTP ${res.status()}`);
+    const mimeType = (res.headers()['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    const len = Number(res.headers()['content-length'] ?? 0);
+    if (len > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
+    return { mimeType, data: await res.body() };
+  }
+
   private async captureReplyMedia(
     session: LiveSession,
     selectors: MuseSelectors,
     beforeMedia: MuseMediaItem[],
     timing?: MuseRunTiming,
-  ): Promise<{ media: MuseDownloadedMedia[]; mediaFailed: { kind: string; reason: string }[] }> {
+  ): Promise<{ media: MuseDownloadedMedia[]; mediaFailed: { kind: string; reason: string }[]; finalText: string }> {
     const { page } = session;
     // Media bisa muncul sesaat setelah teks settle (gambar selesai
     // dirender belakangan): polling singkat sampai daftar media stabil.
@@ -3246,28 +3314,10 @@ export class MuseSessionManager {
       const item = fresh[i];
       try {
         if (!isAllowedMuseMediaUrl(item.url, this.baseUrl(), item.fromElement)) {
-          mediaFailed.push({ kind: item.kind, reason: 'URL media di luar origin Muse' });
+          mediaFailed.push({ kind: item.kind, reason: `URL media di luar gerbang keamanan (${museMediaHost(item.url)})` });
           continue;
         }
-        let mimeType = '';
-        let data: Buffer;
-        if (item.url.startsWith('data:')) {
-          const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(item.url);
-          if (!m) throw new Error('data URL tidak valid');
-          mimeType = m[1].toLowerCase();
-          data = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
-        } else {
-          const res = await session.context.request.get(item.url, { timeout: 30_000, maxRedirects: 3 });
-          if (!isAllowedMuseMediaUrl(res.url(), this.baseUrl(), item.fromElement)) {
-            mediaFailed.push({ kind: item.kind, reason: 'redirect media ke luar origin Muse' });
-            continue;
-          }
-          if (!res.ok()) throw new Error(`HTTP ${res.status()}`);
-          mimeType = (res.headers()['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-          const len = Number(res.headers()['content-length'] ?? 0);
-          if (len > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
-          data = await res.body();
-        }
+        const { mimeType, data } = await this.downloadMuseMedia(session, item);
         if (!isMuseMediaMime(mimeType)) throw new Error(`content-type bukan media (${mimeType || 'kosong'})`);
         if (data.length > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
         if (data.length === 0) throw new Error('berkas kosong');
@@ -3277,7 +3327,7 @@ export class MuseSessionManager {
       }
     }
     timing?.mark('mediaCapture');
-    return { media, mediaFailed };
+    return { media, mediaFailed, finalText: snap.text };
   }
 
   private async typeAndSend(
@@ -3512,10 +3562,19 @@ export class MuseSessionManager {
       let sawMedia = false;
       const finishWithMedia = async (text: string): Promise<MuseSendResult> => {
         const captured = await this.captureReplyMedia(session, selectors, before.media, timing);
+        // Teks keterangan bisa tiba sesudah settle (mis. caption di
+        // bawah gambar): pancarkan selisihnya sebagai delta agar pesan
+        // final hub memuat teks lengkap, bukan hanya bagian awal.
+        let finalText = text;
+        if (captured.finalText.length > text.length && captured.finalText.startsWith(tracker.emittedText)) {
+          const lateDelta = captured.finalText.slice(tracker.emittedText.length);
+          if (lateDelta) opts.onDelta?.(lateDelta);
+          finalText = captured.finalText;
+        }
         void this.backupCookies(id, session).catch(() => {});
         timing?.mark('backupCookies');
         if ((await this.getAccount(id))?.status !== 'connected') (await this.setStatus(id, 'connected'));
-        return { text, media: captured.media, mediaFailed: captured.mediaFailed, threadUrl: page.url() };
+        return { text: finalText, media: captured.media, mediaFailed: captured.mediaFailed, threadUrl: page.url() };
       };
       for (;;) {
         if (opts.signal?.aborted) {

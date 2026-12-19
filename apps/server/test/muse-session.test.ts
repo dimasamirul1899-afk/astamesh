@@ -44,15 +44,18 @@ describe('MuseRunTiming', () => {
 
 describe('media Muse: gerbang URL + dedupe + nama berkas', () => {
   const base = 'https://muse.ai';
-  it('elemen media: origin Muse dan CDN https DOM diizinkan; tautan unduhan hanya origin Muse', () => {
+  it('elemen media + tautan unduhan DOM: https CDN diizinkan; http asing & skema lain ditolak', () => {
     expect(isAllowedMuseMediaUrl('https://muse.ai/api/media/1.png', base, true)).toBe(true);
     expect(isAllowedMuseMediaUrl('https://cdn.muse.ai/x.png', base, false)).toBe(true);
+    // CDN yang dirujuk DOM balasan (elemen maupun tautan unduhan):
+    // gerbang kerasnya validasi content-type saat unduhan.
     expect(isAllowedMuseMediaUrl('https://storage.example-cdn.com/x.png', base, true)).toBe(true);
-    expect(isAllowedMuseMediaUrl('https://storage.example-cdn.com/x.png', base, false)).toBe(false);
+    expect(isAllowedMuseMediaUrl('https://storage.example-cdn.com/x.png', base, false)).toBe(true);
     expect(isAllowedMuseMediaUrl('http://storage.example-cdn.com/x.png', base, true)).toBe(false);
-    expect(isAllowedMuseMediaUrl('https://evil.example/x.png', base, false)).toBe(false);
     expect(isAllowedMuseMediaUrl('data:image/png;base64,AAAA', base, true)).toBe(true);
     expect(isAllowedMuseMediaUrl('data:text/html;base64,AAAA', base, true)).toBe(false);
+    expect(isAllowedMuseMediaUrl('blob:https://muse.ai/abc-123', base, true)).toBe(true);
+    expect(isAllowedMuseMediaUrl('blob:https://muse.ai/abc-123', base, false)).toBe(false);
     expect(isAllowedMuseMediaUrl('bukan-url', base, true)).toBe(false);
     // Fixture lokal: http host-dasar yang sama diizinkan.
     expect(isAllowedMuseMediaUrl('http://127.0.0.1:9999/media/peta.png', 'http://127.0.0.1:9999', true)).toBe(true);
@@ -267,11 +270,13 @@ let timer = null;
 document.getElementById('new-chat').addEventListener('click', () => { messages.innerHTML = ''; });
 stopBtn.addEventListener('click', () => { if (timer) clearInterval(timer); typing.style.display = 'none'; stopBtn.style.display = 'none'; });
 function doSend() {
-  const prompt = composer.textContent;
+  const promptFull = composer.textContent;
+  // Cocokkan hanya pada pesan pemicu (riwayat memuat pemicu lama).
+  const prompt = promptFull.split('[Pesan pemicu]').pop() ?? promptFull;
   composer.textContent = '';
   const user = document.createElement('div');
   user.className = 'user-bubble';
-  user.textContent = prompt;
+  user.textContent = promptFull;
   messages.appendChild(user);
   let reply = 'Balasan fixture.';
   let mediaSrc = '';
@@ -279,6 +284,7 @@ function doSend() {
   if (prompt.includes('Balas persis: OK')) reply = 'OK';
   else if (prompt.includes('uji kuota')) reply = 'Kuota tercapai. Coba lagi nanti.';
   else if (prompt.includes('gambar rusak')) { reply = 'Ini gambarnya.'; mediaSrc = '/media/rusak.png'; }
+  else if (prompt.includes('gambar blob')) { reply = 'Ini gambar blob.'; mediaSrc = 'blob'; }
   else if (prompt.includes('gambar saja')) { mediaSrc = '/media/peta.png'; mediaOnly = true; }
   else if (prompt.includes('gambar')) { reply = 'Ini peta buatannya.'; mediaSrc = '/media/peta.png'; }
   else if (prompt.includes('halo')) reply = 'Halo dari fixture Muse.';
@@ -297,9 +303,14 @@ function doSend() {
       typing.style.display = 'none';
       stopBtn.style.display = 'none';
       // Media hasil generate muncul sesaat sesudah teks selesai.
-      if (mediaSrc) setTimeout(() => {
+      if (mediaSrc) setTimeout(async () => {
         const img = document.createElement('img');
-        img.src = mediaSrc;
+        if (mediaSrc === 'blob') {
+          const blob = await (await fetch('/media/peta.png')).blob();
+          img.src = URL.createObjectURL(blob);
+        } else {
+          img.src = mediaSrc;
+        }
         img.alt = 'hasil generate';
         bubble.appendChild(img);
       }, 300);
@@ -690,6 +701,15 @@ describe('E2E fixture muse-session', async () => {
     expect(failed.parts.some((p) => p.text?.includes('Buka di Muse:'))).toBe(true);
     expect(failed.parts.some((p) => p.text?.includes(fixtureBase))).toBe(true);
     expect(failed.parts.some((p) => p.type === 'file')).toBe(false);
+
+    // Gambar blob: (object URL halaman) tertangkap lewat fetch in-page.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media gambar blob' });
+    const blobMsg = await waitFor(async () => {
+      const msgs = await listMsgs();
+      const files = msgs.filter((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file'));
+      return files.length >= 3 ? files[2] : null;
+    });
+    expect(blobMsg.parts.some((p) => p.text?.includes('Ini gambar blob.'))).toBe(true);
   }, 900_000);
 
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {
