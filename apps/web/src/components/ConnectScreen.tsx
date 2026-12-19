@@ -188,24 +188,6 @@ export function ConnectScreen({ notice }: { notice?: string }) {
 
             {msg && <p className="rounded-sm border border-error bg-error-container px-3 py-2 font-body text-body-sm text-on-error-container" role="alert">{msg}</p>}
 
-            {googleLogin && mode === 'auth' && !showPassphrase && (
-              <>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="w-full"
-                  onClick={() => { window.location.href = `${baseUrl.replace(/\/$/, '')}/api/auth/google/start`; }}
-                >
-                  <GoogleIcon /> Masuk dengan Google
-                </Button>
-                <div className="flex items-center gap-3" aria-hidden>
-                  <span className="h-px flex-1 bg-outline-variant" />
-                  <span className="font-label text-label-sm text-on-surface-variant">atau</span>
-                  <span className="h-px flex-1 bg-outline-variant" />
-                </div>
-              </>
-            )}
-
             <Button type="submit" variant="primary" className="w-full" disabled={submitDisabled}>
               {mode === 'forgot' ? (
                 <><KeyRound size={15} aria-hidden /> {busy ? 'Mengirim…' : 'Kirim tautan reset'}</>
@@ -217,6 +199,24 @@ export function ConnectScreen({ notice }: { notice?: string }) {
                 <><LogIn size={15} aria-hidden /> {busy ? 'Masuk…' : 'Masuk'}</>
               )}
             </Button>
+
+            {googleLogin && mode === 'auth' && !showPassphrase && (
+              <>
+                <div className="flex items-center gap-3" aria-hidden>
+                  <span className="h-px flex-1 bg-outline-variant" />
+                  <span className="font-label text-label-sm text-on-surface-variant">atau</span>
+                  <span className="h-px flex-1 bg-outline-variant" />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => { window.location.href = `${baseUrl.replace(/\/$/, '')}/api/auth/google/start`; }}
+                >
+                  <GoogleIcon /> Masuk dengan Google
+                </Button>
+              </>
+            )}
 
             <div className="flex items-center justify-between gap-2">
               {mode === 'forgot' ? (
