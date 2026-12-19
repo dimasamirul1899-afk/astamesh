@@ -141,6 +141,27 @@ export interface BuiltApp {
   close: () => Promise<void>;
 }
 
+/**
+ * Langkah boot non-kritis: kegagalannya dicatat sebagai peringatan
+ * dan boot dilanjutkan. Insiden 19 Des 2026: adoptLegacySession
+ * (geminiAccounts.ready) menggagalkan seluruh start engine karena
+ * satu timeout PG sesaat → crash-loop + 502. Langkah kritis (openDb,
+ * migrasi, hub, rute) tetap gagal keras seperti semula.
+ */
+export async function bootStep(
+  app: { log: { warn: (obj: unknown, msg?: string) => void } },
+  name: string,
+  fn: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    app.log.warn({ err, bootStep: name }, `[boot] langkah non-kritis ${name} gagal — engine tetap naik`);
+    return false;
+  }
+}
+
 export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   const db = (await openDb(opts.dbPath, { ownerPassphrase: opts.passphrase, dbUrl: opts.dbUrl }));
   const bus = await createEventBus(opts.redisUrl);
@@ -232,18 +253,18 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     baseDir: geminiCliHome,
     legacyOwnerId: (await bootstrapOwnerId(db)),
   });
-  await muse.ready;
+  await bootStep(app, 'muse.ready', async () => { await muse.ready; });
   muse.startHeartbeat();
   // Panaskan pool browser Muse di latar agar pesan pertama tidak
   // membayar cold start Chromium.
   void muse.warmConnectedAccounts().catch(() => {});
-  await geminiAccounts.ready;
+  await bootStep(app, 'geminiAccounts.ready', async () => { await geminiAccounts.ready; });
   const astac = new AstacService(db, { log: (msg) => app.log.info(msg), ...opts.astac });
-  (await astac.start());
+  await bootStep(app, 'astac.start', async () => { await astac.start(); });
   const marketplace = new MarketplaceService(db, astac, opts.astac);
-  marketplace.start();
+  await bootStep(app, 'marketplace.start', async () => { marketplace.start(); });
   const wallet = new WalletService(db, astac, opts.astac);
-  wallet.start();
+  await bootStep(app, 'wallet.start', async () => { wallet.start(); });
   const hub = new Hub(db, vault, emit, muse, geminiCli, geminiAccounts, astac, bus);
   const devices = new DeviceHub(db, async (userId, ev) => {
     if (ws) await ws.sendToUser(userId, ev);
@@ -269,7 +290,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   });
   hub.attachMedia(media);
   hub.setAttachmentsRoot(attachmentsDir);
-  media.start();
+  await bootStep(app, 'media.start', async () => { media.start(); });
   const connectorStore = new ConnectorStore(db);
   const connectorSessionDir = opts.connectorSessionDir
     ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR

@@ -120,6 +120,35 @@ export interface OpenDbOptions {
   dbUrl?: string;
 }
 
+/**
+ * Tunggu PostgreSQL siap menerima koneksi dengan retry/backoff
+ * terbatas. Insiden 19 Des 2026: boot engine gagal total karena satu
+ * timeout koneksi PG sesaat (jendela backup) → crash-loop pm2.
+ * Boot kini menunggu PG pulih (maks ~30 dtk) sebelum menyerah.
+ */
+export async function waitForPgReady(
+  ping: () => Promise<unknown>,
+  opts: { attempts?: number; baseDelayMs?: number; maxDelayMs?: number; log?: (msg: string) => void } = {},
+): Promise<number> {
+  const attempts = Math.max(1, Math.floor(opts.attempts ?? 10));
+  const baseDelayMs = Math.max(0, Math.floor(opts.baseDelayMs ?? 500));
+  const maxDelayMs = Math.max(baseDelayMs, Math.floor(opts.maxDelayMs ?? 5_000));
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await ping();
+      return attempt;
+    } catch (err) {
+      lastError = err;
+      if (attempt >= attempts) break;
+      const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+      opts.log?.(`[boot] PostgreSQL belum siap (percobaan ${attempt}/${attempts}): ${String(err instanceof Error ? err.message : err).slice(0, 160)} — coba lagi ${delay}ms`);
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+  throw new Error(`PostgreSQL tidak siap sesudah ${attempts} percobaan: ${String(lastError instanceof Error ? lastError.message : lastError).slice(0, 200)}`);
+}
+
 export async function openDb(path: string, opts: OpenDbOptions = {}): Promise<Db> {
   // ASTAMESH_DB_URL + ':memory:' = mode test PG: skema efemeral per
   // openDb agar isolasi test setara SQLite :memory:. Suite PG penuh
@@ -303,8 +332,9 @@ async function openPgDb(
       ? `s_${Math.random().toString(16).slice(2, 14)}`
       : (process.env.ASTAMESH_PG_SCHEMA ?? 'public'));
   if (schema !== 'public') {
-    const boot = new pg.Pool({ connectionString: url, max: 1 });
+    const boot = new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 5_000 });
     try {
+      await waitForPgReady(() => boot.query('SELECT 1'), { log: (m) => console.warn(m) });
       if (mode.freshSchema) await boot.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await boot.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
     } finally {
@@ -328,6 +358,9 @@ async function openPgDb(
     options: `-c search_path=${schema}${statementTimeoutMs > 0 ? ` -c statement_timeout=${statementTimeoutMs}` : ''}`,
   });
   const db = new PgDb(pool, mode.dropOnClose ? schema : null);
+  // Boot tahan PG lambat/sesaat tidak tersedia: tunggu siap dengan
+  // backoff sebelum migrasi, bukan crash-loop.
+  await waitForPgReady(() => pool.query('SELECT 1'), { log: (m) => console.warn(m) });
   await runPgMigrations(db);
   await bootstrapTenancy(db, opts);
   // Paritas SQLite: adopsi baris Muse lama + kolom leak-guard juga

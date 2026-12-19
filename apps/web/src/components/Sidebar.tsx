@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Bot, Brain, Check, ChevronsLeft, ChevronsUpDown, ClipboardList, FolderOpen, Link2, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search, Store, Users, Wallet,
+  Bot, Brain, Check, ChevronDown, ChevronsLeft, ChevronsUpDown, ClipboardList, FolderOpen, Link2, LogOut, MessageSquare, MonitorSmartphone, Moon, Plus, Search, Store, Users, Wallet,
   Settings, Sun, X,
 } from 'lucide-react';
 import { useStore, type View } from '../lib/store';
@@ -9,6 +9,75 @@ import { Avatar, Button, Chip, Field, IconButton, Logo, SkeletonRows, StatusDot,
 import { SidebarDownloads } from './DownloadButtons';
 import { UpdateButton } from './UpdateButton';
 import { fmtNumber } from '../lib/format';
+
+/**
+ * Bagian sidebar yang bisa dilipat (dropdown): header tombol dengan
+ * chevron berputar, keadaan tersimpan di localStorage (bawaan
+ * terbuka), animasi grid-rows singkat. Di mode rail ikon (lg) daftar
+ * selalu tampil agar ikon ruang/agent tetap terjangkau.
+ */
+export function CollapsibleSection({
+  storageKey,
+  title,
+  count,
+  rail,
+  headerExtra,
+  children,
+}: {
+  storageKey: string;
+  title: string;
+  count?: number;
+  rail: boolean;
+  headerExtra?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`astamesh.sidebar.${storageKey}`) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const toggle = () => {
+    setOpen((v) => {
+      try {
+        localStorage.setItem(`astamesh.sidebar.${storageKey}`, v ? '0' : '1');
+      } catch { /* penyimpanan tidak tersedia: keadaan sesi saja */ }
+      return !v;
+    });
+  };
+  const expanded = rail || open;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={toggle}
+          className="flex min-h-8 cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-10"
+        >
+          <ChevronDown
+            size={14}
+            aria-hidden
+            className={cx('shrink-0 text-on-surface-variant transition-transform duration-200', !expanded && '-rotate-90', rail && 'lg:hidden')}
+          />
+          <span className={cx('font-label text-label-sm text-on-surface-variant', rail && 'lg:hidden')}>
+            {title}{!open && count !== undefined ? ` · ${count}` : ''}
+          </span>
+        </button>
+        {headerExtra}
+      </div>
+      <div
+        className={cx(
+          'grid transition-[grid-template-rows] duration-200 ease-out',
+          expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+        )}
+      >
+        <div className="min-h-0 overflow-hidden">{children}</div>
+      </div>
+    </div>
+  );
+}
 
 function CreateWorkspaceDialog({ onDone }: { onDone: () => void }) {
   const s = useStore();
@@ -278,11 +347,14 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
         </div>
 
         <div id="drawer-scroll" className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
-          <div id="ruang-aktif" className="flex flex-col gap-1 border-t border-outline-variant pt-2">
-            <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
-              <span className={cx('font-label text-label-sm text-on-surface-variant', hideRail)}>Ruang Aktif</span>
-              <IconButton label="Buat ruang baru" onClick={onCreateRoom}><Plus size={16} /></IconButton>
-            </div>
+          <div id="ruang-aktif" className="border-t border-outline-variant pt-2">
+            <CollapsibleSection
+              storageKey="ruang"
+              title="Ruang Aktif"
+              count={s.rooms.length}
+              rail={rail}
+              headerExtra={<IconButton label="Buat ruang baru" onClick={onCreateRoom}><Plus size={16} /></IconButton>}
+            >
             {s.loading ? <SkeletonRows rows={4} /> : (
               <ul className="space-y-0.5">
                 {s.rooms.map((room) => {
@@ -329,12 +401,11 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
                 })}
               </ul>
             )}
+            </CollapsibleSection>
           </div>
 
-          <div className="flex flex-col gap-1 border-t border-outline-variant pt-2">
-            <div className={cx('px-2 py-1', hideRail)}>
-              <span className="font-label text-label-sm text-on-surface-variant">Kehadiran Agen ({nonHuman.length})</span>
-            </div>
+          <div className="border-t border-outline-variant pt-2">
+            <CollapsibleSection storageKey="agen" title={`Kehadiran Agen (${nonHuman.length})`} rail={rail}>
             {s.loading ? <SkeletonRows rows={4} /> : (
               <ul className="space-y-0.5">
                 {nonHuman.map((a) => (
@@ -358,6 +429,7 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
                 ))}
               </ul>
             )}
+            </CollapsibleSection>
           </div>
         </div>
 
