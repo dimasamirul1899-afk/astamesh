@@ -15,7 +15,7 @@
 // creation, no account selling, no referral abuse. Cookies live in the
 // encrypted vault (and the profile in profile mode); they never appear
 // in API responses, UI, or logs.
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
@@ -1913,6 +1913,7 @@ export class MuseSessionManager {
         ...(executablePath ? { executablePath } : {}),
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 1280, height: 900 },
+        acceptDownloads: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? (await proxiedBrowserArgs(route.proxyOption?.server)) : [])],
       });
     } catch (err) {
@@ -1993,6 +1994,7 @@ export class MuseSessionManager {
     try {
       context = await browser.newContext({
         viewport: { width: 1280, height: 900 },
+        acceptDownloads: true,
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
       });
       const backup = (await this.readCookieSecret(id));
@@ -2789,6 +2791,7 @@ export class MuseSessionManager {
         ...(executablePath ? { executablePath } : {}),
         ...(route?.proxyOption ? { proxy: route.proxyOption } : {}),
         viewport: { width: 960, height: 600 },
+        acceptDownloads: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage', ...(route?.proxied ? (await proxiedBrowserArgs(route.proxyOption?.server)) : [])],
       });
     } catch (err) {
@@ -3237,7 +3240,7 @@ export class MuseSessionManager {
   private async readBubble(
     page: Page,
     selectors: MuseSelectors,
-  ): Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }> {
+  ): Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[]; cards: string[] }> {
     // Renderer yang macet membuat evaluate menggantung; batasi 5 detik
     // agar loop polling tetap berjalan dan batas waktu kirim tercapai.
     const evaluated = page
@@ -3247,6 +3250,7 @@ export class MuseSessionManager {
           let count = 0;
           const media: { url: string; kind: string; fromElement: boolean; name?: string; title?: string }[] = [];
           const codeBlocks: { lang: string; text: string; truncated: boolean }[] = [];
+          const cards: string[] = [];
           for (const sel of bubble) {
             const els = document.querySelectorAll(sel);
             if (els.length > 0) {
@@ -3308,6 +3312,22 @@ export class MuseSessionManager {
                   truncated: raw.length > 100_000,
                 });
               });
+              // Kartu artefak Muse (chip berkas hasil generate, mis.
+              // "menu-sederhana.html HTML"): bukan tautan — diklik
+              // untuk membuka penampil artefak saat tangkap berkas.
+              {
+                const fileRe = /([\w][\w.-]*\.(?:html?|md|txt|json|csv|xml|js|mjs|ts|css|py|pdf|zip))\b/i;
+                const seenCard = new Set<string>();
+                last.querySelectorAll('button, [role="button"], a, [tabindex]').forEach((el) => {
+                  const t = (el.textContent ?? '').trim();
+                  const m = fileRe.exec(t);
+                  if (!m || t.length > 120) return;
+                  const name = m[1];
+                  if (seenCard.has(name)) return;
+                  seenCard.add(name);
+                  cards.push(name);
+                });
+              }
               break;
             }
           }
@@ -3319,15 +3339,15 @@ export class MuseSessionManager {
               break;
             }
           }
-          return { text, count, streaming: isStreaming, media, codeBlocks };
+          return { text, count, streaming: isStreaming, media, codeBlocks, cards };
         },
         { bubble: selectors.bubble, streaming: selectors.streaming },
       )
-      .catch(() => ({ text: '', count: 0, streaming: false, media: [] as MuseMediaItem[], codeBlocks: [] as MuseCodeBlock[] }));
+      .catch(() => ({ text: '', count: 0, streaming: false, media: [] as MuseMediaItem[], codeBlocks: [] as MuseCodeBlock[], cards: [] as string[] }));
     return Promise.race([
-      evaluated as Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }>,
-      new Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }>((resolve) =>
-        setTimeout(() => resolve({ text: '', count: 0, streaming: false, media: [], codeBlocks: [] }), 2500),
+      evaluated as Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[]; cards: string[] }>,
+      new Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[]; cards: string[] }>((resolve) =>
+        setTimeout(() => resolve({ text: '', count: 0, streaming: false, media: [], codeBlocks: [], cards: [] }), 2500),
       ),
     ]);
   }
@@ -3402,8 +3422,8 @@ export class MuseSessionManager {
     // Media/berkas bisa muncul sesaat setelah teks settle (gambar atau
     // kartu artefak selesai dirender belakangan): polling singkat
     // sampai daftarnya stabil.
-    const sigOf = (s: { media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }) =>
-      `${s.media.map((m) => m.url).join('|')}#${s.codeBlocks.map((b) => `${b.lang}:${b.text.length}`).join('|')}`;
+    const sigOf = (s: { media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[]; cards: string[] }) =>
+      `${s.media.map((m) => m.url).join('|')}#${s.codeBlocks.map((b) => `${b.lang}:${b.text.length}`).join('|')}#${s.cards.join('|')}`;
     let snap = await this.readBubble(page, selectors);
     let sig = sigOf(snap);
     const deadline = Date.now() + 8000;
@@ -3420,7 +3440,7 @@ export class MuseSessionManager {
         stable = 0;
         sig = nextSig;
       }
-      if (sig === '#' && stable >= 1) break;
+      if (sig === '##' && stable >= 1) break;
     }
     const fresh = newMuseMedia(beforeMedia, snap.media).slice(0, MUSE_MEDIA_MAX_ITEMS);
     const media: MuseDownloadedMedia[] = [];
@@ -3468,8 +3488,145 @@ export class MuseSessionManager {
         fileCaptured = true;
       }
     }
+    // Kartu artefak Muse: klik kartu membuka penampil artefak;
+    // berkas diambil dari tombol unduh penampil atau dokumen
+    // pratinjau iframe-nya. Hanya bila belum ada berkas tertangkap.
+    if (!fileCaptured && snap.cards.length > 0 && media.length < MUSE_MEDIA_MAX_ITEMS) {
+      for (const filename of snap.cards.slice(0, 2)) {
+        try {
+          const got = await this.captureArtifactCard(session, selectors, filename);
+          const valid = validateSafeFile(got.name, got.mimeType);
+          if (!valid.ok) throw new Error(valid.reason);
+          if (valid.ext === 'html' && looksLikeMuseAppShell(got.data.toString('utf8', 0, 8192))) {
+            throw new Error('penampil artefak membuka halaman aplikasi Muse, bukan berkas');
+          }
+          media.push({ name: safeFileBaseName(got.name, valid.ext), mimeType: valid.mimeType, data: got.data });
+          fileCaptured = true;
+          break;
+        } catch (err) {
+          mediaFailed.push({ kind: 'file', reason: `kartu artefak ${filename}: ${String(err instanceof Error ? err.message : err).slice(0, 140)}` });
+          await this.dumpArtifactDebug(session, selectors, filename).catch(() => {});
+        }
+      }
+    }
     timing?.mark('mediaCapture');
     return { media, mediaFailed, finalText: snap.text };
+  }
+
+  /** Klik kartu artefak Muse lalu ambil berkasnya dari penampil. */
+  private async captureArtifactCard(
+    session: LiveSession,
+    selectors: MuseSelectors,
+    filename: string,
+  ): Promise<{ name: string; mimeType: string; data: Buffer }> {
+    const { page } = session;
+    const clicked = await page
+      .evaluate((args: { bubble: string[]; filename: string }) => {
+        let last: Element | null = null;
+        for (const sel of args.bubble) {
+          const els = document.querySelectorAll(sel);
+          if (els.length > 0) { last = els[els.length - 1]; break; }
+        }
+        if (!last) return false;
+        let best: HTMLElement | null = null;
+        last.querySelectorAll('button, [role="button"], a, [tabindex], div, span').forEach((el) => {
+          const t = (el.textContent ?? '').trim();
+          if (!t.includes(args.filename) || t.length > 160) return;
+          const current = best as HTMLElement | null;
+          if (!current || t.length < (current.textContent ?? '').trim().length) best = el as HTMLElement;
+        });
+        const target = best as HTMLElement | null;
+        if (!target) return false;
+        target.click();
+        return true;
+      }, { bubble: selectors.bubble, filename })
+      .catch(() => false);
+    if (!clicked) throw new Error('kartu artefak tidak ditemukan untuk diklik');
+
+    // Tunggu penampil artefak: tombol unduh, tautan unduhan, atau
+    // iframe pratinjau dokumen artefak.
+    const deadline = Date.now() + 8000;
+    let viewer: { downloadHref: string; iframeSrc: string; hasDownloadButton: boolean } = { downloadHref: '', iframeSrc: '', hasDownloadButton: false };
+    while (Date.now() < deadline) {
+      viewer = await page
+        .evaluate(() => {
+          let downloadHref = '';
+          let iframeSrc = '';
+          let hasDownloadButton = false;
+          document.querySelectorAll('a[download], a[href*="download"]').forEach((a) => {
+            const href = (a as HTMLAnchorElement).href;
+            if (href && !downloadHref) downloadHref = href;
+          });
+          document.querySelectorAll('iframe[src]').forEach((f) => {
+            const src = (f as HTMLIFrameElement).src;
+            if (src && !iframeSrc) iframeSrc = src;
+          });
+          document.querySelectorAll('button, [role="button"], a').forEach((el) => {
+            const label = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`.toLowerCase();
+            if (/\b(download|unduh)\b/.test(label)) hasDownloadButton = true;
+          });
+          return { downloadHref, iframeSrc, hasDownloadButton };
+        })
+        .catch(() => viewer);
+      if (viewer.downloadHref || viewer.iframeSrc || viewer.hasDownloadButton) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+
+    if (viewer.hasDownloadButton) {
+      const downloadPromise = page.waitForEvent('download', { timeout: 15_000 }).catch(() => null);
+      await page
+        .evaluate(() => {
+          let target: HTMLElement | null = null;
+          document.querySelectorAll('button, [role="button"], a').forEach((el) => {
+            const label = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`.toLowerCase();
+            if (!target && /\b(download|unduh)\b/.test(label)) target = el as HTMLElement;
+          });
+          target?.click();
+        })
+        .catch(() => {});
+      const download = await downloadPromise;
+      if (download) {
+        const path = await download.path().catch(() => null);
+        if (path) {
+          const data = readFileSync(path);
+          if (data.length > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
+          const suggested = download.suggestedFilename() || filename;
+          const valid = validateSafeFile(suggested, '');
+          return { name: suggested, mimeType: valid.ok ? valid.mimeType : '', data };
+        }
+      }
+    }
+    if (viewer.downloadHref) {
+      const { mimeType, data, fileName } = await this.downloadMuseMedia(session, {
+        url: viewer.downloadHref, kind: 'file', fromElement: false, name: filename,
+      });
+      return { name: fileName ?? filename, mimeType, data };
+    }
+    if (viewer.iframeSrc) {
+      const { mimeType, data } = await this.downloadMuseMedia(session, {
+        url: viewer.iframeSrc, kind: 'file', fromElement: false, name: filename,
+      });
+      return { name: filename, mimeType, data };
+    }
+    throw new Error('penampil artefak tidak menyediakan unduhan/pratinjau');
+  }
+
+  /** Simpan HTML gelembung balasan untuk diagnosis kartu artefak gagal. */
+  private async dumpArtifactDebug(session: LiveSession, selectors: MuseSelectors, filename: string): Promise<void> {
+    const html = await session.page
+      .evaluate((bubble: string[]) => {
+        for (const sel of bubble) {
+          const els = document.querySelectorAll(sel);
+          if (els.length > 0) return (els[els.length - 1] as HTMLElement).outerHTML.slice(0, 200_000);
+        }
+        return '';
+      }, selectors.bubble)
+      .catch(() => '');
+    if (!html) return;
+    const dir = join(this.opts.profileRoot, '..', 'muse-debug');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, `artifact-${Date.now()}-${filename.replace(/[^\w.-]+/g, '_')}.html`), html, { mode: 0o600 });
+    this.opts.log?.(`muse-debug artifact dump untuk ${filename}`);
   }
 
   private async typeAndSend(
@@ -3668,7 +3825,7 @@ export class MuseSessionManager {
 
     let retried = false;
     for (;;) {
-      let before: { text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] };
+      let before: { text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[]; cards: string[] };
       if ((opts.threadMode ?? 'side') === 'side') {
         const clicked = await this.clickFirstByEvaluate(page, selectors.newChat);
         if (clicked) {

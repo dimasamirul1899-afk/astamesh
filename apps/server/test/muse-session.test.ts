@@ -305,6 +305,7 @@ function doSend() {
   else if (prompt.includes('gambar blob')) { reply = 'Ini gambar blob.'; mediaSrc = 'blob'; }
   else if (prompt.includes('gambar saja')) { mediaSrc = '/media/peta.png'; mediaOnly = true; }
   else if (prompt.includes('artefak shell')) { reply = 'Ini artefaknya.'; mediaSrc = 'shell'; }
+  else if (prompt.includes('kartu artefak')) { reply = 'Web menu interaktifnya sudah jadi.'; mediaSrc = 'card'; }
   else if (prompt.includes('artefak web')) { reply = 'Web menu interaktifnya sudah jadi.'; mediaSrc = 'artifact'; }
   else if (prompt.includes('blok kode web')) { reply = 'Ini kodenya.'; mediaSrc = 'codeblock'; }
   else if (prompt.includes('gambar')) { reply = 'Ini peta buatannya.'; mediaSrc = '/media/peta.png'; }
@@ -325,6 +326,30 @@ function doSend() {
       stopBtn.style.display = 'none';
       // Media hasil generate muncul sesaat sesudah teks selesai.
       if (mediaSrc) setTimeout(async () => {
+        if (mediaSrc === 'card') {
+          const card = document.createElement('button');
+          card.textContent = 'menu-sederhana.html HTML';
+          card.addEventListener('click', () => {
+            const viewer = document.createElement('div');
+            viewer.id = 'artifact-viewer';
+            const frame = document.createElement('iframe');
+            frame.src = '/artifact/menu';
+            viewer.appendChild(frame);
+            const dl = document.createElement('button');
+            dl.textContent = 'Download';
+            dl.addEventListener('click', () => {
+              const a = document.createElement('a');
+              a.href = '/artifact/menu';
+              a.download = 'menu-sederhana.html';
+              document.body.appendChild(a);
+              a.click();
+            });
+            viewer.appendChild(dl);
+            document.body.appendChild(viewer);
+          });
+          bubble.appendChild(card);
+          return;
+        }
         if (mediaSrc === 'artifact' || mediaSrc === 'shell') {
           const a = document.createElement('a');
           a.href = mediaSrc === 'artifact' ? '/artifact/menu' : '/artifact/shell';
@@ -786,6 +811,18 @@ describe('E2E fixture muse-session', async () => {
     });
     expect(shellFailed.parts.some((p) => p.type === 'file')).toBe(false);
     expect(shellFailed.parts.some((p) => p.text?.includes('Buka di Muse:'))).toBe(true);
+
+    // Kartu artefak Muse (chip berkas, bukan tautan): diklik →
+    // penampil → unduhan → lampiran HTML.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media kartu artefak' });
+    const cardMsg = await waitFor(async () => {
+      const msgs = await listMsgs();
+      const files = msgs.filter((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file'));
+      return files.length >= 6 ? files[5] : null;
+    });
+    const cardPart = cardMsg.parts.find((p) => p.type === 'file')!;
+    expect(cardPart.name).toBe('menu-sederhana.html');
+    expect(cardPart.mimeType).toBe('text/html');
   }, 900_000);
 
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {
