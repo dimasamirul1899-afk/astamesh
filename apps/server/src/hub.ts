@@ -795,7 +795,17 @@ export class Hub implements ToolHost {
               attachments,
               memory,
               tools: this.tools.specsFor(agent),
-              callTool: async (name, args) => (await this.tools.execute(agent, room, name, args)),
+              callTool: async (name, args) => {
+                const r = await this.tools.execute(agent, room, name, args);
+                // Berkas keluaran tool (file.write / code.run) menjadi
+                // lampiran pesan balasan; data berkas tidak diteruskan
+                // ke model (hanya metadata di result).
+                if (r.files && r.files.length > 0) {
+                  brainMedia.push(...r.files);
+                  return { ...r, files: undefined };
+                }
+                return r;
+              },
               signal: controller.signal,
             }));
       for await (const ev of stream) {

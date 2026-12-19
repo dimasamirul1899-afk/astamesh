@@ -119,7 +119,7 @@ export class MuseSessionBrain implements Brain {
     if (ctx.tools.length > 0) {
       yield {
         type: 'brain.tool_trace',
-        text: 'Brain Sesi Muse: teks + media hasil generate Muse ditangkap sebagai lampiran; tool AstaMesh tidak dijalankan dari balasan Muse.',
+        text: 'Brain Sesi Muse: teks + media + berkas hasil generate Muse (termasuk artefak HTML dan blok kode) ditangkap sebagai lampiran; tool AstaMesh tidak dijalankan dari balasan Muse.',
       };
     }
 

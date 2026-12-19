@@ -22,6 +22,7 @@ import { join, posix, win32 } from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { nowIso, uuidv7, type CreateProxyProfile, type MuseAccountInfo, type MuseAccountStatus, type MuseAuditEntry, type MuseEgressDetail, type MuseEgressInfo, type MuseEgressVerdict, type MuseHealthStatus, type MuseIdentityInfo, type MuseNetworkUpdate, type MuseQuotaInfo, type MuseSessionMode, type ProxyProfileInfo, type UpdateProxyProfile } from '@astamesh/core';
 import { bootstrapOwnerId, tx, type Db } from './db.js';
+import { safeFileBaseName, validateSafeFile } from './safe-files.js';
 import type { Vault } from './vault.js';
 import { MuseManualBrowser, proxiedBrowserArgs } from './muse-manual-browser.js';
 import { extractProfileArchive } from './muse-profile-archive.js';
@@ -588,6 +589,15 @@ export interface MuseMediaItem {
   /** true bila dari elemen img/video/audio; false bila tautan unduhan. */
   fromElement: boolean;
   name?: string;
+  /** Teks tautan (judul artefak) untuk penamaan berkas. */
+  title?: string;
+}
+
+/** Blok kode di gelembung balasan Muse (cadangan tangkap berkas). */
+export interface MuseCodeBlock {
+  lang: string;
+  text: string;
+  truncated: boolean;
 }
 
 /** Media yang berhasil diunduh dari balasan Muse. */
@@ -673,6 +683,10 @@ const MIME_EXT: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
   'image/svg+xml': 'svg', 'video/mp4': 'mp4', 'video/webm': 'webm',
   'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+  'text/html': 'html', 'text/markdown': 'md', 'text/plain': 'txt',
+  'application/json': 'json', 'text/csv': 'csv', 'text/css': 'css',
+  'text/javascript': 'js', 'application/javascript': 'js', 'text/x-python': 'py',
+  'application/pdf': 'pdf', 'application/zip': 'zip',
 };
 
 /** Nama berkas lampiran dari URL/media; fallback muse-<jenis>-<n>.<ext>. */
@@ -691,6 +705,69 @@ export function museMediaFileName(item: MuseMediaItem, mimeType: string, index: 
 export function isMuseMediaMime(mimeType: string): boolean {
   const m = mimeType.split(';')[0].trim().toLowerCase();
   return m.startsWith('image/') || m.startsWith('video/') || m.startsWith('audio/');
+}
+
+/** Nama berkas untuk tautan artefak/berkas Muse. */
+export function museFileName(item: MuseMediaItem, mimeType: string, index: number, dispositionName?: string): string {
+  const ext = MIME_EXT[mimeType] ?? 'bin';
+  const candidates = [dispositionName, item.name];
+  for (const c of candidates) {
+    if (c && /\.[a-z0-9]{2,5}$/i.test(c)) return safeFileBaseName(c, ext);
+  }
+  try {
+    const base = new URL(item.url).pathname.split('/').filter(Boolean).pop() ?? '';
+    if (/\.[a-z0-9]{2,5}$/i.test(base)) return safeFileBaseName(decodeURIComponent(base), ext);
+  } catch { /* abaikan */ }
+  const title = (item.title ?? '').trim();
+  if (title) {
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    if (slug) return `${slug}.${ext}`;
+  }
+  return ext === 'html' ? 'index.html' : `muse-file-${index + 1}.${ext}`;
+}
+
+/**
+ * Halaman aplikasi Muse (SPA shell) bukan berkas artefak: tautan
+ * artefak yang membuka UI Muse tidak boleh disimpan sebagai .html.
+ */
+export function looksLikeMuseAppShell(html: string): boolean {
+  const head = html.slice(0, 4000);
+  return /id="root"/.test(head) && /<script[^>]+src="[^"]*(\/assets\/|muse)/i.test(head) && !/<!DOCTYPE html>[\s\S]{0,200}<title>[^<]*(menu|web|halaman|app)/i.test(head);
+}
+
+/** Nama berkas dari header Content-Disposition (RFC 5987 sederhana). */
+export function dispositionFileName(disposition: string): string | undefined {
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch { /* lanjut */ }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  return plain ? plain[1].trim() : undefined;
+}
+
+/** Blok kode Muse menjadi berkas (cadangan bila tak ada tautan berkas). */
+export function museCodeBlockFile(block: MuseCodeBlock, index: number): { name: string; mimeType: string; data: Buffer } | null {
+  if (block.truncated) return null;
+  const text = block.text;
+  const lang = block.lang;
+  const isHtml = lang === 'html' || /^\s*(<!DOCTYPE html>|<html[\s>])/i.test(text);
+  if (isHtml) return { name: 'index.html', mimeType: 'text/html', data: Buffer.from(text, 'utf8') };
+  const byLang: Record<string, { name: string; mimeType: string }> = {
+    javascript: { name: 'kode.js', mimeType: 'text/javascript' },
+    js: { name: 'kode.js', mimeType: 'text/javascript' },
+    typescript: { name: 'kode.ts', mimeType: 'text/typescript' },
+    ts: { name: 'kode.ts', mimeType: 'text/typescript' },
+    python: { name: 'kode.py', mimeType: 'text/x-python' },
+    py: { name: 'kode.py', mimeType: 'text/x-python' },
+    json: { name: 'data.json', mimeType: 'application/json' },
+    css: { name: 'gaya.css', mimeType: 'text/css' },
+    markdown: { name: 'dokumen.md', mimeType: 'text/markdown' },
+    md: { name: 'dokumen.md', mimeType: 'text/markdown' },
+  };
+  const hit = byLang[lang];
+  if (hit) return { ...hit, data: Buffer.from(text, 'utf8') };
+  if (!lang) return null;
+  return { name: `kode-${index + 1}.txt`, mimeType: 'text/plain', data: Buffer.from(text, 'utf8') };
 }
 
 /**
@@ -3160,7 +3237,7 @@ export class MuseSessionManager {
   private async readBubble(
     page: Page,
     selectors: MuseSelectors,
-  ): Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }> {
+  ): Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }> {
     // Renderer yang macet membuat evaluate menggantung; batasi 5 detik
     // agar loop polling tetap berjalan dan batas waktu kirim tercapai.
     const evaluated = page
@@ -3168,7 +3245,8 @@ export class MuseSessionManager {
         ({ bubble, streaming }) => {
           let text = '';
           let count = 0;
-          const media: { url: string; kind: string; fromElement: boolean; name?: string }[] = [];
+          const media: { url: string; kind: string; fromElement: boolean; name?: string; title?: string }[] = [];
+          const codeBlocks: { lang: string; text: string; truncated: boolean }[] = [];
           for (const sel of bubble) {
             const els = document.querySelectorAll(sel);
             if (els.length > 0) {
@@ -3196,7 +3274,39 @@ export class MuseSessionManager {
               });
               last.querySelectorAll('a[download], a[href*="download"]').forEach((a) => {
                 const href = (a as HTMLAnchorElement).href;
-                if (href) media.push({ url: href, kind: 'file', fromElement: false, name: a.getAttribute('download') ?? undefined });
+                if (href) media.push({ url: href, kind: 'file', fromElement: false, name: a.getAttribute('download') ?? undefined, title: (a.textContent ?? '').trim().slice(0, 80) || undefined });
+              });
+              // Tautan artefak/berkas Muse (kartu Space/artefak hasil
+              // generate): se-origin dengan halaman Muse, atau berujung
+              // ekstensi berkas aman. Tautan sumber eksternal biasa
+              // tidak dikumpulkan.
+              last.querySelectorAll('a[href]').forEach((a) => {
+                const anchor = a as HTMLAnchorElement;
+                const href = anchor.href;
+                if (!href || media.some((m) => m.url === href)) return;
+                let u: URL;
+                try { u = new URL(href); } catch { return; }
+                const path = u.pathname.toLowerCase();
+                const fileExt = /\.(html?|md|txt|json|csv|xml|js|mjs|ts|css|py|pdf|zip|png|jpe?g|webp|gif|svg|mp3|wav|ogg|mp4|webm)$/.test(path);
+                const artifactPath = /(artifact|space|file|export|attachment)/.test(path);
+                const sameOrigin = u.origin === location.origin;
+                if (!fileExt && !(sameOrigin && artifactPath)) return;
+                media.push({ url: href, kind: 'file', fromElement: false, name: anchor.getAttribute('download') ?? undefined, title: (anchor.textContent ?? '').trim().slice(0, 80) || undefined });
+              });
+              // Blok kode besar (cadangan: Muse menulis berkas sebagai
+              // blok kode di teks balasan).
+              last.querySelectorAll('pre').forEach((pre) => {
+                if (codeBlocks.length >= 2) return;
+                const codeEl = pre.querySelector('code');
+                const raw = (codeEl?.textContent ?? pre.textContent ?? '');
+                if (raw.trim().length < 200) return;
+                const cls = `${codeEl?.className ?? ''} ${pre.className ?? ''}`;
+                const langMatch = /language-([\w-]+)/.exec(cls);
+                codeBlocks.push({
+                  lang: (langMatch?.[1] ?? '').toLowerCase(),
+                  text: raw.slice(0, 100_000),
+                  truncated: raw.length > 100_000,
+                });
               });
               break;
             }
@@ -3209,15 +3319,15 @@ export class MuseSessionManager {
               break;
             }
           }
-          return { text, count, streaming: isStreaming, media };
+          return { text, count, streaming: isStreaming, media, codeBlocks };
         },
         { bubble: selectors.bubble, streaming: selectors.streaming },
       )
-      .catch(() => ({ text: '', count: 0, streaming: false, media: [] as MuseMediaItem[] }));
+      .catch(() => ({ text: '', count: 0, streaming: false, media: [] as MuseMediaItem[], codeBlocks: [] as MuseCodeBlock[] }));
     return Promise.race([
-      evaluated as Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }>,
-      new Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[] }>((resolve) =>
-        setTimeout(() => resolve({ text: '', count: 0, streaming: false, media: [] }), 2500),
+      evaluated as Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }>,
+      new Promise<{ text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }>((resolve) =>
+        setTimeout(() => resolve({ text: '', count: 0, streaming: false, media: [], codeBlocks: [] }), 2500),
       ),
     ]);
   }
@@ -3235,7 +3345,7 @@ export class MuseSessionManager {
    * request context Playwright sebagai cadangan. Mengembalikan
    * mimeType + data; melempar Error dengan alasan singkat bila gagal.
    */
-  private async downloadMuseMedia(session: LiveSession, item: MuseMediaItem): Promise<{ mimeType: string; data: Buffer }> {
+  private async downloadMuseMedia(session: LiveSession, item: MuseMediaItem): Promise<{ mimeType: string; data: Buffer; fileName?: string }> {
     if (item.url.startsWith('data:')) {
       const m = /^data:([^;,]+)(;base64)?,([\s\S]*)$/.exec(item.url);
       if (!m) throw new Error('data URL tidak valid');
@@ -3255,6 +3365,7 @@ export class MuseSessionManager {
         return {
           ok: true as const,
           mimeType: (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase(),
+          disposition: res.headers.get('content-disposition') ?? '',
           base64: btoa(bin),
           finalUrl: res.url,
         };
@@ -3266,7 +3377,7 @@ export class MuseSessionManager {
       if (!isAllowedMuseMediaUrl(inPage.finalUrl || item.url, this.baseUrl(), item.fromElement)) {
         throw new Error(`redirect media ke luar gerbang (${museMediaHost(inPage.finalUrl)})`);
       }
-      return { mimeType: inPage.mimeType, data: Buffer.from(inPage.base64, 'base64') };
+      return { mimeType: inPage.mimeType, data: Buffer.from(inPage.base64, 'base64'), fileName: dispositionFileName(inPage.disposition) };
     }
     if (item.url.startsWith('blob:')) throw new Error(`unduh in-page gagal: ${inPage.error}`);
     const res = await session.context.request.get(item.url, { timeout: 30_000, maxRedirects: 3 });
@@ -3277,7 +3388,7 @@ export class MuseSessionManager {
     const mimeType = (res.headers()['content-type'] ?? '').split(';')[0].trim().toLowerCase();
     const len = Number(res.headers()['content-length'] ?? 0);
     if (len > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
-    return { mimeType, data: await res.body() };
+    return { mimeType, data: await res.body(), fileName: dispositionFileName(res.headers()['content-disposition'] ?? '') };
   }
 
   private async captureReplyMedia(
@@ -3285,18 +3396,22 @@ export class MuseSessionManager {
     selectors: MuseSelectors,
     beforeMedia: MuseMediaItem[],
     timing?: MuseRunTiming,
+    beforeCodeBlocks: MuseCodeBlock[] = [],
   ): Promise<{ media: MuseDownloadedMedia[]; mediaFailed: { kind: string; reason: string }[]; finalText: string }> {
     const { page } = session;
-    // Media bisa muncul sesaat setelah teks settle (gambar selesai
-    // dirender belakangan): polling singkat sampai daftar media stabil.
+    // Media/berkas bisa muncul sesaat setelah teks settle (gambar atau
+    // kartu artefak selesai dirender belakangan): polling singkat
+    // sampai daftarnya stabil.
+    const sigOf = (s: { media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] }) =>
+      `${s.media.map((m) => m.url).join('|')}#${s.codeBlocks.map((b) => `${b.lang}:${b.text.length}`).join('|')}`;
     let snap = await this.readBubble(page, selectors);
-    let sig = snap.media.map((m) => m.url).join('|');
+    let sig = sigOf(snap);
     const deadline = Date.now() + 8000;
     let stable = 0;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 500));
       const next = await this.readBubble(page, selectors);
-      const nextSig = next.media.map((m) => m.url).join('|');
+      const nextSig = sigOf(next);
       snap = next;
       if (nextSig === sig) {
         stable++;
@@ -3305,11 +3420,12 @@ export class MuseSessionManager {
         stable = 0;
         sig = nextSig;
       }
-      if (sig === '' && stable >= 1) break;
+      if (sig === '#' && stable >= 1) break;
     }
     const fresh = newMuseMedia(beforeMedia, snap.media).slice(0, MUSE_MEDIA_MAX_ITEMS);
     const media: MuseDownloadedMedia[] = [];
     const mediaFailed: { kind: string; reason: string }[] = [];
+    let fileCaptured = false;
     for (let i = 0; i < fresh.length; i++) {
       const item = fresh[i];
       try {
@@ -3317,13 +3433,39 @@ export class MuseSessionManager {
           mediaFailed.push({ kind: item.kind, reason: `URL media di luar gerbang keamanan (${museMediaHost(item.url)})` });
           continue;
         }
-        const { mimeType, data } = await this.downloadMuseMedia(session, item);
-        if (!isMuseMediaMime(mimeType)) throw new Error(`content-type bukan media (${mimeType || 'kosong'})`);
+        const { mimeType, data, fileName } = await this.downloadMuseMedia(session, item);
         if (data.length > MUSE_MEDIA_MAX_BYTES) throw new Error('berkas melebihi 25MB');
         if (data.length === 0) throw new Error('berkas kosong');
-        media.push({ name: museMediaFileName(item, mimeType, i), mimeType, data });
+        if (item.kind === 'file') {
+          const name = museFileName(item, mimeType, i, fileName);
+          const valid = validateSafeFile(name, mimeType);
+          if (!valid.ok) throw new Error(valid.reason);
+          if (valid.ext === 'html' && looksLikeMuseAppShell(data.toString('utf8', 0, 8192))) {
+            throw new Error('tautan artefak membuka halaman aplikasi Muse, bukan berkas');
+          }
+          media.push({ name: safeFileBaseName(name, valid.ext), mimeType: valid.mimeType, data });
+          fileCaptured = true;
+        } else {
+          if (!isMuseMediaMime(mimeType)) throw new Error(`content-type bukan media (${mimeType || 'kosong'})`);
+          media.push({ name: museMediaFileName(item, mimeType, i), mimeType, data });
+        }
       } catch (err) {
         mediaFailed.push({ kind: item.kind, reason: String(err instanceof Error ? err.message : err).slice(0, 160) });
+      }
+    }
+    // Cadangan blok kode: Muse menulis berkas sebagai blok kode di
+    // teks (tanpa tautan artefak). Hanya bila tidak ada berkas dari
+    // tautan yang tertangkap, agar tidak dobel.
+    if (!fileCaptured && media.length < MUSE_MEDIA_MAX_ITEMS) {
+      const beforeTexts = new Set(beforeCodeBlocks.map((b) => b.text));
+      const freshBlocks = snap.codeBlocks.filter((b) => !beforeTexts.has(b.text));
+      for (let i = 0; i < freshBlocks.length && media.length < MUSE_MEDIA_MAX_ITEMS; i++) {
+        const file = museCodeBlockFile(freshBlocks[i], i);
+        if (!file) continue;
+        const valid = validateSafeFile(file.name, file.mimeType);
+        if (!valid.ok) continue;
+        media.push(file);
+        fileCaptured = true;
       }
     }
     timing?.mark('mediaCapture');
@@ -3526,7 +3668,7 @@ export class MuseSessionManager {
 
     let retried = false;
     for (;;) {
-      let before: { text: string; count: number; streaming: boolean; media: MuseMediaItem[] };
+      let before: { text: string; count: number; streaming: boolean; media: MuseMediaItem[]; codeBlocks: MuseCodeBlock[] };
       if ((opts.threadMode ?? 'side') === 'side') {
         const clicked = await this.clickFirstByEvaluate(page, selectors.newChat);
         if (clicked) {
@@ -3561,7 +3703,7 @@ export class MuseSessionManager {
       let mediaStable = 0;
       let sawMedia = false;
       const finishWithMedia = async (text: string): Promise<MuseSendResult> => {
-        const captured = await this.captureReplyMedia(session, selectors, before.media, timing);
+        const captured = await this.captureReplyMedia(session, selectors, before.media, timing, before.codeBlocks);
         // Teks keterangan bisa tiba sesudah settle (mis. caption di
         // bawah gambar): pancarkan selisihnya sebagai delta agar pesan
         // final hub memuat teks lengkap, bukan hanya bagian awal.

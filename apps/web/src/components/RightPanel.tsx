@@ -191,7 +191,7 @@ function AgentTab() {
               <Avatar agent={a} size={44} />
               <div className="min-w-0 flex-1">
                 <h3 className="truncate font-title text-title-md text-on-surface">{a.displayName}</h3>
-                <p className="font-mono text-mono-sm" style={{ color: a.kind === 'human' ? 'var(--on-surface-variant)' : agentColor(a) }}>{a.handle}</p>
+                <p className="truncate font-mono text-mono-sm" style={{ color: a.kind === 'human' ? 'var(--on-surface-variant)' : agentColor(a) }}>{a.handle}</p>
                 <span className="mt-1 inline-flex flex-wrap items-center gap-1.5">
                   {working
                     ? <Chip tone="primary">Sedang bekerja</Chip>
@@ -202,21 +202,21 @@ function AgentTab() {
             </div>
 
             <dl className="mt-3 space-y-2 glass-card rounded-lg p-3">
-              <div className="flex items-center justify-between gap-2">
-                <dt className="font-label text-label-sm text-on-surface-variant">Otak / Model</dt>
-                <dd className="truncate font-mono text-mono-sm text-on-surface">{a.model ?? '—'}</dd>
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Otak / Model</dt>
+                <dd className="min-w-0 truncate text-right font-mono text-mono-sm text-on-surface">{a.model ?? '—'}</dd>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="font-label text-label-sm text-on-surface-variant">Jenis</dt>
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Jenis</dt>
                 <dd className="font-mono text-mono-sm text-on-surface">{a.kind === 'api' ? 'API' : a.kind === 'cli' ? 'CLI lokal' : a.kind}</dd>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="font-label text-label-sm text-on-surface-variant">Tugas aktif</dt>
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Tugas aktif</dt>
                 <dd className="truncate text-right font-label text-label-sm text-on-surface">{a.currentTask ?? '—'}</dd>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
-                <dd className="font-mono text-mono-sm text-on-surface tnum">
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Token hari ini</dt>
+                <dd className="min-w-0 text-right font-mono text-mono-sm text-on-surface tnum">
                   {fmtNumber(a.tokensToday)}
                   {a.tokensEstimated && <span className="text-on-surface-variant"> (estimasi)</span>}
                   {a.tokensAttributionPartial && <span className="text-on-surface-variant"> (atribusi parsial)</span>}
@@ -224,22 +224,22 @@ function AgentTab() {
               </div>
               {a.source === 'astac-free' && a.astac && (
                 <>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="font-label text-label-sm text-on-surface-variant">Saldo ASTAC</dt>
-                    <dd className="font-mono text-mono-sm text-on-surface tnum">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Saldo ASTAC</dt>
+                    <dd className="min-w-0 text-right font-mono text-mono-sm text-on-surface tnum">
                       {a.astac.balance === null ? '—' : fmtNumber(a.astac.balance)}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <dt className="font-label text-label-sm text-on-surface-variant">Batas ASTAC hari ini</dt>
-                    <dd className="font-mono text-mono-sm text-on-surface tnum">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Batas ASTAC hari ini</dt>
+                    <dd className="min-w-0 text-right font-mono text-mono-sm text-on-surface tnum">
                       {a.astac.todayTokens === null ? '—' : `${fmtNumber(a.astac.todayTokens)} / ${fmtNumber(a.astac.cap)} token`}
                     </dd>
                   </div>
                   {a.astac.lastDebitAstac !== null && (
-                    <div className="flex items-center justify-between gap-2">
-                      <dt className="font-label text-label-sm text-on-surface-variant">Debit terakhir</dt>
-                      <dd className="font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.astac.lastDebitAstac)} ASTAC</dd>
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <dt className="shrink-0 font-label text-label-sm text-on-surface-variant">Debit terakhir</dt>
+                      <dd className="min-w-0 text-right font-mono text-mono-sm text-on-surface tnum">{fmtNumber(a.astac.lastDebitAstac)} ASTAC</dd>
                     </div>
                   )}
                 </>
@@ -271,14 +271,14 @@ function AgentTab() {
             )}
 
             {a.kind !== 'human' && (
-              <div className="mt-3 flex items-center gap-2 border-t border-outline-variant pt-3">
-                <Button variant="secondary" size="sm" className="flex-1" disabled={busyId === a.id} onClick={() => void togglePause(a.id, a.displayName, paused)}>
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
+                <Button variant="secondary" size="sm" className="min-w-0 flex-1 basis-24" disabled={busyId === a.id} onClick={() => void togglePause(a.id, a.displayName, paused)}>
                   {paused ? <><Play size={13} aria-hidden /> Lanjutkan</> : <><Pause size={13} aria-hidden /> Jeda</>}
                 </Button>
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="flex-1"
+                  className="min-w-0 flex-1 basis-24"
                   onClick={() => {
                     if (!room) return;
                     const latest = [...s.messages].filter((m) => m.roomId === room.id).sort((x, y) => y.seq - x.seq)[0];
@@ -287,7 +287,7 @@ function AgentTab() {
                 >
                   <ArrowRightLeft size={13} aria-hidden /> Handoff ke sini
                 </Button>
-                <Button variant="ghost" size="sm" disabled={busyId === a.id} onClick={() => void remove(a.id, a.displayName)} aria-label={`Keluarkan ${a.displayName} dari ruang ini`}>
+                <Button variant="ghost" size="sm" className="min-w-0 flex-1 basis-24" disabled={busyId === a.id} onClick={() => void remove(a.id, a.displayName)} aria-label={`Keluarkan ${a.displayName} dari ruang ini`}>
                   <UserMinus size={13} aria-hidden /> Keluarkan
                 </Button>
               </div>

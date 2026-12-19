@@ -10,11 +10,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from '../src/app.js';
 import {
   classifyMuseError,
+  dispositionFileName,
   filterMuseCookies,
   hasHatchSession,
   isAllowedMuseMediaUrl,
   isMuseMediaMime,
+  looksLikeMuseAppShell,
   mergeSelectors,
+  museCodeBlockFile,
+  museFileName,
   museMediaFileName,
   MuseRunTiming,
   newMuseMedia,
@@ -77,6 +81,20 @@ describe('media Muse: gerbang URL + dedupe + nama berkas', () => {
     expect(isMuseMediaMime('image/png; charset=binary')).toBe(true);
     expect(isMuseMediaMime('text/html')).toBe(false);
     expect(isMuseMediaMime('application/pdf')).toBe(false);
+  });
+
+  it('berkas artefak: nama dari judul/disposition, shell aplikasi ditolak, blok kode jadi berkas', () => {
+    expect(museFileName({ url: 'https://muse.ai/spaces/abc', kind: 'file', fromElement: false, title: 'Menu Interaktif' }, 'text/html', 0)).toBe('menu-interaktif.html');
+    expect(museFileName({ url: 'https://muse.ai/spaces/abc', kind: 'file', fromElement: false }, 'text/html', 0, 'laporan.pdf')).toBe('laporan.pdf');
+    expect(museFileName({ url: 'https://muse.ai/files/data.csv', kind: 'file', fromElement: false }, 'text/csv', 0)).toBe('data.csv');
+    expect(dispositionFileName('attachment; filename="menu final.html"')).toBe('menu final.html');
+    expect(dispositionFileName("attachment; filename*=UTF-8''menu%20final.html")).toBe('menu final.html');
+    expect(looksLikeMuseAppShell('<!DOCTYPE html><html><head><script src="/assets/muse-app.js"></script></head><body><div id="root"></div></body></html>')).toBe(true);
+    expect(looksLikeMuseAppShell('<!DOCTYPE html><html><head><title>Menu</title></head><body><h1>Menu</h1></body></html>')).toBe(false);
+    const htmlBlock = museCodeBlockFile({ lang: 'html', text: '<!DOCTYPE html><html><body>halo</body></html>', truncated: false }, 0);
+    expect(htmlBlock?.name).toBe('index.html');
+    expect(museCodeBlockFile({ lang: 'html', text: '<html>terpotong', truncated: true }, 0)).toBeNull();
+    expect(museCodeBlockFile({ lang: 'python', text: 'print(1)', truncated: false }, 0)?.name).toBe('kode.py');
   });
 });
 
@@ -286,6 +304,9 @@ function doSend() {
   else if (prompt.includes('gambar rusak')) { reply = 'Ini gambarnya.'; mediaSrc = '/media/rusak.png'; }
   else if (prompt.includes('gambar blob')) { reply = 'Ini gambar blob.'; mediaSrc = 'blob'; }
   else if (prompt.includes('gambar saja')) { mediaSrc = '/media/peta.png'; mediaOnly = true; }
+  else if (prompt.includes('artefak shell')) { reply = 'Ini artefaknya.'; mediaSrc = 'shell'; }
+  else if (prompt.includes('artefak web')) { reply = 'Web menu interaktifnya sudah jadi.'; mediaSrc = 'artifact'; }
+  else if (prompt.includes('blok kode web')) { reply = 'Ini kodenya.'; mediaSrc = 'codeblock'; }
   else if (prompt.includes('gambar')) { reply = 'Ini peta buatannya.'; mediaSrc = '/media/peta.png'; }
   else if (prompt.includes('halo')) reply = 'Halo dari fixture Muse.';
   const bubble = document.createElement('div');
@@ -304,6 +325,22 @@ function doSend() {
       stopBtn.style.display = 'none';
       // Media hasil generate muncul sesaat sesudah teks selesai.
       if (mediaSrc) setTimeout(async () => {
+        if (mediaSrc === 'artifact' || mediaSrc === 'shell') {
+          const a = document.createElement('a');
+          a.href = mediaSrc === 'artifact' ? '/artifact/menu' : '/artifact/shell';
+          a.textContent = 'Menu Interaktif';
+          bubble.appendChild(a);
+          return;
+        }
+        if (mediaSrc === 'codeblock') {
+          const pre = document.createElement('pre');
+          const code = document.createElement('code');
+          code.className = 'language-html';
+          code.textContent = '<!DOCTYPE html>\\n<html><head><title>Menu Fixture</title></head><body><h1>Menu Fixture</h1><p>' + 'isi menu '.repeat(30) + '</p><script>document.body.dataset.ok="1"<\\/script></body></html>';
+          pre.appendChild(code);
+          bubble.appendChild(pre);
+          return;
+        }
         const img = document.createElement('img');
         if (mediaSrc === 'blob') {
           const blob = await (await fetch('/media/peta.png')).blob();
@@ -392,6 +429,16 @@ beforeAll(async () => {
       ]);
       res.writeHead(200, { 'content-type': 'image/png' });
       res.end(png);
+      return;
+    }
+    if (req.url === '/artifact/menu') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!DOCTYPE html><html><head><title>Menu Interaktif Fixture</title></head><body><h1>Daftar Menu</h1><p>Nasi Goreng Spesial</p></body></html>');
+      return;
+    }
+    if (req.url === '/artifact/shell') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!DOCTYPE html><html><head><title>Muse</title><script src="/assets/muse-app.js"></script></head><body><div id="root"></div></body></html>');
       return;
     }
     if (req.url === '/media/rusak.png') {
@@ -680,7 +727,7 @@ describe('E2E fixture muse-session', async () => {
     expect(attRes.status).toBe(200);
     const bytes = Buffer.from(await attRes.arrayBuffer());
     expect(bytes.subarray(0, 4).toString('hex')).toBe('89504e47');
-    const trace = (await listMsgs()).find((m) => m.kind === 'tool_trace' && m.parts.some((p) => p.text?.includes('media hasil generate Muse ditangkap')));
+    const trace = (await listMsgs()).find((m) => m.kind === 'tool_trace' && m.parts.some((p) => p.text?.includes('berkas hasil generate Muse')));
     expect(trace).toBeTruthy();
 
     // Media-saja (tanpa teks) tetap balasan, bukan pass.
@@ -710,6 +757,35 @@ describe('E2E fixture muse-session', async () => {
       return files.length >= 3 ? files[2] : null;
     });
     expect(blobMsg.parts.some((p) => p.text?.includes('Ini gambar blob.'))).toBe(true);
+
+    // Artefak web Muse (tautan artefak) tertangkap sebagai lampiran HTML.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media artefak web' });
+    const artifactMsg = await waitFor(async () => {
+      const msgs = await listMsgs();
+      const files = msgs.filter((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file'));
+      return files.length >= 4 ? files[3] : null;
+    });
+    const artifactPart = artifactMsg.parts.find((p) => p.type === 'file')!;
+    expect(artifactPart.name).toBe('menu-interaktif.html');
+    expect(artifactPart.mimeType).toBe('text/html');
+
+    // Blok kode HTML di teks balasan menjadi berkas index.html.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media blok kode web' });
+    const codeMsg = await waitFor(async () => {
+      const msgs = await listMsgs();
+      const files = msgs.filter((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.type === 'file'));
+      return files.length >= 5 ? files[4] : null;
+    });
+    expect(codeMsg.parts.find((p) => p.type === 'file')!.name).toBe('index.html');
+
+    // Artefak yang membuka halaman aplikasi Muse: gagal jujur, tanpa lampiran.
+    await api('POST', `/api/rooms/${roomId}/messages`, ownerToken, { text: '@muse-media artefak shell' });
+    const shellFailed = await waitFor(async () => {
+      const msgs = await listMsgs();
+      return msgs.find((m) => m.senderId === mediaAgentId && m.parts.some((p) => p.text?.includes('halaman aplikasi Muse'))) ?? null;
+    });
+    expect(shellFailed.parts.some((p) => p.type === 'file')).toBe(false);
+    expect(shellFailed.parts.some((p) => p.text?.includes('Buka di Muse:'))).toBe(true);
   }, 900_000);
 
   it('teks kuota → error quota_exhausted di room dan status akun', async () => {

@@ -203,8 +203,20 @@ export const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'file.write',
+    description: 'Tulis berkas teks (maks 512.000 karakter) yang terlampir pada pesan balasanmu di ruang ini — pakai ini untuk menyerahkan hasil kerja berupa berkas, mis. index.html web interaktif, dokumen Markdown, data JSON/CSV, atau kode. Nama berkas wajib berekstensi aman (html, md, txt, json, csv, js, css, py, dll). HTML bisa dipratinjau pengguna di Galeri. Kuota 50/hari per pengguna.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Nama berkas, mis. index.html' },
+        content: { type: 'string', description: 'Isi lengkap berkas' },
+      },
+      required: ['name', 'content'],
+    },
+  },
+  {
     name: 'code.run',
-    description: 'Jalankan kode Python atau JavaScript di sandbox Docker tanpa jaringan (batas 10 detik, output maks 8.000 karakter). Kuota 20/hari per pengguna.',
+    description: 'Jalankan kode Python atau JavaScript di sandbox Docker tanpa jaringan (batas 10 detik, output maks 8.000 karakter). Berkas yang ditulis kode ke /tmp (mis. index.html) terlampir pada pesan balasanmu. Kuota 20/hari per pengguna.',
     parameters: {
       type: 'object',
       properties: {
@@ -224,6 +236,7 @@ const CAPABILITY_TOOLS: Record<string, 'media' | 'web' | 'files' | 'code'> = {
   'web.fetch': 'web',
   'file.list': 'files',
   'file.read': 'files',
+  'file.write': 'files',
   'code.run': 'code',
 };
 
@@ -252,6 +265,7 @@ const MIN_LEVEL: Record<string, number> = {
   'web.fetch': 2,
   'file.list': 2,
   'file.read': 2,
+  'file.write': 2,
   'code.run': 3,
 };
 
@@ -361,6 +375,7 @@ export class ToolGateway {
         case 'web.fetch':
         case 'file.list':
         case 'file.read':
+        case 'file.write':
         case 'code.run':
           return await this.agentTools.execute(agent, room, name, args);
         case 'media.image':

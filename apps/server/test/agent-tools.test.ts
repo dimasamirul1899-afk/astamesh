@@ -339,6 +339,33 @@ describe('file tools', () => {
       await fx.cleanup();
     }
   });
+
+  it('file.write menghasilkan lampiran berkas; ekstensi berbahaya ditolak', async () => {
+    const fx = await setup();
+    try {
+      const svc = new AgentToolsService(fx.db, fx.root);
+      const html = await svc.execute(fx.agent, fx.room, 'file.write', {
+        name: 'index.html',
+        content: '<!DOCTYPE html><html><body><h1>Menu</h1></body></html>',
+      });
+      expect(html.ok).toBe(true);
+      expect(html.files).toHaveLength(1);
+      expect(html.files![0].name).toBe('index.html');
+      expect(html.files![0].mimeType).toBe('text/html');
+      expect(Buffer.from(html.files![0].dataBase64, 'base64').toString('utf8')).toContain('<h1>Menu</h1>');
+      expect((html.result as { note: string }).note).toContain('terlampir');
+
+      const evil = await svc.execute(fx.agent, fx.room, 'file.write', { name: 'jalan.exe', content: 'MZ' });
+      expect(evil.ok).toBe(false);
+      expect(evil.error).toContain('ditolak');
+
+      const traversal = await svc.execute(fx.agent, fx.room, 'file.write', { name: '../../etc/keluar.html', content: '<p>x</p>' });
+      expect(traversal.ok).toBe(true);
+      expect(traversal.files![0].name).toBe('keluar.html');
+    } finally {
+      await fx.cleanup();
+    }
+  });
 });
 
 describe('code.run', () => {
@@ -395,6 +422,30 @@ describe('code.run', () => {
       const tooLong = await svc.execute(fx.agent, fx.room, 'code.run', { language: 'python', code: 'x'.repeat(20_001) });
       expect(tooLong.ok).toBe(false);
       expect(calls).toBe(1);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('berkas keluaran sandbox diteruskan sebagai lampiran; yang berbahaya disaring', async () => {
+    const fx = await setup();
+    try {
+      const svc = new AgentToolsService(fx.db, fx.root, {
+        dockerAvailable: async () => true,
+        dockerRun: async () => ({
+          status: 'done', exitCode: 0, stdout: 'selesai', stderr: '', truncated: false,
+          files: [
+            { name: 'index.html', mimeType: 'text/html', dataBase64: Buffer.from('<h1>Menu</h1>').toString('base64') },
+            { name: 'jahat.sh', mimeType: 'text/x-shellscript', dataBase64: Buffer.from('rm -rf /').toString('base64') },
+          ],
+        }),
+      });
+      const res = await svc.execute(fx.agent, fx.room, 'code.run', { language: 'python', code: 'open("index.html","w").write("<h1>Menu</h1>")' });
+      expect(res.ok).toBe(true);
+      expect(res.files).toHaveLength(1);
+      expect(res.files![0].name).toBe('index.html');
+      const meta = (res.result as { files: { name: string; size: number }[] }).files;
+      expect(meta).toEqual([{ name: 'index.html', mimeType: 'text/html', size: 13 }]);
     } finally {
       await fx.cleanup();
     }

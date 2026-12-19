@@ -3,7 +3,9 @@
 // (reset tengah malam WIB) disimpan di tool_usage_daily.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { existsSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, closeSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
@@ -18,15 +20,17 @@ import {
   type Attachment,
 } from './attachments.js';
 import { tx, type Db } from './db.js';
+import { safeFileBaseName, validateSafeFile } from './safe-files.js';
 import { codeRunSemaphoreFromEnv, RunSemaphore, SemaphoreBusyError } from './run-semaphore.js';
 
-export const AGENT_TOOL_NAMES = ['web.search', 'web.fetch', 'file.list', 'file.read', 'code.run'] as const;
+export const AGENT_TOOL_NAMES = ['web.search', 'web.fetch', 'file.list', 'file.read', 'file.write', 'code.run'] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
 export const TOOL_QUOTA_LIMITS: Record<string, number> = {
   'web.search': 30,
   'web.fetch': 60,
   files: 100,
+  'file.write': 50,
   'code.run': 20,
 };
 
@@ -34,6 +38,7 @@ export const TOOL_QUOTA_LABELS: Record<string, string> = {
   'web.search': 'pencarian web',
   'web.fetch': 'membaca halaman web',
   files: 'membaca file',
+  'file.write': 'menulis berkas',
   'code.run': 'menjalankan kode',
 };
 
@@ -82,6 +87,8 @@ export interface CodeRunResult {
   stderr: string;
   truncated: boolean;
   message?: string;
+  /** Berkas yang ditulis kode di /tmp sandbox (dikumpulkan sesudah run). */
+  files?: { name: string; mimeType: string; dataBase64: string }[];
 }
 
 const CODE_IMAGES: Record<CodeLanguage, string> = {
@@ -785,6 +792,10 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
     };
   }
   const res = await startDockerContainer(containerName, code);
+  // Kumpulkan berkas keluaran dari /tmp sandbox sebelum container
+  // dihapus: kode yang menulis berkas (mis. index.html) menyerahkannya
+  // sebagai lampiran pesan, bukan hanya stdout.
+  const files = res.spawnError ? [] : await collectSandboxFiles(containerName);
   void runProcess('docker', ['rm', '-f', containerName], undefined, 10_000);
   const combinedLength = res.stdout.length + res.stderr.length;
   let stdout = res.stdout;
@@ -802,10 +813,36 @@ async function defaultDockerRun(language: CodeLanguage, code: string): Promise<C
   }
   return {
     status: 'done', exitCode: res.exitCode, stdout, stderr, truncated,
+    ...(files.length > 0 ? { files } : {}),
     ...(reducedLimits
       ? { message: 'kernel engine tidak mendukung batas resource cgroup; sandbox berjalan tanpa batas CPU/memori cgroup (jaringan tetap mati, timeout tetap berlaku)' }
       : {}),
   };
+}
+
+/** Salin /tmp container ke host lalu ambil berkas keluaran yang aman. */
+async function collectSandboxFiles(containerName: string): Promise<{ name: string; mimeType: string; dataBase64: string }[]> {
+  const dir = mkdtempSync(join(tmpdir(), 'astamesh-code-out-'));
+  try {
+    const cp = await runProcess('docker', ['cp', `${containerName}:/tmp/.`, dir], undefined, 30_000);
+    if (cp.spawnError || cp.exitCode !== 0) return [];
+    const out: { name: string; mimeType: string; dataBase64: string; mtime: number }[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue;
+      const path = join(dir, entry.name);
+      const st = statSync(path);
+      if (st.size === 0 || st.size > 25 * 1024 * 1024) continue;
+      const name = safeFileBaseName(entry.name, 'txt');
+      const valid = validateSafeFile(name, '');
+      if (!valid.ok) continue;
+      out.push({ name, mimeType: valid.mimeType, dataBase64: readFileSync(path).toString('base64'), mtime: st.mtimeMs });
+    }
+    return out.sort((a, b) => b.mtime - a.mtime).slice(0, 4).map(({ mtime: _m, ...f }) => f);
+  } catch {
+    return [];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export class AgentToolsService {
@@ -851,6 +888,7 @@ export class AgentToolsService {
         case 'web.fetch': return await this.webFetch(agent, room, args);
         case 'file.list': return await this.fileList(agent, room);
         case 'file.read': return await this.fileRead(agent, room, args);
+        case 'file.write': return await this.fileWrite(agent, room, args);
         case 'code.run': return await this.codeRun(agent, room, args);
         default: return { ok: false, error: `tool tidak dikenal: ${name}` };
       }
@@ -972,6 +1010,36 @@ export class AgentToolsService {
     };
   }
 
+  /**
+   * Tulis berkas teks sebagai lampiran pesan balasan agent (mis.
+   * index.html hasil kerja). Berkas disimpan engine sebagai lampiran
+   * (hub yang menyimpan saat run selesai); HTML bisa dipratinjau
+   * sandboxed di Galeri/chat.
+   */
+  private async fileWrite(agent: Agent, room: Room, args: Record<string, unknown>): Promise<ToolCallResult> {
+    const rawName = String(args.name ?? '').trim();
+    const content = typeof args.content === 'string' ? args.content : '';
+    if (!rawName) return { ok: false, error: 'name kosong' };
+    if (!content) return { ok: false, error: 'content kosong' };
+    if (content.length > 512_000) return { ok: false, error: 'content melebihi batas 512.000 karakter' };
+    const name = safeFileBaseName(rawName, 'txt');
+    const valid = validateSafeFile(name, '');
+    if (!valid.ok) return { ok: false, error: `berkas ditolak: ${valid.reason}` };
+    const denied = await this.consume(agent, room, 'file.write');
+    if (denied) return denied;
+    const data = Buffer.from(content, 'utf8');
+    return {
+      ok: true,
+      result: {
+        name,
+        mimeType: valid.mimeType,
+        size: data.length,
+        note: 'Berkas akan terlampir pada pesan balasanmu di ruang ini. Sebut nama berkasnya di balasan teksmu.',
+      },
+      files: [{ name, mimeType: valid.mimeType, dataBase64: data.toString('base64') }],
+    };
+  }
+
   private async codeRun(agent: Agent, room: Room, args: Record<string, unknown>): Promise<ToolCallResult> {
     const language = String(args.language ?? '') as CodeLanguage;
     if (language !== 'python' && language !== 'javascript') {
@@ -1000,7 +1068,16 @@ export class AgentToolsService {
       const result = this.deps.dockerRun
         ? await this.deps.dockerRun(language, code)
         : await defaultDockerRun(language, code);
-      return { ok: true, result };
+      const files = (result.files ?? []).filter((f) => validateSafeFile(f.name, f.mimeType).ok).slice(0, 4);
+      return {
+        ok: true,
+        result: {
+          ...result,
+          files: files.map((f) => ({ name: f.name, mimeType: f.mimeType, size: Buffer.from(f.dataBase64, 'base64').length })),
+          ...(files.length > 0 ? { note: 'Berkas keluaran terlampir pada pesan balasanmu. Sebut nama berkasnya di balasan teksmu.' } : {}),
+        },
+        ...(files.length > 0 ? { files } : {}),
+      };
     } finally {
       releaseGate();
     }

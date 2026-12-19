@@ -14,6 +14,13 @@ export interface ToolCallResult {
   error?: string;
   /** Set when the action needs owner approval; the tool did not execute. */
   approvalPending?: string;
+  /**
+   * Berkas yang dihasilkan tool (file.write / keluaran code.run):
+   * engine menyimpannya sebagai lampiran pesan balasan agent.
+   * Tidak diteruskan ke model (hub mencopotnya; model menerima
+   * metadata berkas di result).
+   */
+  files?: { name: string; mimeType: string; dataBase64: string }[];
 }
 
 /** Lampiran berkas yang sudah diresolusi engine untuk satu run brain. */
