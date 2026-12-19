@@ -11,24 +11,30 @@ import { UpdateButton } from './UpdateButton';
 import { fmtNumber } from '../lib/format';
 
 /**
- * Bagian sidebar yang bisa dilipat (dropdown): header tombol dengan
- * chevron berputar, keadaan tersimpan di localStorage (bawaan
- * terbuka), animasi grid-rows singkat. Di mode rail ikon (lg) daftar
- * selalu tampil agar ikon ruang/agent tetap terjangkau.
+ * Tombol navigasi dropdown: tombol nav itu sendiri yang membuka
+ * daftar di bawahnya (Ruang → daftar ruang, Agent → daftar agent).
+ * Keadaan lipat tersimpan di localStorage (bawaan terbuka). Klik
+ * membuka daftar sekaligus berpindah ke tampilan terkait; klik lagi
+ * melipat. Di mode rail ikon, klik hanya berpindah tampilan (daftar
+ * tampil saat sidebar diperluas).
  */
-export function CollapsibleSection({
+export function NavDropdownItem({
   storageKey,
-  title,
-  count,
+  label,
+  Icon,
+  active,
   rail,
-  headerExtra,
+  badge,
+  onNavigate,
   children,
 }: {
   storageKey: string;
-  title: string;
-  count?: number;
+  label: string;
+  Icon: typeof MessageSquare;
+  active: boolean;
   rail: boolean;
-  headerExtra?: ReactNode;
+  badge?: ReactNode;
+  onNavigate: () => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState<boolean>(() => {
@@ -38,7 +44,15 @@ export function CollapsibleSection({
       return true;
     }
   });
-  const toggle = () => {
+  const expanded = !rail && open;
+  const onClick = () => {
+    if (rail) {
+      setOpen(true);
+      try { localStorage.setItem(`astamesh.sidebar.${storageKey}`, '1'); } catch { /* abaikan */ }
+      onNavigate();
+      return;
+    }
+    if (!open) onNavigate();
     setOpen((v) => {
       try {
         localStorage.setItem(`astamesh.sidebar.${storageKey}`, v ? '0' : '1');
@@ -46,36 +60,37 @@ export function CollapsibleSection({
       return !v;
     });
   };
-  const expanded = rail || open;
   return (
-    <div className="flex flex-col gap-1">
-      <div className={cx('flex items-center justify-between px-2 py-1', rail && 'lg:justify-center lg:px-0')}>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={toggle}
-          className="flex min-h-8 cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-10"
-        >
-          <ChevronDown
-            size={14}
-            aria-hidden
-            className={cx('shrink-0 text-on-surface-variant transition-transform duration-200', !expanded && '-rotate-90', rail && 'lg:hidden')}
-          />
-          <span className={cx('font-label text-label-sm text-on-surface-variant', rail && 'lg:hidden')}>
-            {title}{!open && count !== undefined ? ` · ${count}` : ''}
-          </span>
-        </button>
-        {headerExtra}
-      </div>
-      <div
+    <li>
+      <button
+        type="button"
+        aria-current={active ? 'page' : undefined}
+        aria-expanded={expanded}
+        title={rail ? label : undefined}
+        onClick={onClick}
         className={cx(
-          'grid transition-[grid-template-rows] duration-200 ease-out',
-          expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+          'flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-2 transition-colors duration-[var(--motion-state)] max-md:min-h-11',
+          rail && 'lg:justify-center lg:px-0',
+          active
+            ? 'bg-primary-container font-label text-label-lg text-on-primary-container'
+            : 'font-body text-body-sm text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
         )}
       >
-        <div className="min-h-0 overflow-hidden">{children}</div>
+        <span className="flex items-center gap-2">
+          <Icon size={16} className="shrink-0" aria-hidden />
+          <span className={rail ? 'lg:hidden' : ''}>{label}</span>
+        </span>
+        <span className={cx('flex items-center gap-1', rail && 'lg:hidden')}>
+          {badge}
+          <ChevronDown size={14} aria-hidden className={cx('shrink-0 transition-transform duration-200', !expanded && '-rotate-90')} />
+        </span>
+      </button>
+      <div className={cx('grid transition-[grid-template-rows] duration-200 ease-out', expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]', rail && 'lg:hidden')}>
+        <div className="min-h-0 overflow-hidden">
+          <div className="ml-4 border-l border-outline-variant py-1 pl-2">{children}</div>
+        </div>
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -329,13 +344,101 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
             <kbd className={cx('rounded-xs border border-outline-variant bg-surface-container px-1 font-mono text-mono-sm text-on-surface-variant max-md:hidden [@media(pointer:coarse)]:hidden', hideRail)}>Ctrl+K</kbd>
           </button>
 
+        </div>
+
+        <div id="drawer-scroll" className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
           <ul className="flex flex-col gap-1" aria-label="Navigasi utama">
             {/* Navigasi utama lewat drawer (navbar bawah mobile sudah
-                dihapus) — semua item tampil di semua ukuran layar. */}
-            {navItem('ruang', 'chat', 'Ruang', MessageSquare)}
+                dihapus) — semua item tampil di semua ukuran layar.
+                Tombol Ruang & Agent adalah dropdown: daftar ruang /
+                agent membuka langsung di bawah tombolnya. */}
+            <NavDropdownItem
+              storageKey="ruang"
+              label="Ruang"
+              Icon={MessageSquare}
+              active={s.view === 'chat'}
+              rail={rail}
+              badge={s.rooms.some((r) => r.unread > 0) ? <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label="Ada pesan belum dibaca" /> : undefined}
+              onNavigate={() => s.setView('chat')}
+            >
+              {s.loading ? <SkeletonRows rows={4} /> : (
+                <ul className="space-y-0.5">
+                  {s.rooms.map((room) => {
+                    const active = room.id === s.activeRoomId && s.view === 'chat';
+                    const working = workingInRoom(room.memberIds);
+                    return (
+                      <li key={room.id}>
+                        <button
+                          type="button"
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => { s.setActiveRoomId(room.id); s.setView('chat'); onClose(); }}
+                          className={cx(
+                            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)] max-md:min-h-11',
+                            active
+                              ? 'glass-soft text-on-surface shadow-sm'
+                              : 'text-on-surface-variant hover:bg-surface-container/60',
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            {room.kind === 'dm' ? (
+                              <Users size={14} className={cx('shrink-0', active ? 'text-primary' : 'text-on-surface-variant')} aria-label="Chat pribadi" />
+                            ) : (
+                              <span className={cx('font-mono text-mono-sm', active && 'text-primary')}>#</span>
+                            )}
+                            <span className={cx('truncate', active ? 'font-label text-label-lg' : 'font-body text-body-sm')}>{room.name}</span>
+                          </span>
+                          {working > 0 ? (
+                            <Chip tone="primary" className="shrink-0"><span className="font-mono text-mono-sm tnum">{working} aktif</span></Chip>
+                          ) : room.unread > 0 ? (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
+                          ) : null}
+                        </button>
+                      </li>
+                    );
+                  })}
+                  <li>
+                    <button
+                      type="button"
+                      onClick={onCreateRoom}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left font-body text-body-sm text-on-surface-variant transition-colors duration-[var(--motion-state)] hover:bg-surface-container/60 hover:text-on-surface max-md:min-h-11"
+                    >
+                      <Plus size={14} aria-hidden /> Ruang baru
+                    </button>
+                  </li>
+                </ul>
+              )}
+            </NavDropdownItem>
             {navItem('tugas', 'tasks', 'Tugas', ClipboardList, openTasks > 0 ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{openTasks}</span> : undefined)}
             {navItem('memori', 'memory', 'Memori', Brain)}
-            {navItem('agent', 'agents', 'Agent', Bot)}
+            <NavDropdownItem
+              storageKey="agen"
+              label="Agent"
+              Icon={Bot}
+              active={s.view === 'agents'}
+              rail={rail}
+              onNavigate={() => s.setView('agents')}
+            >
+              {s.loading ? <SkeletonRows rows={4} /> : (
+                <ul className="space-y-0.5">
+                  {nonHuman.map((a) => (
+                    <li key={a.id}>
+                      <button
+                        type="button"
+                        onClick={() => { s.setView('agents'); onClose(); }}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container max-md:min-h-11"
+                        aria-label={`Agent ${a.displayName}, ${a.status === 'busy' ? 'bekerja' : a.status}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Avatar agent={a} size={24} />
+                          <span className="truncate font-mono text-mono-sm text-on-surface">{a.handle}</span>
+                        </span>
+                        <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </NavDropdownItem>
             {navItem('perangkat', 'devices', 'Perangkat', MonitorSmartphone, s.devices.some((d) => d.online) ? <span className="font-mono text-mono-sm text-on-surface-variant tnum">{s.devices.filter((d) => d.online).length} online</span> : undefined)}
             {navItem('galeri', 'gallery', 'Project/Galeri', FolderOpen)}
             {navItem('connectors', 'connectors', 'Connector', Link2)}
@@ -345,94 +448,6 @@ export function Sidebar({ mobileOpen, onClose, collapsed, onToggleCollapsed, onC
             {navItem('pengaturan', 'settings', 'Pengaturan', Settings)}
           </ul>
         </div>
-
-        <div id="drawer-scroll" className="scroll-area flex-1 overflow-y-auto px-3 pb-3 max-md:pb-4">
-          <div id="ruang-aktif" className="border-t border-outline-variant pt-2">
-            <CollapsibleSection
-              storageKey="ruang"
-              title="Ruang Aktif"
-              count={s.rooms.length}
-              rail={rail}
-              headerExtra={<IconButton label="Buat ruang baru" onClick={onCreateRoom}><Plus size={16} /></IconButton>}
-            >
-            {s.loading ? <SkeletonRows rows={4} /> : (
-              <ul className="space-y-0.5">
-                {s.rooms.map((room) => {
-                  const active = room.id === s.activeRoomId && s.view === 'chat';
-                  const working = workingInRoom(room.memberIds);
-                  return (
-                    <li key={room.id}>
-                      <button
-                        type="button"
-                        aria-current={active ? 'page' : undefined}
-                        title={rail ? room.name : undefined}
-                        onClick={() => { s.setActiveRoomId(room.id); onClose(); }}
-                        className={cx(
-                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-[var(--motion-state)] max-md:min-h-11',
-                          rail && 'lg:justify-center lg:px-0',
-                          active
-                            ? 'glass-soft text-on-surface shadow-sm'
-                            : 'text-on-surface-variant hover:bg-surface-container/60',
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          {room.kind === 'dm' ? (
-                            <Users size={14} className={cx('shrink-0', active ? 'text-primary' : 'text-on-surface-variant', hideRail)} aria-label="Chat pribadi" />
-                          ) : (
-                            <span className={cx('font-mono text-mono-sm', active && 'text-primary', hideRail)}>#</span>
-                          )}
-                          {rail && (
-                            <span className={cx('hidden h-7 w-7 shrink-0 items-center justify-center rounded-md font-label text-label-lg lg:inline-flex', active ? 'bg-primary-container text-on-primary-container' : 'glass-soft text-on-surface-variant')} aria-hidden>
-                              {room.name.trim().charAt(0).toUpperCase() || '#'}
-                            </span>
-                          )}
-                          <span className={cx('truncate', active ? 'font-label text-label-lg' : 'font-body text-body-sm', hideRail)}>{room.name}</span>
-                        </span>
-                        <span className={hideRail}>
-                          {working > 0 ? (
-                            <Chip tone="primary" className="shrink-0"><span className="font-mono text-mono-sm tnum">{working} aktif</span></Chip>
-                          ) : room.unread > 0 ? (
-                            <span className="h-2 w-2 shrink-0 rounded-full bg-primary" role="status" aria-label={`${room.unread} pesan belum dibaca`} />
-                          ) : null}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            </CollapsibleSection>
-          </div>
-
-          <div className="border-t border-outline-variant pt-2">
-            <CollapsibleSection storageKey="agen" title={`Kehadiran Agen (${nonHuman.length})`} rail={rail}>
-            {s.loading ? <SkeletonRows rows={4} /> : (
-              <ul className="space-y-0.5">
-                {nonHuman.map((a) => (
-                  <li key={a.id}>
-                    <button
-                      type="button"
-                      title={rail ? `${a.displayName} (${a.handle})` : undefined}
-                      onClick={() => { s.setView('agents'); onClose(); }}
-                      className={cx('flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left transition-colors duration-[var(--motion-state)] hover:bg-surface-container max-md:min-h-11', rail && 'lg:justify-center lg:px-0')}
-                      aria-label={`Agent ${a.displayName}, ${a.status === 'busy' ? 'bekerja' : a.status}`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Avatar agent={a} size={24} />
-                        <span className={cx('truncate font-mono text-mono-sm text-on-surface', hideRail)}>{a.handle}</span>
-                      </span>
-                      <span className={hideRail}>
-                        <StatusDot status={a.status} pulse={a.aiState === 'streaming' || a.aiState === 'tool-calling'} />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            </CollapsibleSection>
-          </div>
-        </div>
-
         <UpdateButton baseUrl={s.connection.baseUrl} rail={rail} />
         <SidebarDownloads baseUrl={s.connection.baseUrl} rail={rail} />
 
