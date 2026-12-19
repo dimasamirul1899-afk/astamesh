@@ -54,7 +54,7 @@
   },
   "identifier": "id.astastore.astamesh",
   "productName": "AstaMesh",
-  "version": "0.22.7",
+  "version": "0.22.8",
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzMTAzNTQ1RThERTg4NjkKUldScGlON29SVFVRSTkyU3JpQysxdkdWMllCeEVxbTlkc1FiaFd2S0VYcCtQbU4vUXRwY3lPZysK",
