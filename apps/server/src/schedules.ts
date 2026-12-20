@@ -13,6 +13,7 @@
 import { nowIso, uuidv7 } from '@astamesh/core';
 import type { Db } from './db.js';
 import type { Hub } from './hub.js';
+import type { PushNotifier } from './push.js';
 import type { AstacService } from './astac-link.js';
 import { ASTAC_FREE_SOURCE } from './astac-link.js';
 import { getAgent, getMember, getRoom } from './store.js';
@@ -454,6 +455,7 @@ export interface SchedulerOptions {
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private push: PushNotifier | null = null;
   private running = new Map<string, { messageId: string; startedAt: number }>();
   private readonly tickMs: number;
   private readonly catchUpMs: number;
@@ -468,6 +470,11 @@ export class Scheduler {
     this.tickMs = opts.tickMs ?? 30_000;
     this.catchUpMs = opts.catchUpMs ?? CATCH_UP_MS;
     this.now = opts.now ?? (() => Date.now());
+  }
+
+  /** Notifikasi push (v0.24.0): kegagalan jadwal memberi tahu pemiliknya. */
+  attachPush(push: PushNotifier): void {
+    this.push = push;
   }
 
   start(): void {
@@ -617,6 +624,20 @@ export class Scheduler {
       'UPDATE agent_schedules SET last_run_at = ?, last_status = ?, last_message_id = ?, updated_at = ? WHERE id = ?',
       [run.firedAt, status, messageId, nowIso(), schedule.id],
     );
+    // Push kegagalan jadwal (v0.24.0). Status 'fired' tidak di-push di
+    // sini: selesai/gagalnya run agent dilaporkan Hub saat run berakhir.
+    // skipped_overlap/skipped_paused adalah lewatan wajar, bukan gagal.
+    if (this.push && (status === 'failed' || status === 'agent_missing' || status === 'room_missing' || status === 'owner_missing' || status === 'skipped_missed')) {
+      void this.push.notifyScheduledRun({
+        userId: schedule.userId,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        roomId: schedule.roomId,
+        status: 'failed',
+        detail,
+        eventId: run.id,
+      }).catch(() => {});
+    }
     return run;
   }
 

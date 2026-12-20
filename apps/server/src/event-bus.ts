@@ -37,6 +37,15 @@ export interface EventBus {
   presenceCount(): Promise<number>;
   /** User dengan koneksi WS aktif saat ini (bukti kehadiran, bukan tebakan). */
   presenceUserIds(): Promise<Set<string>>;
+  /**
+   * Ruang yang sedang dibuka koneksi ini (v0.24.0 push): klien
+   * melaporkan ruang aktifnya; null = tidak sedang melihat ruang mana
+   * pun (tab tersembunyi / view lain). Dipakai push untuk menahan
+   * notifikasi ruang yang sedang dilihat pengguna.
+   */
+  presenceSetActiveRoom(connId: string, roomId: string | null): Promise<void>;
+  /** True bila user punya koneksi WS aktif yang sedang membuka ruang ini. */
+  presenceViewingRoom(userId: string, roomId: string): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -49,7 +58,7 @@ class LocalBus implements EventBus {
   readonly instanceId = randomUUID();
   readonly distributed = false;
   private handlers: BusHandler[] = [];
-  private presence = new Map<string, { userId: string; workspaceId: string }>();
+  private presence = new Map<string, { userId: string; workspaceId: string; activeRoomId: string | null }>();
 
   async publishBroadcast(ev: ClientEvent, scopeWorkspaceId?: string): Promise<void> {
     await this.deliver({ origin: this.instanceId, kind: 'broadcast', ev, scopeWorkspaceId });
@@ -79,11 +88,23 @@ class LocalBus implements EventBus {
   async releaseRoomLock(): Promise<void> {}
 
   async presenceUp(connId: string, info: { userId: string; workspaceId: string }): Promise<void> {
-    this.presence.set(connId, info);
+    this.presence.set(connId, { ...info, activeRoomId: null });
   }
 
   async presenceDown(connId: string): Promise<void> {
     this.presence.delete(connId);
+  }
+
+  async presenceSetActiveRoom(connId: string, roomId: string | null): Promise<void> {
+    const entry = this.presence.get(connId);
+    if (entry) entry.activeRoomId = roomId;
+  }
+
+  async presenceViewingRoom(userId: string, roomId: string): Promise<boolean> {
+    for (const p of this.presence.values()) {
+      if (p.userId === userId && p.activeRoomId === roomId) return true;
+    }
+    return false;
   }
 
   async presenceCount(): Promise<number> {
@@ -105,6 +126,8 @@ class RedisBus implements EventBus {
   private handlers: BusHandler[] = [];
   private renewals = new Map<string, NodeJS.Timeout>();
   private presenceTimers = new Map<string, NodeJS.Timeout>();
+  /** Info presence koneksi lokal (sumber nilai Redis; timer menulis ulang nilai terkini). */
+  private presenceInfo = new Map<string, { userId: string; workspaceId: string; activeRoomId: string | null }>();
 
   constructor(
     private readonly pub: RedisClient,
@@ -210,11 +233,14 @@ class RedisBus implements EventBus {
 
   async presenceUp(connId: string, info: { userId: string; workspaceId: string }): Promise<void> {
     const key = `astamesh:presence:${this.instanceId}:${connId}`;
-    const value = JSON.stringify(info);
-    await this.pub.set(key, value, 'EX', PRESENCE_TTL_S).catch(() => {});
-    const timer = setInterval(() => {
-      void this.pub.set(key, value, 'EX', PRESENCE_TTL_S).catch(() => {});
-    }, (PRESENCE_TTL_S * 1000) / 3);
+    this.presenceInfo.set(connId, { ...info, activeRoomId: null });
+    const write = () => {
+      const current = this.presenceInfo.get(connId);
+      if (!current) return;
+      void this.pub.set(key, JSON.stringify(current), 'EX', PRESENCE_TTL_S).catch(() => {});
+    };
+    write();
+    const timer = setInterval(write, (PRESENCE_TTL_S * 1000) / 3);
     timer.unref();
     this.presenceTimers.set(connId, timer);
   }
@@ -225,7 +251,38 @@ class RedisBus implements EventBus {
       clearInterval(timer);
       this.presenceTimers.delete(connId);
     }
+    this.presenceInfo.delete(connId);
     await this.pub.del(`astamesh:presence:${this.instanceId}:${connId}`).catch(() => {});
+  }
+
+  async presenceSetActiveRoom(connId: string, roomId: string | null): Promise<void> {
+    const entry = this.presenceInfo.get(connId);
+    if (!entry) return;
+    entry.activeRoomId = roomId;
+    await this.pub
+      .set(`astamesh:presence:${this.instanceId}:${connId}`, JSON.stringify(entry), 'EX', PRESENCE_TTL_S)
+      .catch(() => {});
+  }
+
+  async presenceViewingRoom(userId: string, roomId: string): Promise<boolean> {
+    try {
+      let cursor = '0';
+      do {
+        const [next, keys] = await this.pub.scan(cursor, 'MATCH', 'astamesh:presence:*', 'COUNT', 200);
+        cursor = next;
+        if (keys.length > 0) {
+          const values = await this.pub.mget(...keys);
+          for (const v of values) {
+            if (!v) continue;
+            try {
+              const info = JSON.parse(v) as { userId?: string; activeRoomId?: string | null };
+              if (info.userId === userId && info.activeRoomId === roomId) return true;
+            } catch { /* abaikan nilai rusak */ }
+          }
+        }
+      } while (cursor !== '0');
+    } catch { /* Redis tak terjangkau: tidak ada bukti sedang melihat */ }
+    return false;
   }
 
   async presenceCount(): Promise<number> {

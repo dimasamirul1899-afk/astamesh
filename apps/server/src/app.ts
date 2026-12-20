@@ -27,6 +27,7 @@ import { DeviceHub } from './devices.js';
 import { createEventBus, type EventBus } from './event-bus.js';
 import { RateLimiters, type RateLimitOptions } from './rate-limit.js';
 import { Scheduler } from './schedules.js';
+import { PushService, type PushOptions } from './push.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -117,6 +118,8 @@ export interface AppOptions {
   attachmentsDir?: string;
   /** Agent gratis ASTAC: opsi bot/kunci operator; bawaan membaca env. */
   astac?: AstacServiceOptions;
+  /** Notifikasi push (v0.24.0): seam test (sender/VAPID/worker); bawaan membaca env. */
+  push?: PushOptions;
   connectorService?: ConnectorRouteService;
   /** Encrypted connector session artifacts; must resolve outside the repository. */
   connectorSessionDir?: string;
@@ -138,6 +141,7 @@ export interface BuiltApp {
   wallet: WalletService;
   media: MediaService;
   scheduler: Scheduler;
+  push: PushService;
   attachmentsDir: string;
   bus: EventBus;
   close: () => Promise<void>;
@@ -297,6 +301,13 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   // menggagalkan engine (bootStep), catch-up berjalan di tick pertama.
   const scheduler = new Scheduler(db, hub, astac);
   await bootStep(app, 'scheduler.start', async () => { scheduler.start(); });
+  // Notifikasi push (v0.24.0): outbox worker + pemicu hub/jadwal/
+  // marketplace. Kegagalan start tidak menggagalkan engine.
+  const push = new PushService(db, bus, { log: (msg) => app.log.info(msg), ...opts.push });
+  hub.attachPush(push);
+  scheduler.attachPush(push);
+  marketplace.onSaleCompleted = async (sale) => { await push.notifyMarketplaceSale(sale); };
+  await bootStep(app, 'push.start', async () => { await push.start(); });
   const connectorStore = new ConnectorStore(db);
   const connectorSessionDir = opts.connectorSessionDir
     ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR
@@ -321,7 +332,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     whatsappSendTest: (id, w, u, input) => connectorCore.whatsappSendTest(id, w, u, input),
     sendTest: (id, w, u, input) => connectorCore.sendTest(id, w, u, input),
   };
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService, scheduler }));
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService, scheduler, push }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
@@ -340,9 +351,11 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     wallet,
     media,
     scheduler,
+    push,
     attachmentsDir,
     bus,
     close: async () => {
+      push.stop();
       scheduler.stop();
       await marketplace.stop();
       await wallet.stop();

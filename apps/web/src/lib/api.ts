@@ -77,6 +77,30 @@ export interface ScheduleRun {
   detail: string;
 }
 
+/** Notifikasi push (v0.24.0). */
+export type PushSubscriptionKind = 'webpush' | 'fcm';
+export interface PushSubscriptionInfo {
+  id: string;
+  kind: PushSubscriptionKind;
+  endpoint: string;
+  userAgent: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+export interface PushPreferences {
+  agentReply: boolean;
+  dm: boolean;
+  friendRequest: boolean;
+  scheduledRun: boolean;
+  marketplaceSale: boolean;
+  quietStart: string | null;
+  quietEnd: string | null;
+  timezone: string;
+}
+export type PushSubscriptionInput =
+  | { kind: 'webpush'; endpoint: string; keys: { p256dh: string; auth: string }; userAgent?: string }
+  | { kind: 'fcm'; token: string; userAgent?: string };
+
 export function mapFriendEntry(raw: Record<string, unknown>): FriendEntry {
   return {
     friendshipId: typeof raw.friendshipId === 'string' ? raw.friendshipId : '',
@@ -453,6 +477,14 @@ export interface AstaClient {
   deleteSchedule(id: string): Promise<void>;
   runScheduleNow(id: string): Promise<{ run: ScheduleRun; schedule: AgentSchedule | null }>;
   listScheduleRuns(id: string): Promise<ScheduleRun[]>;
+  getVapidPublicKey(): Promise<{ publicKey: string; fcmConfigured: boolean }>;
+  listPushSubscriptions(): Promise<{ subscriptions: PushSubscriptionInfo[]; fcmConfigured: boolean }>;
+  registerPushSubscription(input: PushSubscriptionInput): Promise<PushSubscriptionInfo>;
+  deletePushSubscription(id: string): Promise<void>;
+  unsubscribePushEndpoint(endpoint: string): Promise<void>;
+  getPushPreferences(): Promise<PushPreferences>;
+  updatePushPreferences(prefs: Partial<PushPreferences>): Promise<PushPreferences>;
+  sendTestPush(): Promise<{ subscriptions: number; sent: number; failed: number; fcmConfigured: boolean }>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
@@ -602,6 +634,8 @@ export interface AstaClient {
   stopRun(roomId: string): Promise<void>;
   subscribe(fn: Listener): () => void;
   subscribeRooms(ids: string[]): void;
+  /** Laporkan ruang yang sedang dibuka (null = tidak melihat ruang); push menahan notifikasi ruang itu. */
+  setActiveRoom(roomId: string | null): void;
   setOnline(v: boolean): void;
   dispose(): void;
 }
@@ -953,6 +987,8 @@ class EngineClient implements AstaClient {
       this.ws.onopen = () => {
         this.listeners.forEach((fn) => fn({ type: 'presence', online: true }));
         this.roomIds.forEach((id) => this.sendSubscribe(id));
+        // Laporkan ulang ruang aktif sesudah reconnect agar presence push akurat.
+        if (this.activeRoomId) this.setActiveRoom(this.activeRoomId);
       };
       this.ws.onmessage = (ev) => {
         try { this.dispatch(JSON.parse(ev.data as string) as Raw); } catch { /* abaikan frame rusak */ }
@@ -971,6 +1007,15 @@ class EngineClient implements AstaClient {
 
   subscribeRooms(ids: string[]) {
     ids.forEach((id) => { if (!this.roomIds.has(id)) { this.roomIds.add(id); this.sendSubscribe(id); } });
+  }
+
+  private activeRoomId: string | null = null;
+
+  setActiveRoom(roomId: string | null) {
+    this.activeRoomId = roomId;
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'room.active', roomId }));
+    }
   }
 
   private dispatch(raw: Raw) {
@@ -1162,6 +1207,42 @@ class EngineClient implements AstaClient {
   async listScheduleRuns(id: string): Promise<ScheduleRun[]> {
     const r = await this.req<{ runs: ScheduleRun[] }>(`/api/schedules/${id}/runs`);
     return Array.isArray(r.runs) ? r.runs : [];
+  }
+
+  async getVapidPublicKey(): Promise<{ publicKey: string; fcmConfigured: boolean }> {
+    return this.req<{ publicKey: string; fcmConfigured: boolean }>('/api/push/vapid-public-key');
+  }
+
+  async listPushSubscriptions(): Promise<{ subscriptions: PushSubscriptionInfo[]; fcmConfigured: boolean }> {
+    const r = await this.req<{ subscriptions: PushSubscriptionInfo[]; fcmConfigured: boolean }>('/api/push/subscriptions');
+    return { subscriptions: Array.isArray(r.subscriptions) ? r.subscriptions : [], fcmConfigured: r.fcmConfigured === true };
+  }
+
+  async registerPushSubscription(input: PushSubscriptionInput): Promise<PushSubscriptionInfo> {
+    const r = await this.req<{ subscription: PushSubscriptionInfo }>('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(input) });
+    return r.subscription;
+  }
+
+  async deletePushSubscription(id: string): Promise<void> {
+    await this.req(`/api/push/subscriptions/${id}`, { method: 'DELETE' });
+  }
+
+  async unsubscribePushEndpoint(endpoint: string): Promise<void> {
+    await this.req('/api/push/subscriptions/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+  }
+
+  async getPushPreferences(): Promise<PushPreferences> {
+    const r = await this.req<{ preferences: PushPreferences }>('/api/push/preferences');
+    return r.preferences;
+  }
+
+  async updatePushPreferences(prefs: Partial<PushPreferences>): Promise<PushPreferences> {
+    const r = await this.req<{ preferences: PushPreferences }>('/api/push/preferences', { method: 'PUT', body: JSON.stringify(prefs) });
+    return r.preferences;
+  }
+
+  async sendTestPush(): Promise<{ subscriptions: number; sent: number; failed: number; fcmConfigured: boolean }> {
+    return this.req<{ subscriptions: number; sent: number; failed: number; fcmConfigured: boolean }>('/api/push/test', { method: 'POST', body: '{}' });
   }
 
   async listConnectorKinds(): Promise<ConnectorKindDefinition[]> {

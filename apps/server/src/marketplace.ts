@@ -41,6 +41,8 @@ export class MarketplaceService {
     private timer: ReturnType<typeof setInterval> | undefined;
     private jobs = new Set<Promise<unknown>>();
     private stopping = false;
+    /** Push penjualan (v0.24.0): dipasang app.ts; dipanggil sekali saat pembelian completed. */
+    onSaleCompleted: ((sale: { purchaseId: string; listingId: string; sellerUserId: string; buyerUserId: string; listingTitle: string; priceAstac: number }) => Promise<void>) | null = null;
     constructor(private readonly db: Db, private readonly astac: AstacService, private readonly opts: AstacServiceOptions = {}) { this.bot = new CommerceBot(opts); }
     private now() { return (this.opts.now?.() ?? new Date()).toISOString(); }
     start() { if (this.opts.intervals === false || this.timer)
@@ -148,6 +150,17 @@ export class MarketplaceService {
                 }
                 const changed = await this.db.tx(async (db) => { const r = await db.run('UPDATE skill_purchases SET stage=?,status=?,last_error_code=?,next_retry_at=NULL,updated_at=? WHERE id=? AND lease_token=? AND stage=? AND status=\'pending\'', [next, status, error, this.now(), id, token, p.stage]); if (r.changes && status === 'completed')
                     await db.run('UPDATE skill_listings SET sales_count=sales_count+1,updated_at=? WHERE id=?', [this.now(), p.listing_id]); return r.changes; });
+                if (changed && status === 'completed' && this.onSaleCompleted) {
+                    // Penjualan sah tercatat (transaksi di atas): beri tahu penjual via push.
+                    void this.listing(p.listing_id).then((l) => this.onSaleCompleted!({
+                        purchaseId: p.id,
+                        listingId: p.listing_id,
+                        sellerUserId: l.seller_user_id,
+                        buyerUserId: p.buyer_user_id,
+                        listingTitle: l.title,
+                        priceAstac: p.price_astac,
+                    })).catch(() => {});
+                }
                 if (!changed || status !== 'pending')
                     return;
             }

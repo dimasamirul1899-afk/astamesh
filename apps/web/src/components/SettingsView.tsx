@@ -7,6 +7,7 @@ import { initials } from '../lib/format';
 import { createClient } from '../lib/api';
 import { UsageHistorySection } from './UsageHistory';
 import { TelegramLinkSection } from './TelegramLinkSection';
+import { PushSettingsSection } from './PushSettingsSection';
 import { GeminiCliSection, MuseAccountsSection } from './BrainAccounts';
 import type { WorkspaceMember } from '../lib/types';
 
@@ -448,6 +449,10 @@ export function SettingsView() {
 
         <section aria-label="Hubungkan Telegram" className={sectionCls}>
           <TelegramLinkSection />
+        </section>
+
+        <section aria-label="Notifikasi" className={sectionCls}>
+          <PushSettingsSection />
         </section>
 
         <MediaSection />

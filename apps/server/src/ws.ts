@@ -25,6 +25,8 @@ interface Client {
   token: string;
   auth: AuthContext;
   rooms: Set<string>;
+  /** Ruang yang sedang dibuka klien (untuk menahan push ruang itu). */
+  activeRoomId: string | null;
   /** Token bucket event typing per koneksi (maks 5/detik). */
   typing: { tokens: number; at: number };
 }
@@ -164,7 +166,7 @@ export class WsHub {
   }
 
   private async onConnect(ws: WebSocket, token: string, auth: AuthContext): Promise<void> {
-    const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), chain: Promise.resolve(), typing: { tokens: WS_TYPING_PER_SECOND, at: Date.now() } };
+    const client: Client = { ws, connId: randomUUID(), token, auth, rooms: new Set(), activeRoomId: null, chain: Promise.resolve(), typing: { tokens: WS_TYPING_PER_SECOND, at: Date.now() } };
     this.clients.add(client);
     void this.bus?.presenceUp(client.connId, { userId: auth.userId, workspaceId: auth.workspaceId });
     // Handler dipasang sebelum await pertama: frame yang tiba selama
@@ -244,6 +246,11 @@ export class WsHub {
       (await this.send(client.ws, { type: 'room.subscribed', roomId: msg.roomId }));
     } else if (type === 'room.unsubscribe' && typeof msg.roomId === 'string') {
       (await client.rooms.delete(msg.roomId));
+    } else if (type === 'room.active') {
+      // Klien melaporkan ruang yang sedang dibuka (null saat tab
+      // tersembunyi/view lain) — push menahan notifikasi ruang itu.
+      client.activeRoomId = typeof msg.roomId === 'string' && msg.roomId ? msg.roomId : null;
+      void this.bus?.presenceSetActiveRoom(client.connId, client.activeRoomId);
     } else if (type === 'room.typing' && typeof msg.roomId === 'string') {
       if (!client.rooms.has(msg.roomId)) return;
       // Typing adalah event ephemeral dengan fanout penuh; batasi per

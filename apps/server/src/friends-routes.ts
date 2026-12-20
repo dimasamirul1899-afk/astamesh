@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import type { Hub } from './hub.js';
+import type { PushNotifier } from './push.js';
 import type { RateLimiters } from './rate-limit.js';
 import {
   acceptFriend,
@@ -25,9 +26,9 @@ const requestSchema = z.object({ email: z.string().trim().min(3).max(320) });
 
 export function registerFriendsRoutes(
   app: FastifyInstance,
-  deps: { db: Db; sessionOnly: Guard; hub: Hub; rateLimiters: RateLimiters },
+  deps: { db: Db; sessionOnly: Guard; hub: Hub; rateLimiters: RateLimiters; push?: PushNotifier },
 ): void {
-  const { db, sessionOnly, hub, rateLimiters } = deps;
+  const { db, sessionOnly, hub, rateLimiters, push } = deps;
 
   const wrap = (fn: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>) => async (req: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -68,6 +69,10 @@ export function registerFriendsRoutes(
     rateLimiters.friendRequestUser.allow(userId, now);
     rateLimiters.friendRequestIp.allow(req.ip, now);
     const entry = await requestFriend(db, userId, body.email, await hub.onlineUserIds());
+    // Push permintaan pertemanan ke penerima (v0.24.0).
+    if (push) {
+      void push.notifyFriendRequest({ toUserId: entry.userId, fromUserId: userId, friendshipId: entry.friendshipId }).catch(() => {});
+    }
     return reply.code(201).send({ friend: entry });
   }));
 

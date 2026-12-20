@@ -71,6 +71,7 @@ import { ToolGateway, type ToolHost } from './tools.js';
 import { agentRunSemaphoreFromEnv, RunSemaphore, SemaphoreBusyError } from './run-semaphore.js';
 import { resolveAttachmentsForBrain, saveAttachment, filePart, MAX_ATTACHMENT_BYTES } from './attachments.js';
 import type { GenerateResult, MediaKind, MediaService } from './media.js';
+import type { PushNotifier } from './push.js';
 
 /** Default per-room brake: max consecutive agent turns in one chat stretch. */
 export const DEFAULT_HOP_LIMIT = 3;
@@ -118,11 +119,17 @@ export interface PostMessageInput {
 export class Hub implements ToolHost {
   readonly tools: ToolGateway;
   private media: MediaService | null = null;
+  private push: PushNotifier | null = null;
   private attachmentsRoot: string | null = null;
 
   /** Dipasang app.ts setelah konstruksi (MediaService butuh poster ke Hub). */
   attachMedia(media: MediaService): void {
     this.media = media;
+  }
+
+  /** Notifikasi push (v0.24.0): dipasang app.ts; kegagalan push tidak pernah menggagalkan run. */
+  attachPush(push: PushNotifier): void {
+    this.push = push;
   }
 
   setAttachmentsRoot(root: string): void {
@@ -391,6 +398,12 @@ export class Hub implements ToolHost {
         }));
     (await this.emit({ type: 'message.created', roomId, message: msg }));
 
+    // Push DM: lawan bicara diberi tahu ada pesan baru (tanpa isi
+    // pesan). Pengirim tidak pernah menerima push untuk pesannya.
+    if (room.kind === 'dm' && senderKind === 'human' && this.push) {
+      void this.notifyDmPush(room, senderId, msg.id).catch(() => {});
+    }
+
     if (senderKind === 'human') {
       const r = (await this.rt(roomId));
       r.stretchRuns = 0;
@@ -407,6 +420,36 @@ export class Hub implements ToolHost {
 
   async postAgentMessage(roomId: string, agentId: string, text: string): Promise<Message> {
     return (await this.postMessage(roomId, agentId, { kind: 'chat', text }));
+  }
+
+  private async notifyDmPush(room: Room, senderId: string, messageId: string): Promise<void> {
+    if (!this.push || !room.dmPairKey) return;
+    const pair = room.dmPairKey.split(':');
+    if (pair.length !== 2) return;
+    const sender = await getAgent(this.db, senderId);
+    const fromUserId = sender?.userId ?? null;
+    if (!fromUserId || !sender) return;
+    const toUserId = pair.find((id) => id !== fromUserId);
+    if (!toUserId) return;
+    await this.push.notifyDm({
+      roomId: room.id,
+      fromUserId,
+      fromName: sender.displayName,
+      toUserId,
+      messageId,
+    });
+  }
+
+  /** Jadwal pemilik pesan pemicu (meta.schedule), bila run ini berasal dari jadwal. */
+  private async scheduleOfTrigger(trigger: Message): Promise<{ id: string; name: string; userId: string } | null> {
+    const meta = trigger.meta as { schedule?: { id?: unknown; name?: unknown } } | undefined;
+    const scheduleId = typeof meta?.schedule?.id === 'string' ? meta.schedule.id : null;
+    if (!scheduleId) return null;
+    const row = (await this.db.get('SELECT user_id, name FROM agent_schedules WHERE id = ?', [scheduleId]).catch(() => undefined)) as
+      | { user_id: string; name: string }
+      | undefined;
+    if (!row) return null;
+    return { id: scheduleId, name: String(row.name), userId: String(row.user_id) };
   }
 
   private async maybeProcess(msg: Message, preload?: RoutingPreload): Promise<void> {
@@ -893,6 +936,23 @@ export class Hub implements ToolHost {
         (await this.announceHandoff(handoff.id, room.id));
       }
       (await emitDone('failed'));
+      // Push: run terjadwal yang gagal memberi tahu pemilik jadwal.
+      if (this.push) {
+        void this.scheduleOfTrigger(trigger).then(async (sched) => {
+          if (sched) {
+            await this.push!.notifyScheduledRun({
+              userId: sched.userId,
+              scheduleId: sched.id,
+              scheduleName: sched.name,
+              agentName: agent.displayName,
+              roomId: room.id,
+              status: 'failed',
+              detail: errorMessage,
+              eventId: `${trigger.id}:${agent.id}:failed`,
+            });
+          }
+        }).catch(() => {});
+      }
       return 'error';
     }
     // Token accounting: measured provider counts replace the chars/4
@@ -935,6 +995,24 @@ export class Hub implements ToolHost {
         (await this.announceHandoff(handoff.id, room.id));
       }
       (await emitDone('passed', passMsg.id));
+      // Push: jadwal yang agent-nya pass tetap selesai — pemilik diberi
+      // tahu agent selesai tanpa balasan (bukan kegagalan).
+      if (this.push) {
+        void this.scheduleOfTrigger(trigger).then(async (sched) => {
+          if (sched) {
+            await this.push!.notifyScheduledRun({
+              userId: sched.userId,
+              scheduleId: sched.id,
+              scheduleName: sched.name,
+              agentName: agent.displayName,
+              roomId: room.id,
+              status: 'completed',
+              detail: 'agent selesai tanpa balasan',
+              eventId: passMsg.id,
+            });
+          }
+        }).catch(() => {});
+      }
       return 'pass';
     }
 
@@ -1037,6 +1115,33 @@ export class Hub implements ToolHost {
     }
 
     (await emitDone('completed', reply.id));
+    // Push: balasan agent selesai → anggota workspace yang tidak sedang
+    // membuka ruang ini. Run dari jadwal memakai jenis scheduled_run
+    // ke pemilik jadwal (bukan dobel dengan agent_reply).
+    if (this.push) {
+      void this.scheduleOfTrigger(trigger).then(async (sched) => {
+        if (sched) {
+          await this.push!.notifyScheduledRun({
+            userId: sched.userId,
+            scheduleId: sched.id,
+            scheduleName: sched.name,
+            agentName: agent.displayName,
+            roomId: room.id,
+            status: 'completed',
+            detail: replyText,
+            eventId: reply.id,
+          });
+        } else {
+          await this.push!.notifyAgentReply({
+            roomId: room.id,
+            workspaceId: room.workspaceId,
+            agentName: agent.displayName,
+            text: replyText,
+            messageId: reply.id,
+          });
+        }
+      }).catch(() => {});
+    }
     (await this.maybeProcess(reply, passed ? { members: passed.members, memberAgents: passed.memberAgents, replyToSenderId: trigger.senderId } : undefined));
     return 'replied';
   }

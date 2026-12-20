@@ -3,6 +3,7 @@
     "@capacitor/app": "^7.1.2",
     "@capacitor/browser": "^7.0.5",
     "@capacitor/core": "^7.6.11",
+    "@capacitor/push-notifications": "^7.0.7",
     "@fontsource/geist-mono": "^5.3.1",
     "@fontsource/geist-sans": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.1.0",
@@ -40,5 +41,5 @@
     "test": "vitest run"
   },
   "type": "module",
-  "version": "0.23.0"
+  "version": "0.24.0"
 }

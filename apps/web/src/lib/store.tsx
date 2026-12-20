@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createClient, loadConnection, saveConnection, type AstaClient, type ConnectionConfig, type Connector } from './api';
+import { resyncWebPush } from './push';
+import { initNativePush, onNativePushAction } from './native-push';
 import type { Agent, Approval, ContextItem, Device, DeviceExec, Handoff, HandoffIntent, KnowledgeItem, MeInfo, Message, Room, StreamEvent, Task, UsageSummary, WorkspaceRole } from './types';
 
 export type View = 'chat' | 'tasks' | 'memory' | 'agents' | 'agent' | 'devices' | 'settings' | 'gallery' | 'connectors' | 'friends' | 'marketplace' | 'topup';
@@ -491,10 +493,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ]);
       setAgents(ag); setRooms(rm); setTasks(tk); setMemory(mem.items); setMemoryHint(mem.hint); setMemoryError(null); setKnowledge(kn); setApprovals(ap); setUsage(us); setDevices(dev);
       c.subscribeRooms(rm.map((r) => r.id));
+      // Deep link push (/?room=<id> atau /?view=<view>): buka tujuan
+      // notifikasi sekali, lalu bersihkan parameter dari URL.
+      let deepRoom: string | null = null;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const wantedRoom = params.get('room');
+        const wantedView = params.get('view');
+        if (wantedRoom && rm.some((r) => r.id === wantedRoom)) deepRoom = wantedRoom;
+        else if (wantedView && (['friends', 'marketplace', 'settings', 'tasks'] as string[]).includes(wantedView)) {
+          setView(wantedView as View);
+        }
+        if (wantedRoom || wantedView) {
+          params.delete('room');
+          params.delete('view');
+          const rest = params.toString();
+          window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
+        }
+      } catch { /* abaikan URL rusak */ }
+      if (deepRoom) setView('chat');
       // B05: pertahankan ruang aktif yang masih valid; muat 60 pesan
       // terbaru ruang aktif saja — ruang lain dimuat saat dibuka.
       const current = activeRoomRef.current;
-      const first = (current && rm.some((r) => r.id === current) ? current : null) ?? rm[1]?.id ?? rm[0]?.id ?? null;
+      const first = deepRoom ?? (current && rm.some((r) => r.id === current) ? current : null) ?? rm[1]?.id ?? rm[0]?.id ?? null;
       setActiveRoomIdState(first);
       roomPagesRef.current = new Map(rm.map((r) => [r.id, { oldestSeq: null, hasMoreOlder: false, loaded: false, loading: false }]));
       if (first) {
@@ -672,6 +693,60 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (page && !page.loaded) void loadRoomLatest(id);
     void loadHandoffs(id);
   }, [loadRoomLatest, loadHandoffs]);
+
+  // Push (v0.24.0): ketuk notifikasi membuka ruang/view terkait.
+  const openFromPush = useCallback((roomId: string | null, url: string | null) => {
+    if (roomId) {
+      setActiveRoomId(roomId);
+      return;
+    }
+    if (url) {
+      try {
+        const params = new URLSearchParams(new URL(url, window.location.origin).search);
+        const wantedView = params.get('view');
+        const wantedRoom = params.get('room');
+        if (wantedRoom) setActiveRoomId(wantedRoom);
+        else if (wantedView && (['friends', 'marketplace', 'settings', 'tasks'] as string[]).includes(wantedView)) setView(wantedView as View);
+      } catch { /* abaikan */ }
+    }
+  }, [setActiveRoomId]);
+
+  useEffect(() => {
+    onNativePushAction((data) => openFromPush(data.roomId, data.url));
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; roomId?: string | null; url?: string | null } | null;
+      if (!data) return;
+      if (data.type === 'astamesh.openRoom') openFromPush(data.roomId ?? null, data.url ?? null);
+      else if (data.type === 'astamesh.pushResync') void resyncWebPush(client);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [client, openFromPush]);
+
+  // Push: sinkronkan langganan perangkat ini sesudah masuk (web +
+  // token FCM Android), tanpa mengganggu aplikasi bila gagal.
+  useEffect(() => {
+    if (!me?.user.id) return;
+    void resyncWebPush(client);
+    void initNativePush(client);
+  }, [client, me?.user.id]);
+
+  // Push: laporkan ruang yang sedang dilihat agar engine menahan
+  // notifikasi ruang itu. Tab tersembunyi = tidak sedang melihat.
+  useEffect(() => {
+    const report = () => {
+      const viewing = document.visibilityState === 'visible' && view === 'chat' ? activeRoomId : null;
+      client.setActiveRoom(viewing);
+    };
+    report();
+    document.addEventListener('visibilitychange', report);
+    window.addEventListener('focus', report);
+    return () => {
+      document.removeEventListener('visibilitychange', report);
+      window.removeEventListener('focus', report);
+    };
+  }, [client, activeRoomId, view]);
 
   const inviteAgentToRoom = useCallback(async (roomId: string, agentId: string) => {
     await client.addRoomMember(roomId, agentId);
