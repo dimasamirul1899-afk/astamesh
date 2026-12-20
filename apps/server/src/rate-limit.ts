@@ -76,6 +76,8 @@ export interface RateLimitOptions {
   friendRequestPerHourUser?: number;
   /** Permintaan pertemanan per jam per IP (default 30). */
   friendRequestPerHourIp?: number;
+  /** Pembuatan jadwal agent per jam per user (default 20). */
+  scheduleCreatePerHour?: number;
 }
 
 export class RateLimiters {
@@ -89,6 +91,8 @@ export class RateLimiters {
    */
   readonly friendRequestUser: TokenBucketLimiter;
   readonly friendRequestIp: TokenBucketLimiter;
+  /** Batas pembuatan jadwal agent terjadwal per user (v0.23.0). */
+  readonly scheduleCreate: TokenBucketLimiter;
   private pruneTimer: NodeJS.Timeout;
 
   constructor(opts: RateLimitOptions = {}) {
@@ -96,15 +100,18 @@ export class RateLimiters {
     const messagePerMinute = opts.messagePerMinute ?? 120;
     const friendPerHourUser = opts.friendRequestPerHourUser ?? 10;
     const friendPerHourIp = opts.friendRequestPerHourIp ?? 30;
+    const schedulePerHour = opts.scheduleCreatePerHour ?? 20;
     this.auth = new TokenBucketLimiter(authPerMinute, authPerMinute / 60);
     this.message = new TokenBucketLimiter(messagePerMinute, messagePerMinute / 60);
     this.friendRequestUser = new TokenBucketLimiter(friendPerHourUser, friendPerHourUser / 3600);
     this.friendRequestIp = new TokenBucketLimiter(friendPerHourIp, friendPerHourIp / 3600);
+    this.scheduleCreate = new TokenBucketLimiter(schedulePerHour, schedulePerHour / 3600);
     this.pruneTimer = setInterval(() => {
       this.auth.prune();
       this.message.prune();
       this.friendRequestUser.prune();
       this.friendRequestIp.prune();
+      this.scheduleCreate.prune();
     }, 60_000);
     this.pruneTimer.unref();
   }

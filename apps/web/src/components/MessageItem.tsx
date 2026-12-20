@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import {
-  AlertCircle, ArrowRight, ArrowRightLeft, Check, ChevronDown, ClipboardList, Copy, Loader2,
+  AlertCircle, ArrowRight, ArrowRightLeft, CalendarClock, Check, ChevronDown, ClipboardList, Copy, Loader2,
   Play, RotateCcw, Shuffle, SkipForward, Wrench,
 } from 'lucide-react';
 import type { Message, ToolTrace } from '../lib/types';
@@ -267,6 +267,11 @@ export const MessageItem = memo(function MessageItem({
               dari pesan: {sourceMsg.text.slice(0, 120)}{sourceMsg.text.length > 120 ? '…' : ''}
             </p>
           )}
+          {message.scheduleName && (
+            <p className="mb-1 flex items-center gap-1 font-label text-label-sm opacity-80">
+              <CalendarClock size={12} aria-hidden /> Jadwal: {message.scheduleName}
+            </p>
+          )}
           <MarkdownText text={message.text} />
           <AttachmentList attachments={message.attachments} />
         </article>
@@ -324,6 +329,11 @@ export const MessageItem = memo(function MessageItem({
               <span className="font-mono text-mono-sm text-on-surface-variant">{sender.handle}</span>
             )}
             {deletedAuthor && !dmLabel && <span className="font-label text-label-sm text-on-surface-variant">(agent terhapus)</span>}
+            {message.scheduleName && (
+              <span className="inline-flex items-center gap-1 font-label text-label-sm text-on-surface-variant">
+                <CalendarClock size={12} aria-hidden /> Jadwal: {message.scheduleName}
+              </span>
+            )}
           </p>
         )}
 

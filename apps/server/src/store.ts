@@ -324,6 +324,14 @@ export async function deleteAgentCascade(db: Db, agent: Agent): Promise<AgentDel
 
       (await (await db.run('DELETE FROM secrets WHERE agent_id = ?', [agent.id])));
       (await (await db.run('DELETE FROM api_tokens WHERE agent_id = ?', [agent.id])));
+      // Jadwal agent ini ikut terhapus (v0.23.0); jadwal ke ruang pribadi
+      // yang ikut terhapus juga dibersihkan lewat room_id.
+      (await (await db.run('DELETE FROM schedule_runs WHERE schedule_id IN (SELECT id FROM agent_schedules WHERE agent_id = ?)', [agent.id])));
+      (await (await db.run('DELETE FROM agent_schedules WHERE agent_id = ?', [agent.id])));
+      for (const roomId of privateRoomIds) {
+        (await (await db.run('DELETE FROM schedule_runs WHERE schedule_id IN (SELECT id FROM agent_schedules WHERE room_id = ?)', [roomId])));
+        (await (await db.run('DELETE FROM agent_schedules WHERE room_id = ?', [roomId])));
+      }
       (await (await db.run('DELETE FROM room_members WHERE agent_id = ?', [agent.id])));
       (await (await db.run('DELETE FROM agents WHERE id = ?', [agent.id])));
       return { privateRoomIds, canceledTasks, canceledApprovals: Number(approvals.changes) };
@@ -398,6 +406,9 @@ export async function deleteRoomCascade(db: Db, room: Room): Promise<RoomDeletio
 
     await db.run('DELETE FROM routing_decisions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)', [roomId]);
     await db.run('DELETE FROM admissions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)', [roomId]);
+    // Jadwal agent ke ruang ini ikut terhapus (v0.23.0).
+    await db.run('DELETE FROM schedule_runs WHERE schedule_id IN (SELECT id FROM agent_schedules WHERE room_id = ?)', [roomId]);
+    await db.run('DELETE FROM agent_schedules WHERE room_id = ?', [roomId]);
     await db.run('DELETE FROM messages WHERE room_id = ?', [roomId]);
     await db.run('DELETE FROM attachments WHERE room_id = ?', [roomId]);
     await db.run('DELETE FROM room_members WHERE room_id = ?', [roomId]);

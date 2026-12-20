@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Brain, FileText, FileUp, MessageCircle, Pencil, PlugZap, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from 'lucide-react';
+import { ArrowLeft, Brain, CalendarClock, FileText, FileUp, MessageCircle, Pencil, PlugZap, Save, ShieldCheck, Sparkles, Trash2, UserRound, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { MAX_SKILL_DOC_CHARS, MAX_SKILL_DOCS, mergeSkillDocs, parseSkillMarkdown, type SkillDoc } from '../lib/skillDoc';
 import type { Agent } from '../lib/types';
 import { Avatar, Button, Chip, EmptyState, Field, StatusDot, agentColor, inputCls } from './ui';
 import { BRAIN_LABELS, EditAgentForm, PERMISSION_OPTIONS } from './AgentsView';
+import { ScheduleSection } from './ScheduleSection';
+import { schedulesText } from '../lib/schedules-i18n';
 
 const textareaCls = 'w-full glass-input rounded-md px-3 py-2 font-body text-body-md text-on-surface placeholder:text-on-surface-variant outline-none transition-colors duration-[var(--motion-state)] focus:border-primary focus:ring-2 focus:ring-primary/25';
 const MAX_TEXT = 4000;
@@ -486,7 +488,12 @@ export function AgentDetail() {
         </header>
 
         <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <AgentConfigForm key={agent.id} agent={agent} onSave={(v) => void save(v)} saving={saving} />
+          <div className="space-y-4">
+            <AgentConfigForm key={agent.id} agent={agent} onSave={(v) => void save(v)} saving={saving} />
+            <Section icon={CalendarClock} title={schedulesText.id.title} hint={schedulesText.id.hint}>
+              <ScheduleSection agent={agent} />
+            </Section>
+          </div>
 
           <aside className="space-y-4 lg:sticky lg:top-4">
             <Section icon={Brain} title="Otak" hint={agent.source === 'astac-free' ? 'ASTA Free memakai DeepSeek Flash dengan kunci operator — otak terkunci, pemakaian didebit dari saldo ASTAC.' : 'Jenis otak tidak bisa diganti di sini — hapus agent dan buat baru untuk mengganti otak.'}>

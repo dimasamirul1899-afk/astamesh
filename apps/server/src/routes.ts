@@ -3,6 +3,8 @@ import { registerMarketplaceRoutes, commerceInternalGuard } from './marketplace-
 import type { WalletService } from './wallet.js';
 import { registerWalletRoutes } from './wallet-routes.js';
 import { registerFriendsRoutes } from './friends-routes.js';
+import { registerScheduleRoutes } from './schedule-routes.js';
+import type { Scheduler } from './schedules.js';
 import { dmAccess, dmPeerInfo, dmSerializeBatch, listRoomsForBootstrap } from './friends.js';
 import { isMuseLocalOrigin, isMuseLoopback } from './muse-manual-browser.js';
 import { registerScreenShareRoutes } from './screen-share.js';
@@ -222,6 +224,7 @@ export interface RouteDeps {
   wallet: WalletService;
   rateLimiters: RateLimiters;
   connectorService: ConnectorRouteService;
+  scheduler: Scheduler;
 }
 
 declare module 'fastify' {
@@ -308,6 +311,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   registerMarketplaceRoutes(app, { marketplace: deps.marketplace, sessionOnly, ownerOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()), hub });
   registerWalletRoutes(app, { wallet: deps.wallet, sessionOnly, internalGuard: commerceInternalGuard(() => astac.bot.secret()) });
   registerFriendsRoutes(app, { db, sessionOnly, hub, rateLimiters });
+  registerScheduleRoutes(app, { db, sessionOnly, scheduler: deps.scheduler, rateLimiters });
   (await registerScreenShareRoutes(app, sessionOnly, req => ({ userId: req.auth!.userId, workspaceId: req.auth!.workspaceId })));
   (await registerDownloadRoutes(app, deps.downloadsDir));
 
@@ -509,7 +513,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   }
 
   // ---- public ----
-  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.22.11' }));
+  app.get('/api/health', async () => ({ ok: true, service: 'astamesh', version: '0.23.0' }));
 
   /** Public auth configuration for the SPA (site key only, never the secret). */
   app.get('/api/auth/config', async () => ({
@@ -839,7 +843,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   app.get('/.well-known/agent-card.json', async () => ({
         name: 'AstaMesh Engine',
         description: 'Multi-agent workspace engine',
-        version: '0.22.11',
+        version: '0.23.0',
         capabilities: { streaming: true, tools: true, handoff: true, memory: true },
         security: { schemes: ['bearer'] },
       }));

@@ -26,6 +26,7 @@ import { AstacService, type AstacServiceOptions } from './astac-link.js';
 import { DeviceHub } from './devices.js';
 import { createEventBus, type EventBus } from './event-bus.js';
 import { RateLimiters, type RateLimitOptions } from './rate-limit.js';
+import { Scheduler } from './schedules.js';
 import { Vault } from './vault.js';
 import { WsHub } from './ws.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -136,6 +137,7 @@ export interface BuiltApp {
   marketplace: MarketplaceService;
   wallet: WalletService;
   media: MediaService;
+  scheduler: Scheduler;
   attachmentsDir: string;
   bus: EventBus;
   close: () => Promise<void>;
@@ -291,6 +293,10 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
   hub.attachMedia(media);
   hub.setAttachmentsRoot(attachmentsDir);
   await bootStep(app, 'media.start', async () => { media.start(); });
+  // Agent terjadwal (v0.23.0): tick 30 dtk; kegagalan start tidak
+  // menggagalkan engine (bootStep), catch-up berjalan di tick pertama.
+  const scheduler = new Scheduler(db, hub, astac);
+  await bootStep(app, 'scheduler.start', async () => { scheduler.start(); });
   const connectorStore = new ConnectorStore(db);
   const connectorSessionDir = opts.connectorSessionDir
     ?? process.env.ASTAMESH_CONNECTOR_SESSION_DIR
@@ -315,7 +321,7 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     whatsappSendTest: (id, w, u, input) => connectorCore.whatsappSendTest(id, w, u, input),
     sendTest: (id, w, u, input) => connectorCore.sendTest(id, w, u, input),
   };
-  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService }));
+  (await registerRoutes(app, { db, vault, hub, passphrase: opts.passphrase, mailer, turnstile, googleAuth, muse, remoteLogin, geminiCli, geminiAccounts, devices, downloadsDir, attachmentsDir, media, astac, marketplace, wallet, rateLimiters, connectorService, scheduler }));
   ws = new WsHub(app.server, db, hub, devices, remoteLogin, bus, rateLimiters);
 
   return {
@@ -333,9 +339,11 @@ export async function buildApp(opts: AppOptions): Promise<BuiltApp> {
     marketplace,
     wallet,
     media,
+    scheduler,
     attachmentsDir,
     bus,
     close: async () => {
+      scheduler.stop();
       await marketplace.stop();
       await wallet.stop();
       media.stop();

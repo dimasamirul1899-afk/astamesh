@@ -233,6 +233,8 @@ export interface Message {
   handoffTo?: string;
   /** Agent melewati giliran ([PASS]) — dirender ringkas, bukan gelembung. */
   pass?: boolean;
+  /** Pesan pemicu dari agent terjadwal (meta.schedule) — nama jadwalnya. */
+  scheduleName?: string;
 }
 
 export type TaskStatus = 'submitted' | 'working' | 'input_required' | 'completed' | 'failed' | 'canceled' | 'rejected';

@@ -30,6 +30,53 @@ export interface FriendsList {
   outgoing: FriendEntry[];
 }
 
+/** Agent terjadwal (v0.23.0). */
+export type SchedulePattern = 'once' | 'daily' | 'weekly' | 'interval';
+export interface AgentSchedule {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  agentId: string;
+  roomId: string;
+  name: string;
+  prompt: string;
+  pattern: SchedulePattern;
+  timeOfDay: string | null;
+  weekdays: number[] | null;
+  intervalMinutes: number | null;
+  runAt: string | null;
+  timezone: string;
+  active: boolean;
+  endsAt: string | null;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastMessageId: string | null;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ScheduleInput {
+  name: string;
+  prompt: string;
+  roomId: string;
+  pattern: SchedulePattern;
+  timeOfDay?: string | null;
+  weekdays?: number[] | null;
+  intervalMinutes?: number | null;
+  runAt?: string | null;
+  timezone?: string;
+  endsAt?: string | null;
+}
+export interface ScheduleRun {
+  id: string;
+  scheduleId: string;
+  firedAt: string;
+  status: string;
+  messageId: string | null;
+  detail: string;
+}
+
 export function mapFriendEntry(raw: Record<string, unknown>): FriendEntry {
   return {
     friendshipId: typeof raw.friendshipId === 'string' ? raw.friendshipId : '',
@@ -400,6 +447,12 @@ export interface AstaClient {
   blockFriend(friendshipId: string): Promise<void>;
   removeFriend(friendshipId: string): Promise<void>;
   openDmRoom(friendshipId: string): Promise<Room>;
+  listSchedules(agentId: string): Promise<AgentSchedule[]>;
+  createSchedule(agentId: string, input: ScheduleInput): Promise<AgentSchedule>;
+  updateSchedule(id: string, patch: Partial<ScheduleInput> & { active?: boolean }): Promise<AgentSchedule>;
+  deleteSchedule(id: string): Promise<void>;
+  runScheduleNow(id: string): Promise<{ run: ScheduleRun; schedule: AgentSchedule | null }>;
+  listScheduleRuns(id: string): Promise<ScheduleRun[]>;
   listAgents(): Promise<Agent[]>;
   listRooms(): Promise<Room[]>;
   createRoom(name: string, topic: string, memberIds: string[], privateAgentId?: string): Promise<Room>;
@@ -681,6 +734,10 @@ function mapMessage(raw: Raw): Message {
     sendState: 'sent',
     handoffTo: kind === 'handoff' && typeof data.toAgent === 'string' ? data.toAgent : undefined,
     pass: (raw.meta as Raw | undefined)?.pass === true || text.trim() === '[PASS]',
+    scheduleName: (() => {
+      const sched = (raw.meta as Raw | undefined)?.schedule as Raw | undefined;
+      return sched && typeof sched.name === 'string' ? sched.name : undefined;
+    })(),
   };
   if (kind === 'tool_trace') {
     m.toolTraces = text.split('\n').filter(Boolean).map((line, i) => {
@@ -1077,6 +1134,34 @@ class EngineClient implements AstaClient {
   async openDmRoom(friendshipId: string): Promise<Room> {
     const r = await this.req<{ room: Raw; members: Raw[] }>(`/api/friends/${friendshipId}/dm`, { method: 'POST', body: '{}' });
     return mapRoom({ ...r.room, members: r.members ?? [] });
+  }
+
+  async listSchedules(agentId: string): Promise<AgentSchedule[]> {
+    const r = await this.req<{ schedules: AgentSchedule[] }>(`/api/agents/${agentId}/schedules`);
+    return Array.isArray(r.schedules) ? r.schedules : [];
+  }
+
+  async createSchedule(agentId: string, input: ScheduleInput): Promise<AgentSchedule> {
+    const r = await this.req<{ schedule: AgentSchedule }>(`/api/agents/${agentId}/schedules`, { method: 'POST', body: JSON.stringify(input) });
+    return r.schedule;
+  }
+
+  async updateSchedule(id: string, patch: Partial<ScheduleInput> & { active?: boolean }): Promise<AgentSchedule> {
+    const r = await this.req<{ schedule: AgentSchedule }>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+    return r.schedule;
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.req(`/api/schedules/${id}`, { method: 'DELETE' });
+  }
+
+  async runScheduleNow(id: string): Promise<{ run: ScheduleRun; schedule: AgentSchedule | null }> {
+    return this.req<{ run: ScheduleRun; schedule: AgentSchedule | null }>(`/api/schedules/${id}/run-now`, { method: 'POST', body: '{}' });
+  }
+
+  async listScheduleRuns(id: string): Promise<ScheduleRun[]> {
+    const r = await this.req<{ runs: ScheduleRun[] }>(`/api/schedules/${id}/runs`);
+    return Array.isArray(r.runs) ? r.runs : [];
   }
 
   async listConnectorKinds(): Promise<ConnectorKindDefinition[]> {
