@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Db } from './db.js';
+import type { Db, DbValue } from './db.js';
 import { CommerceBot, CommerceBotError, CommerceError } from './commerce-bot.js';
 import { retryAtIso } from './backoff.js';
 import type { AstacService, AstacServiceOptions } from './astac-link.js';
@@ -35,6 +35,23 @@ interface Purchase {
     attempts: number;
     lease_token: string | null;
 }
+export type ListingSort = 'newest' | 'price_asc' | 'price_desc' | 'best_selling' | 'rating';
+export interface ListingSearch {
+    q?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    sort?: ListingSort;
+    ownedOnly?: boolean;
+    sellerId?: string;
+    limit?: number;
+    offset?: number;
+}
+interface ListingRow extends Listing { seller_name?: string; avg_rating?: number | null; review_count?: number; owned?: number | boolean; }
+interface ReviewRow { id: string; listing_id: string; purchase_id: string; buyer_user_id: string; buyer_name?: string; rating: number; body: string; status: string; created_at: string; updated_at: string; }
+const reviewInput = z.object({ rating: z.number().int().min(1).max(5), body: z.string().trim().max(1000).optional().default('') });
+/** Agregat ulasan aktif per listing (subquery dipakai di daftar & detail). */
+const RATING_JOIN = `LEFT JOIN (SELECT listing_id, AVG(rating) AS avg_rating, COUNT(*) AS review_count FROM skill_reviews WHERE status='active' GROUP BY listing_id) r ON r.listing_id=l.id`;
+const escapeLike = (s: string) => s.replace(/[%_\\]/g, (c) => '\\' + c);
 function fail(status: number, code: string, message: string): never { throw new CommerceError(status, code, message); }
 export class MarketplaceService {
     private readonly bot: CommerceBot;
@@ -55,14 +72,51 @@ export class MarketplaceService {
         fail(400, 'invalid_document', 'Dokumen harus UTF-8 dan maksimal 256 KB.'); const id = randomUUID(), now = this.now(); await this.db.run('INSERT INTO skill_listings(id,seller_user_id,title,description,skill_md,skill_sha256,price_astac,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, userId, v.title, v.description, v.skill_md, createHash('sha256').update(v.skill_md).digest('hex'), v.price_astac, now, now]); return (await this.db.get<Listing>('SELECT * FROM skill_listings WHERE id=?', [id]))!; }
     private async listing(id: string) { const l = await this.db.get<Listing>('SELECT * FROM skill_listings WHERE id=?', [id]); if (!l)
         fail(404, 'not_found', 'Skill tidak ditemukan.'); return l; }
-    private preview(l: Listing, full = false) { const { skill_md, ...rest } = l; return { ...rest, preview: skill_md.split(/\r?\n/).slice(0, 10).join('\n'), original_length: skill_md.length, truncated: skill_md.length > 20000, ...(full ? { skill_md } : {}) }; }
-    async listListings(_userId: string, pagination: {
-        limit?: number;
-        offset?: number;
-    } = {}) { const limit = Math.min(100, Math.max(1, Math.trunc(Number(pagination.limit) || 20))), offset = Math.max(0, Math.trunc(Number(pagination.offset) || 0)); return (await this.db.all<Listing>("SELECT l.*,u.display_name AS seller_name FROM skill_listings l JOIN users u ON u.id=l.seller_user_id WHERE l.status='active' ORDER BY l.created_at DESC,l.id LIMIT ? OFFSET ?", [limit, offset])).map(l => this.preview(l)); }
+    private preview(l: ListingRow, full = false) { const { skill_md, ...rest } = l; return { ...rest, avg_rating: l.avg_rating == null ? null : Math.round(Number(l.avg_rating) * 10) / 10, review_count: Number(l.review_count ?? 0), owned: !!l.owned, preview: skill_md.split(/\r?\n/).slice(0, 10).join('\n'), original_length: skill_md.length, truncated: skill_md.length > 20000, ...(full ? { skill_md } : {}) }; }
+    async listListings(userId: string, opts: ListingSearch = {}) {
+        const limit = Math.min(100, Math.max(1, Math.trunc(Number(opts.limit) || 20))), offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
+        const where: string[] = ["l.status='active'"], params: DbValue[] = [];
+        const q = (opts.q ?? '').trim();
+        if (q) { const like = `%${escapeLike(q.toLowerCase())}%`; where.push("(LOWER(l.title) LIKE ? ESCAPE '\\' OR LOWER(l.description) LIKE ? ESCAPE '\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\')"); params.push(like, like, like); }
+        if (opts.minPrice != null && Number.isFinite(opts.minPrice)) { where.push('l.price_astac>=?'); params.push(Math.trunc(opts.minPrice)); }
+        if (opts.maxPrice != null && Number.isFinite(opts.maxPrice)) { where.push('l.price_astac<=?'); params.push(Math.trunc(opts.maxPrice)); }
+        if (opts.sellerId) { where.push('l.seller_user_id=?'); params.push(opts.sellerId); }
+        if (opts.ownedOnly) { where.push("EXISTS (SELECT 1 FROM skill_purchases p WHERE p.buyer_user_id=? AND p.listing_id=l.id AND p.status='completed')"); params.push(userId); }
+        const orders: Record<ListingSort, string> = { newest: 'l.created_at DESC,l.id', price_asc: 'l.price_astac ASC,l.created_at DESC,l.id', price_desc: 'l.price_astac DESC,l.created_at DESC,l.id', best_selling: 'l.sales_count DESC,l.created_at DESC,l.id', rating: '(r.avg_rating IS NULL) ASC, r.avg_rating DESC, r.review_count DESC, l.created_at DESC,l.id' };
+        const order = orders[opts.sort ?? 'newest'] ?? orders.newest;
+        const from = `FROM skill_listings l JOIN users u ON u.id=l.seller_user_id ${RATING_JOIN} WHERE ${where.join(' AND ')}`;
+        const total = Number((await this.db.get<{ n: number }>(`SELECT COUNT(*) AS n ${from}`, params))?.n ?? 0);
+        const rows = await this.db.all<ListingRow>(`SELECT l.*,u.display_name AS seller_name,r.avg_rating,r.review_count,EXISTS (SELECT 1 FROM skill_purchases p WHERE p.buyer_user_id=? AND p.listing_id=l.id AND p.status='completed') AS owned ${from} ORDER BY ${order} LIMIT ? OFFSET ?`, [userId, ...params, limit, offset]);
+        return { listings: rows.map(l => this.preview(l)), total };
+    }
     async getListing(userId: string, id: string) { const l = await this.listing(id); const owned = !!await this.db.get("SELECT id FROM skill_purchases WHERE buyer_user_id=? AND listing_id=? AND status='completed'", [userId, id]); if (l.status !== 'active' && l.seller_user_id !== userId && !owned)
-        fail(404, 'not_found', 'Skill tidak ditemukan.'); return this.preview(l, l.seller_user_id === userId || owned); }
-    async my(userId: string) { return { listings: (await this.db.all<Listing>('SELECT * FROM skill_listings WHERE seller_user_id=? ORDER BY created_at DESC', [userId])).map(l => this.preview(l, true)), purchases: (await this.db.all('SELECT p.*,l.title,l.description,l.status AS listing_status FROM skill_purchases p JOIN skill_listings l ON l.id=p.listing_id WHERE p.buyer_user_id=? ORDER BY p.created_at DESC', [userId])).map(p => this.publicPurchase(p)) }; }
+        fail(404, 'not_found', 'Skill tidak ditemukan.'); const agg = await this.db.get<{ avg_rating: number | null; review_count: number; seller_name: string }>(`SELECT r.avg_rating,r.review_count,u.display_name AS seller_name FROM skill_listings l JOIN users u ON u.id=l.seller_user_id ${RATING_JOIN} WHERE l.id=?`, [id]); const mine = await this.db.get<ReviewRow>("SELECT * FROM skill_reviews WHERE listing_id=? AND buyer_user_id=? AND status='active'", [id, userId]); return { ...this.preview({ ...l, ...agg, owned }, l.seller_user_id === userId || owned), my_review: mine ? { rating: mine.rating, body: mine.body } : null }; }
+    async listReviews(listingId: string) { await this.listing(listingId); const rows = await this.db.all<ReviewRow>("SELECT rv.id,rv.listing_id,rv.buyer_user_id,rv.rating,rv.body,rv.created_at,rv.updated_at,u.display_name AS buyer_name FROM skill_reviews rv JOIN users u ON u.id=rv.buyer_user_id WHERE rv.listing_id=? AND rv.status='active' ORDER BY rv.created_at DESC,rv.id LIMIT 100", [listingId]); return rows.map(r => ({ id: r.id, buyer_name: r.buyer_name ?? 'Pengguna AstaMesh', rating: Number(r.rating), body: r.body, created_at: r.created_at, updated_at: r.updated_at })); }
+    async upsertReview(userId: string, listingId: string, input: unknown) {
+        const p = reviewInput.safeParse(input); if (!p.success)
+            fail(400, 'invalid_review', 'Rating harus 1–5 dan ulasan maksimal 1.000 karakter.');
+        const l = await this.listing(listingId);
+        if (l.seller_user_id === userId)
+            fail(403, 'own_listing', 'Penjual tidak dapat mengulas skill sendiri.');
+        const purchase = await this.db.get<Purchase>("SELECT * FROM skill_purchases WHERE buyer_user_id=? AND listing_id=? AND status='completed'", [userId, listingId]);
+        if (!purchase)
+            fail(403, 'not_purchased', 'Hanya pembeli yang pembeliannya selesai dapat memberi ulasan.');
+        const now = this.now(), existing = await this.db.get<ReviewRow>('SELECT * FROM skill_reviews WHERE purchase_id=?', [purchase.id]);
+        if (existing) await this.db.run("UPDATE skill_reviews SET rating=?,body=?,status='active',updated_at=? WHERE id=?", [p.data.rating, p.data.body, now, existing.id]);
+        else await this.db.run('INSERT INTO skill_reviews(id,listing_id,purchase_id,buyer_user_id,rating,body,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)', [randomUUID(), listingId, purchase.id, userId, p.data.rating, p.data.body, now, now]);
+        const agg = await this.db.get<{ avg_rating: number | null; review_count: number }>("SELECT AVG(rating) AS avg_rating, COUNT(*) AS review_count FROM skill_reviews WHERE listing_id=? AND status='active'", [listingId]);
+        return { review: { rating: p.data.rating, body: p.data.body }, avg_rating: agg?.avg_rating == null ? null : Math.round(Number(agg.avg_rating) * 10) / 10, review_count: Number(agg?.review_count ?? 0) };
+    }
+    async removeReview(reviewId: string) { const r = await this.db.get<ReviewRow>('SELECT * FROM skill_reviews WHERE id=?', [reviewId]); if (!r)
+        fail(404, 'not_found', 'Ulasan tidak ditemukan.'); await this.db.run("UPDATE skill_reviews SET status='removed',updated_at=? WHERE id=?", [this.now(), reviewId]); return { ok: true }; }
+    async sellerProfile(userId: string, sellerId: string) {
+        const seller = await this.db.get<{ id: string; display_name: string }>('SELECT id,display_name FROM users WHERE id=?', [sellerId]); if (!seller)
+            fail(404, 'not_found', 'Penjual tidak ditemukan.');
+        const agg = await this.db.get<{ listing_count: number; total_sales: number; avg_rating: number | null; review_count: number }>("SELECT (SELECT COUNT(*) FROM skill_listings WHERE seller_user_id=? AND status='active') AS listing_count,(SELECT COALESCE(SUM(sales_count),0) FROM skill_listings WHERE seller_user_id=?) AS total_sales,(SELECT AVG(rv.rating) FROM skill_reviews rv JOIN skill_listings l ON l.id=rv.listing_id WHERE l.seller_user_id=? AND rv.status='active') AS avg_rating,(SELECT COUNT(*) FROM skill_reviews rv JOIN skill_listings l ON l.id=rv.listing_id WHERE l.seller_user_id=? AND rv.status='active') AS review_count", [sellerId, sellerId, sellerId, sellerId]);
+        const { listings } = await this.listListings(userId, { sellerId, limit: 100 });
+        return { seller: { id: seller.id, name: seller.display_name, listing_count: Number(agg?.listing_count ?? 0), total_sales: Number(agg?.total_sales ?? 0), avg_rating: agg?.avg_rating == null ? null : Math.round(Number(agg.avg_rating) * 10) / 10, review_count: Number(agg?.review_count ?? 0) }, listings };
+    }
+    async my(userId: string) { return { listings: (await this.db.all<ListingRow>(`SELECT l.*,r.avg_rating,r.review_count FROM skill_listings l ${RATING_JOIN} WHERE l.seller_user_id=? ORDER BY l.created_at DESC`, [userId])).map(l => this.preview(l, true)), purchases: (await this.db.all("SELECT p.*,l.title,l.description,l.status AS listing_status,rv.rating AS my_rating,rv.body AS my_review_body FROM skill_purchases p JOIN skill_listings l ON l.id=p.listing_id LEFT JOIN skill_reviews rv ON rv.purchase_id=p.id AND rv.status='active' WHERE p.buyer_user_id=? ORDER BY p.created_at DESC", [userId])).map(p => this.publicPurchase(p)) }; }
     async unlist(userId: string, id: string) { const l = await this.listing(id); if (l.seller_user_id !== userId)
         fail(403, 'forbidden', 'Hanya penjual dapat menyembunyikan skill.'); await this.db.run("UPDATE skill_listings SET status='unlisted',updated_at=? WHERE id=? AND status='active'", [this.now(), id]); return this.getListing(userId, id); }
     async remove(id: string) { await this.listing(id); await this.db.run("UPDATE skill_listings SET status='removed',updated_at=? WHERE id=?", [this.now(), id]); return { ok: true }; }

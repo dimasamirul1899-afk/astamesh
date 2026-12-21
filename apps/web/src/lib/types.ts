@@ -125,7 +125,28 @@ export interface SkillListing {
   status: 'active' | 'unlisted' | 'removed';
   sales_count: number;
   created_at: string;
+  avg_rating?: number | null;
+  review_count?: number;
+  owned?: boolean;
+  my_review?: { rating: number; body: string } | null;
 }
+
+export interface SkillReview {
+  id: string;
+  buyer_name: string;
+  rating: number;
+  body: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SellerProfile {
+  seller: { id: string; name: string; listing_count: number; total_sales: number; avg_rating: number | null; review_count: number };
+  listings: SkillListing[];
+}
+
+export type ListingSort = 'newest' | 'price_asc' | 'price_desc' | 'best_selling' | 'rating';
+export interface ListingSearchParams { q?: string; minPrice?: number; maxPrice?: number; sort?: ListingSort; ownedOnly?: boolean; limit?: number; offset?: number }
 
 export interface SkillPurchase {
   id: string;
@@ -138,6 +159,8 @@ export interface SkillPurchase {
   stage?: string;
   last_error_code?: string | null;
   created_at: string;
+  my_rating?: number | null;
+  my_review_body?: string | null;
 }
 
 export interface WalletInfo {

@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS skill_purchases (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_purchases_completed ON skill_purchases(buyer_user_id,listing_id) WHERE status='completed';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_purchases_live ON skill_purchases(buyer_user_id,listing_id) WHERE status IN ('pending','completed');
 CREATE INDEX IF NOT EXISTS idx_skill_purchases_retry ON skill_purchases(status,next_retry_at,lease_until);
+CREATE TABLE IF NOT EXISTS skill_reviews (
+ id TEXT PRIMARY KEY, listing_id TEXT NOT NULL REFERENCES skill_listings(id), purchase_id TEXT NOT NULL UNIQUE REFERENCES skill_purchases(id), buyer_user_id TEXT NOT NULL REFERENCES users(id),
+ rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5), body TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_skill_reviews_listing ON skill_reviews(listing_id,status,created_at DESC);
 CREATE TABLE IF NOT EXISTS mesh_wallets (
  user_id TEXT PRIMARY KEY REFERENCES users(id), balance_astac BIGINT NOT NULL DEFAULT 0 CHECK (balance_astac BETWEEN 0 AND 9007199254740991 AND balance_astac = CAST(balance_astac AS BIGINT)),
  frozen INTEGER NOT NULL DEFAULT 0 CHECK (frozen IN (0,1)),

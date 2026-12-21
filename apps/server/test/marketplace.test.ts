@@ -46,4 +46,63 @@ it('pending concurrent retry cannot overwrite a stolen lease', async () => { con
 it('refund failure remains a durable obligation', async () => { const { service, db, state } = await fixture(); state.creditReject.set('seller', 'not_active'); state.creditReject.set('buyer', 'not_active'); const l = await service.createListing('seller', input); expect((await service.buy('buyer', l.id)).status).toBe('pending'); expect((await db.get('SELECT stage FROM skill_purchases'))?.stage).toBe('refund'); state.creditReject.delete('buyer'); await db.run('UPDATE skill_purchases SET next_retry_at=NULL'); await service.retryOnce(); expect((await db.get('SELECT status FROM skill_purchases'))?.status).toBe('refunded'); expect(state.accounts.get('buyer')!.balance).toBe(1000); });
 it('does not expose financial Telegram snapshots in API results', async () => { const { service } = await fixture(); const l = await service.createListing('seller', input); const p = await service.buy('buyer', l.id); expect(p).not.toHaveProperty('seller_telegram_id'); expect((await service.my('buyer')).purchases[0]).not.toHaveProperty('seller_telegram_id'); });
 it('ten document limit preserves existing skills and rejects foreign workspace',async()=>{const {service,db}=await fixture();const l=await service.createListing('seller',input),p=await service.buy('buyer',l.id),ws=await createWorkspace(db,{name:'Buyer',ownerUserId:'buyer'});const agent=await createAgent(db,{workspaceId:ws.id,userId:'buyer',handle:'full-agent',displayName:'Full',brainType:'mock',card:{skills:Array.from({length:10},(_,i)=>({id:String(i),name:'Skill '+i,content:'preserved'}))}});await expect(service.install('buyer',ws.id,p.id,agent.id)).rejects.toMatchObject({code:'skills_full'});await expect(service.install('buyer','missing-workspace',p.id,agent.id)).rejects.toMatchObject({status:403});expect((await getAgent(db,agent.id))!.card.skills).toHaveLength(10);});
-it('unlisted and removed listings reject new purchases; seller ownership enforced',async()=>{const {service}=await fixture();const l=await service.createListing('seller',input);await expect(service.unlist('buyer',l.id)).rejects.toMatchObject({status:403});await service.unlist('seller',l.id);await expect(service.buy('buyer',l.id)).rejects.toMatchObject({code:'inactive_listing'});expect(await service.listListings('buyer')).toHaveLength(0);await service.remove(l.id);await service.remove(l.id);await expect(service.buy('buyer',l.id)).rejects.toMatchObject({code:'inactive_listing'});});
+it('unlisted and removed listings reject new purchases; seller ownership enforced',async()=>{const {service}=await fixture();const l=await service.createListing('seller',input);await expect(service.unlist('buyer',l.id)).rejects.toMatchObject({status:403});await service.unlist('seller',l.id);await expect(service.buy('buyer',l.id)).rejects.toMatchObject({code:'inactive_listing'});expect((await service.listListings('buyer')).listings).toHaveLength(0);await service.remove(l.id);await service.remove(l.id);await expect(service.buy('buyer',l.id)).rejects.toMatchObject({code:'inactive_listing'});});
+
+it('search matches title, description, and seller name; price filter and sorts work', async () => {
+    const { service, db } = await fixture();
+    await db.run("UPDATE users SET display_name='Budi Penjual' WHERE id='seller'");
+    const a = await service.createListing('seller', { ...input, title: 'QA Master Gerbang', description: 'Keputusan rilis berbasis bukti', price_astac: 2500 });
+    const b = await service.createListing('seller', { ...input, title: 'Spec Writer', description: 'Dokumen spesifikasi teknis', price_astac: 500 });
+    expect((await service.listListings('buyer', { q: 'qa' })).listings.map((l) => l.id)).toEqual([a.id]);
+    expect((await service.listListings('buyer', { q: 'spesifikasi' })).listings.map((l) => l.id)).toEqual([b.id]);
+    expect((await service.listListings('buyer', { q: 'budi' })).total).toBe(2);
+    expect((await service.listListings('buyer', { q: 'tidakada' })).total).toBe(0);
+    expect((await service.listListings('buyer', { minPrice: 1000 })).listings.map((l) => l.id)).toEqual([a.id]);
+    expect((await service.listListings('buyer', { maxPrice: 1000 })).listings.map((l) => l.id)).toEqual([b.id]);
+    expect((await service.listListings('buyer', { sort: 'price_asc' })).listings.map((l) => l.id)).toEqual([b.id, a.id]);
+    expect((await service.listListings('buyer', { sort: 'price_desc' })).listings.map((l) => l.id)).toEqual([a.id, b.id]);
+    await service.buy('buyer', b.id);
+    expect((await service.listListings('buyer', { sort: 'best_selling' })).listings[0].id).toBe(b.id);
+    const owned = await service.listListings('buyer', { ownedOnly: true });
+    expect(owned.listings.map((l) => l.id)).toEqual([b.id]);
+    expect(owned.listings[0].owned).toBe(true);
+});
+
+it('reviews: only completed buyers, seller forbidden, update keeps one, aggregate correct', async () => {
+    const { service, db } = await fixture();
+    const l = await service.createListing('seller', input);
+    await expect(service.upsertReview('buyer', l.id, { rating: 5, body: 'Bagus' })).rejects.toMatchObject({ status: 403, code: 'not_purchased' });
+    await expect(service.upsertReview('seller', l.id, { rating: 5, body: 'Bagus' })).rejects.toMatchObject({ status: 403, code: 'own_listing' });
+    await service.buy('buyer', l.id);
+    await expect(service.upsertReview('buyer', l.id, { rating: 6, body: '' })).rejects.toMatchObject({ status: 400 });
+    const r1 = await service.upsertReview('buyer', l.id, { rating: 4, body: 'Membantu sekali' });
+    expect(r1).toMatchObject({ avg_rating: 4, review_count: 1 });
+    const r2 = await service.upsertReview('buyer', l.id, { rating: 5, body: 'Diperbarui: luar biasa' });
+    expect(r2).toMatchObject({ avg_rating: 5, review_count: 1 });
+    expect((await db.get('SELECT COUNT(*) AS n FROM skill_reviews'))?.n).toBe(1);
+    const detail = await service.getListing('buyer', l.id);
+    expect(detail).toMatchObject({ avg_rating: 5, review_count: 1, my_review: { rating: 5, body: 'Diperbarui: luar biasa' } });
+    const reviews = await service.listReviews(l.id);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ rating: 5, body: 'Diperbarui: luar biasa' });
+    const found = await service.listListings('buyer', { sort: 'rating' });
+    expect(found.listings[0]).toMatchObject({ id: l.id, avg_rating: 5, review_count: 1 });
+    const mine = await service.my('buyer');
+    expect(mine.purchases[0]).toMatchObject({ my_rating: 5, my_review_body: 'Diperbarui: luar biasa' });
+});
+
+it('operator review removal excludes from aggregate and listing; seller profile summarizes', async () => {
+    const { service, db } = await fixture();
+    const l = await service.createListing('seller', input);
+    await service.buy('buyer', l.id);
+    await service.upsertReview('buyer', l.id, { rating: 2, body: 'Kurang' });
+    const profile = await service.sellerProfile('buyer', 'seller');
+    expect(profile.seller).toMatchObject({ listing_count: 1, total_sales: 1, avg_rating: 2, review_count: 1 });
+    expect(profile.listings.map((x) => x.id)).toEqual([l.id]);
+    await expect(service.sellerProfile('buyer', 'tidak-ada')).rejects.toMatchObject({ status: 404 });
+    const review = await db.get<{ id: string }>('SELECT id FROM skill_reviews');
+    await service.removeReview(review!.id);
+    expect(await service.listReviews(l.id)).toHaveLength(0);
+    expect((await service.getListing('buyer', l.id))).toMatchObject({ avg_rating: null, review_count: 0, my_review: null });
+    await expect(service.removeReview('tidak-ada')).rejects.toMatchObject({ status: 404 });
+});

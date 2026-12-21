@@ -602,8 +602,11 @@ export interface AstaClient {
   auditAllMuseAccounts(): Promise<import('./types').MuseAuditAllResult>;
   telegramLinkStatus(): Promise<import('./types').TelegramLinkInfo>;
   issueTelegramLink(): Promise<import('./types').TelegramLinkIssue>;
-  listSkillListings(): Promise<import('./types').SkillListing[]>;
+  listSkillListings(params?: import('./types').ListingSearchParams): Promise<{ listings: import('./types').SkillListing[]; total: number }>;
   getSkillListing(id: string): Promise<import('./types').SkillListing>;
+  listSkillReviews(id: string): Promise<import('./types').SkillReview[]>;
+  submitSkillReview(id: string, input: { rating: number; body: string }): Promise<{ review: { rating: number; body: string }; avg_rating: number | null; review_count: number }>;
+  getSellerProfile(id: string): Promise<import('./types').SellerProfile>;
   createSkillListing(input: { title: string; description: string; filename: string; skill_md: string; price_astac: number }): Promise<import('./types').SkillListing>;
   buySkillListing(id: string): Promise<import('./types').SkillPurchase>;
   unlistSkillListing(id: string): Promise<import('./types').SkillListing>;
@@ -2091,9 +2094,27 @@ class EngineClient implements AstaClient {
     };
   }
 
-  async listSkillListings(): Promise<import('./types').SkillListing[]> {
-    const r = await this.req<Raw>('/api/marketplace/listings?limit=100');
-    return (r.listings ?? []) as import('./types').SkillListing[];
+  async listSkillListings(params: import('./types').ListingSearchParams = {}): Promise<{ listings: import('./types').SkillListing[]; total: number }> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(params.limit ?? 60));
+    if (params.offset) qs.set('offset', String(params.offset));
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.minPrice != null) qs.set('minPrice', String(params.minPrice));
+    if (params.maxPrice != null) qs.set('maxPrice', String(params.maxPrice));
+    if (params.sort && params.sort !== 'newest') qs.set('sort', params.sort);
+    if (params.ownedOnly) qs.set('ownedOnly', 'true');
+    const r = await this.req<Raw>(`/api/marketplace/listings?${qs.toString()}`);
+    return { listings: (r.listings ?? []) as import('./types').SkillListing[], total: Number(r.total ?? (r.listings as unknown[] | undefined)?.length ?? 0) };
+  }
+  async listSkillReviews(id: string): Promise<import('./types').SkillReview[]> {
+    const r = await this.req<Raw>(`/api/marketplace/listings/${encodeURIComponent(id)}/reviews`);
+    return (r.reviews ?? []) as import('./types').SkillReview[];
+  }
+  async submitSkillReview(id: string, input: { rating: number; body: string }): Promise<{ review: { rating: number; body: string }; avg_rating: number | null; review_count: number }> {
+    return this.req(`/api/marketplace/listings/${encodeURIComponent(id)}/reviews`, { method: 'POST', body: JSON.stringify(input) });
+  }
+  async getSellerProfile(id: string): Promise<import('./types').SellerProfile> {
+    return this.req(`/api/marketplace/sellers/${encodeURIComponent(id)}`);
   }
   async getSkillListing(id: string): Promise<import('./types').SkillListing> {
     const r = await this.req<Raw>(`/api/marketplace/listings/${encodeURIComponent(id)}`);
